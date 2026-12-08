@@ -14,10 +14,17 @@
 //!  Events ◄────events──── │ background task │
 //!                         └─────────────────┘
 //! ```
+//!
+//! The task also keeps the connection going. If the server goes quiet for
+//! longer than [`SILENCE`] or the connection breaks, it reports
+//! [`Event::ConnectionLost`], reconnects (waiting longer after each failed
+//! try, up to [`MAX_RETRY_DELAY`]), logs in again, restores every
+//! subscription, and reports [`Event::Reconnected`]. Events sent meanwhile
+//! are lost: refetch over REST what you show. It gives up only if the token
+//! stopped working: [`Event::Stopped`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -25,6 +32,7 @@ use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
@@ -34,13 +42,18 @@ use crate::error::Error;
 use crate::message::Message;
 use crate::room::{Room, Subscription};
 
-/// How long to wait for the handshake or an answer.
+/// How long to wait for the handshake, login, or an answer.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// The server pings every 30 seconds; hearing nothing for this long means
+/// the connection is dead, even if the network hasn't said so.
+pub const SILENCE: Duration = Duration::from_secs(60);
+/// The longest wait between reconnection attempts.
+pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
-type Reply = oneshot::Sender<Result<Value, MethodError>>;
+type Reply = oneshot::Sender<Result<Value, Error>>;
 
-/// Something the server pushed.
+/// Something the server pushed, or news about the connection.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event {
@@ -65,11 +78,15 @@ pub enum Event {
     /// A message this library doesn't understand, as received. Useful for
     /// debugging; safe to ignore.
     Raw(String),
-    /// The server or the network ended the connection; this is the last
-    /// event. `error` says why, if it didn't close normally. (When the
-    /// connection ends because every [`Realtime`] handle was dropped, the
-    /// events just end, without this.)
-    Disconnected { error: Option<Error> },
+    /// The connection broke (`error` says why, if known). Reconnecting has
+    /// started; [`Event::Reconnected`] follows once it works.
+    ConnectionLost { error: Option<Error> },
+    /// Connected again, logged in, every subscription restored. Anything that
+    /// happened while disconnected was missed: refetch it over REST.
+    Reconnected,
+    /// The token no longer works, so reconnecting is pointless; this is the
+    /// last event. Log in again (see [`Error::is_logged_out`]).
+    Stopped { error: Error },
 }
 
 /// A handle to an open, logged-in realtime connection.
@@ -82,10 +99,7 @@ pub struct Realtime {
 
 struct Inner {
     commands: mpsc::UnboundedSender<Command>,
-    next_id: AtomicU64,
     user_id: String,
-    /// The subscription IDs behind each [`Realtime::subscribe_room`], to undo them.
-    rooms: Mutex<HashMap<String, Vec<String>>>,
 }
 
 /// The events of a realtime connection, in the order they arrived.
@@ -95,7 +109,7 @@ pub struct Events {
 
 impl Events {
     /// The next event, waiting for one if need be. `None` once the
-    /// connection is gone and every event has been read.
+    /// connection is closed for good and every event has been read.
     ///
     /// Keep reading: events queue up until they're read.
     pub async fn next(&mut self) -> Option<Event> {
@@ -103,58 +117,43 @@ impl Events {
     }
 }
 
+/// One subscription: a stream and one event on it, e.g.
+/// `("stream-room-messages", "<roomId>")`.
+type Stream = (&'static str, String);
+
 /// What the handle asks the background task to do.
 enum Command {
-    /// Send a frame and pass on the answer with the same `id`: a method's
-    /// `result`, or a subscription's `ready` / `nosub`.
-    Request {
-        id: String,
-        frame: String,
-        reply: Reply,
-    },
-    /// Send a frame; no answer expected.
-    Send(String),
+    /// Subscribe (if not already), and keep the subscription across reconnects.
+    Subscribe { stream: Stream, reply: Reply },
+    /// Unsubscribe, on the server too.
+    Unsubscribe { stream: Stream },
 }
 
 impl Realtime {
     /// Connects to the session's server and logs in with its token.
     ///
     /// Must be called within a tokio runtime: the connection runs on a task.
+    /// Fails if the first attempt does; after that, it reconnects by itself.
     pub async fn connect(session: &Session) -> Result<(Realtime, Events), Error> {
-        let url = websocket_url(session.client().server());
-        let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
-            url,
-            None,
-            false,
-            Some(tls_connector()?),
-        )
-        .await?;
-
-        tokio::time::timeout(TIMEOUT, handshake(&mut socket))
-            .await
-            .map_err(|_| Error::Timeout)??;
+        let server = Server {
+            url: websocket_url(session.client().server()),
+            token: session.credentials().auth_token.clone(),
+        };
+        let (socket, user_id) = server.open().await?;
 
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (event_tx, events) = mpsc::unbounded_channel();
-        tokio::spawn(run(socket, command_rx, event_tx));
-
-        let next_id = AtomicU64::new(1);
-        let token = &session.credentials().auth_token;
-        let result = request(&commands, &next_id, |id| {
-            ddp::method(id, "login", json!([{ "resume": token }]))
-        })
-        .await?;
-        let user_id = result["id"]
-            .as_str()
-            .ok_or_else(|| Error::Protocol(format!("login result without an id: {result}")))?
-            .to_owned();
-
-        let inner = Inner {
-            commands,
-            next_id,
-            user_id,
-            rooms: Mutex::default(),
+        let task = Task {
+            server,
+            commands: command_rx,
+            events: event_tx,
+            streams: HashMap::new(),
+            pending: HashMap::new(),
+            next_id: 1,
         };
+        tokio::spawn(task.run(socket));
+
+        let inner = Inner { commands, user_id };
         Ok((
             Realtime {
                 inner: Arc::new(inner),
@@ -171,30 +170,12 @@ impl Realtime {
     /// Starts [`Event::Message`] and [`Event::MessageDeleted`] events for a room.
     /// Subscribing to a room twice does nothing the second time.
     pub async fn subscribe_room(&self, room_id: &str) -> Result<(), Error> {
-        {
-            let mut rooms = self.inner.rooms.lock().unwrap();
-            if rooms.contains_key(room_id) {
-                return Ok(());
-            }
-            rooms.insert(room_id.to_owned(), Vec::new());
-        }
-
-        let streams = [
-            ("stream-room-messages", room_id.to_owned()),
-            ("stream-notify-room", format!("{room_id}/deleteMessage")),
-        ];
-        for (name, event) in streams {
-            match self.subscribe(name, &event).await {
-                Ok(id) => {
-                    if let Some(ids) = self.inner.rooms.lock().unwrap().get_mut(room_id) {
-                        ids.push(id);
-                    }
-                }
-                Err(error) => {
-                    // Undo the half that worked, so a retry starts clean.
-                    self.unsubscribe_room(room_id);
-                    return Err(error);
-                }
+        let streams = room_streams(room_id);
+        for stream in streams.clone() {
+            if let Err(error) = self.subscribe(stream).await {
+                // Undo the half that worked, so a retry starts clean.
+                self.unsubscribe_room(room_id);
+                return Err(error);
             }
         }
         Ok(())
@@ -203,9 +184,8 @@ impl Realtime {
     /// Stops a room's events. The server forgets the subscriptions too:
     /// otherwise a later [`Self::subscribe_room`] would deliver everything twice.
     pub fn unsubscribe_room(&self, room_id: &str) {
-        let ids = self.inner.rooms.lock().unwrap().remove(room_id);
-        for id in ids.into_iter().flatten() {
-            _ = self.inner.commands.send(Command::Send(ddp::unsub(&id)));
+        for stream in room_streams(room_id) {
+            _ = self.inner.commands.send(Command::Unsubscribe { stream });
         }
     }
 
@@ -214,43 +194,93 @@ impl Realtime {
     pub async fn subscribe_room_list(&self) -> Result<(), Error> {
         let user = &self.inner.user_id;
         for event in ["subscriptions-changed", "rooms-changed"] {
-            self.subscribe("stream-notify-user", &format!("{user}/{event}"))
+            self.subscribe(("stream-notify-user", format!("{user}/{event}")))
                 .await?;
         }
         Ok(())
     }
 
-    /// Subscribes to one event of a stream; returns the subscription's ID.
-    async fn subscribe(&self, stream: &str, event: &str) -> Result<String, Error> {
-        let mut sub_id = String::new();
-        request(&self.inner.commands, &self.inner.next_id, |id| {
-            sub_id = id.to_owned();
-            // `false`: Rocket.Chat's "use collection" flag; clients send false.
-            ddp::sub(id, stream, json!([event, false]))
-        })
-        .await?;
-        Ok(sub_id)
+    /// Subscribes to one stream event, waiting until the server confirms.
+    async fn subscribe(&self, stream: Stream) -> Result<(), Error> {
+        let (reply, answer) = oneshot::channel();
+        self.inner
+            .commands
+            .send(Command::Subscribe { stream, reply })
+            .map_err(|_| Error::Disconnected)?;
+        match tokio::time::timeout(TIMEOUT, answer).await {
+            Err(_) => Err(Error::Timeout),
+            // The task dropped `reply`: the connection closed first.
+            Ok(Err(_)) => Err(Error::Disconnected),
+            Ok(Ok(result)) => result.map(drop),
+        }
     }
 }
 
-/// Sends a frame built for a fresh ID, and waits for the answer with that ID.
-async fn request(
-    commands: &mpsc::UnboundedSender<Command>,
-    next_id: &AtomicU64,
-    frame: impl FnOnce(&str) -> String,
-) -> Result<Value, Error> {
-    let id = next_id.fetch_add(1, Ordering::Relaxed).to_string();
-    let (reply, answer) = oneshot::channel();
-    let frame = frame(&id);
-    commands
-        .send(Command::Request { id, frame, reply })
-        .map_err(|_| Error::Disconnected)?;
+/// The two streams behind a room: new and changed messages, and deletions.
+fn room_streams(room_id: &str) -> [Stream; 2] {
+    [
+        ("stream-room-messages", room_id.to_owned()),
+        ("stream-notify-room", format!("{room_id}/deleteMessage")),
+    ]
+}
 
-    match tokio::time::timeout(TIMEOUT, answer).await {
-        Err(_) => Err(Error::Timeout),
-        // The task dropped `reply`: the connection closed first.
-        Ok(Err(_)) => Err(Error::Disconnected),
-        Ok(Ok(result)) => Ok(result?),
+/// Where to connect, and how to log in: all a reconnect needs.
+struct Server {
+    url: String,
+    token: String,
+}
+
+impl Server {
+    /// Connects, says hello, and logs in. Returns the socket and the user's ID.
+    async fn open(&self) -> Result<(Socket, String), Error> {
+        let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
+            &self.url,
+            None,
+            false,
+            Some(tls_connector()?),
+        )
+        .await?;
+        let user_id = tokio::time::timeout(TIMEOUT, self.greet(&mut socket))
+            .await
+            .map_err(|_| Error::Timeout)??;
+        Ok((socket, user_id))
+    }
+
+    /// The handshake, then the login, before the task takes over the socket.
+    async fn greet(&self, socket: &mut Socket) -> Result<String, Error> {
+        socket.send(Frame::text(ddp::connect())).await?;
+        let login = json!([{ "resume": self.token }]);
+        let mut logging_in = false;
+        while let Some(frame) = socket.next().await {
+            let Frame::Text(text) = frame? else { continue };
+            match Incoming::parse(&text) {
+                Incoming::Connected if !logging_in => {
+                    socket
+                        .send(Frame::text(ddp::method("login", "login", login.clone())))
+                        .await?;
+                    logging_in = true;
+                }
+                Incoming::Failed { version } => {
+                    return Err(Error::Protocol(format!(
+                        "server wants DDP version {version:?}"
+                    )));
+                }
+                Incoming::Ping { id } => {
+                    socket.send(Frame::text(ddp::pong(id.as_deref()))).await?;
+                }
+                Incoming::Result { id, result, error } if id == "login" => {
+                    if let Some(error) = error {
+                        return Err(error.into());
+                    }
+                    return result["id"].as_str().map(str::to_owned).ok_or_else(|| {
+                        Error::Protocol(format!("login result without an id: {result}"))
+                    });
+                }
+                // e.g. `{"server_id":"0"}` before `connected`, or bookkeeping.
+                _ => {}
+            }
+        }
+        Err(Error::Disconnected)
     }
 }
 
@@ -279,116 +309,210 @@ fn tls_connector() -> Result<Connector, Error> {
     Ok(Connector::Rustls(Arc::new(config)))
 }
 
-/// Says hello and waits for `connected`.
-async fn handshake(socket: &mut Socket) -> Result<(), Error> {
-    socket.send(Frame::text(ddp::connect())).await?;
-    while let Some(frame) = socket.next().await {
-        let Frame::Text(text) = frame? else { continue };
-        match Incoming::parse(&text) {
-            Incoming::Connected => return Ok(()),
-            Incoming::Failed { version } => {
-                return Err(Error::Protocol(format!(
-                    "server wants DDP version {version:?}"
-                )));
-            }
-            // e.g. `{"server_id":"0"}`, sent before `connected`.
-            _ => {}
-        }
-    }
-    Err(Error::Disconnected)
+/// Why a connection ended.
+enum Ended {
+    /// Every `Realtime` handle was dropped: stop for good.
+    Dropped,
+    /// It broke: reconnect.
+    Lost(Option<Error>),
 }
 
-/// The background task: owns the socket until it closes or every `Realtime`
-/// handle is dropped.
-async fn run(
-    mut socket: Socket,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+/// The background task's state, which outlives any one connection.
+struct Task {
+    server: Server,
+    commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
-) {
-    // Requests waiting for their answer, by id.
-    let mut pending: HashMap<String, Reply> = HashMap::new();
+    /// Every subscription, and its ID on the current connection.
+    streams: HashMap<Stream, String>,
+    /// Subscriptions waiting for the server's `ready`, by ID.
+    pending: HashMap<String, Reply>,
+    next_id: u64,
+}
 
-    let error = loop {
-        // Wait for whichever comes first: something from the server, or a command.
-        tokio::select! {
-            frame = socket.next() => {
-                let text = match frame {
-                    None => break None,
-                    Some(Err(error)) => break Some(error.into()),
-                    Some(Ok(Frame::Text(text))) => text,
-                    Some(Ok(Frame::Close(_))) => break None,
-                    // Websocket-level pings are answered by tungstenite itself.
-                    Some(Ok(_)) => continue,
-                };
-                match Incoming::parse(&text) {
-                    Incoming::Ping { id } => {
-                        if let Err(error) = socket.send(Frame::text(ddp::pong(id.as_deref()))).await {
-                            break Some(error.into());
-                        }
-                        _ = events.send(Event::Ping);
-                    }
-                    Incoming::Result { id, result, error } => {
-                        if let Some(reply) = pending.remove(&id) {
-                            _ = reply.send(match error {
-                                Some(error) => Err(error),
-                                None => Ok(result),
-                            });
-                        }
-                    }
-                    Incoming::Ready { subs } => {
-                        for id in subs {
-                            if let Some(reply) = pending.remove(&id) {
-                                _ = reply.send(Ok(Value::Null));
-                            }
-                        }
-                    }
-                    Incoming::Nosub { id, error } => {
-                        // Only a refused subscription has someone waiting; the
-                        // answer to our own `unsub` doesn't.
-                        if let Some(reply) = pending.remove(&id) {
-                            _ = reply.send(Err(error.unwrap_or_else(|| MethodError {
-                                error: Value::from("nosub"),
-                                reason: Some("subscription refused".into()),
-                                message: None,
-                            })));
-                        }
-                    }
-                    Incoming::Changed { collection, fields: Some(fields) } => {
-                        let event = to_event(&collection, fields)
-                            .unwrap_or_else(|| Event::Raw(text.to_string()));
-                        _ = events.send(event);
-                    }
-                    // Meteor bookkeeping, e.g. `updated` after a method call,
-                    // or `added` for the user's own record after login.
-                    Incoming::Changed { fields: None, .. }
-                    | Incoming::Connected
-                    | Incoming::Failed { .. }
-                    | Incoming::Other => {}
-                }
-            }
-            command = commands.recv() => match command {
-                // Every handle was dropped: say goodbye and stop.
-                None => {
+impl Task {
+    /// Serves connection after connection, until dropped or logged out.
+    async fn run(mut self, mut socket: Socket) {
+        loop {
+            match self.serve(&mut socket).await {
+                Ended::Dropped => {
                     _ = socket.close(None).await;
                     return;
                 }
-                Some(Command::Request { id, frame, reply }) => {
-                    if let Err(error) = socket.send(Frame::text(frame)).await {
-                        break Some(error.into());
-                    }
-                    pending.insert(id, reply);
+                Ended::Lost(error) => {
+                    // Whoever waits for an answer on the old connection gets
+                    // `Disconnected` (their `reply` is dropped).
+                    self.pending.clear();
+                    _ = self.events.send(Event::ConnectionLost { error });
                 }
-                Some(Command::Send(frame)) => {
-                    if let Err(error) = socket.send(Frame::text(frame)).await {
-                        break Some(error.into());
-                    }
+            }
+            match self.reconnect().await {
+                Some(new_socket) => socket = new_socket,
+                None => return,
+            }
+            // The server forgot our subscriptions: make them again.
+            let streams: Vec<Stream> = self.streams.keys().cloned().collect();
+            for stream in streams {
+                if self.send_sub(&mut socket, stream, None).await.is_err() {
+                    break; // Broke again already; `serve` will notice.
                 }
-            },
+            }
+            _ = self.events.send(Event::Reconnected);
         }
-    };
+    }
 
-    // Dropping `pending` tells every waiting caller the connection closed.
-    _ = events.send(Event::Disconnected { error });
+    /// Runs one connection until it ends.
+    async fn serve(&mut self, socket: &mut Socket) -> Ended {
+        let mut last_heard = Instant::now();
+        loop {
+            // Wait for whichever comes first: something from the server, a
+            // command, or too long a silence.
+            tokio::select! {
+                frame = socket.next() => {
+                    last_heard = Instant::now();
+                    let text = match frame {
+                        None | Some(Ok(Frame::Close(_))) => return Ended::Lost(None),
+                        Some(Err(error)) => return Ended::Lost(Some(error.into())),
+                        Some(Ok(Frame::Text(text))) => text,
+                        // Websocket-level pings are answered by tungstenite itself.
+                        Some(Ok(_)) => continue,
+                    };
+                    if let Err(error) = self.receive(socket, &text).await {
+                        return Ended::Lost(Some(error));
+                    }
+                }
+                command = self.commands.recv() => {
+                    let Some(command) = command else { return Ended::Dropped };
+                    if let Err(error) = self.command(socket, command).await {
+                        return Ended::Lost(Some(error));
+                    }
+                }
+                _ = tokio::time::sleep_until(last_heard + SILENCE) => {
+                    return Ended::Lost(Some(Error::Timeout));
+                }
+            }
+        }
+    }
+
+    /// Handles one message from the server.
+    async fn receive(&mut self, socket: &mut Socket, text: &str) -> Result<(), Error> {
+        match Incoming::parse(text) {
+            Incoming::Ping { id } => {
+                socket.send(Frame::text(ddp::pong(id.as_deref()))).await?;
+                _ = self.events.send(Event::Ping);
+            }
+            Incoming::Ready { subs } => {
+                for id in subs {
+                    if let Some(reply) = self.pending.remove(&id) {
+                        _ = reply.send(Ok(Value::Null));
+                    }
+                }
+            }
+            Incoming::Nosub { id, error } => {
+                // Only a refused subscription has someone waiting; the answer
+                // to our own `unsub` doesn't.
+                if let Some(reply) = self.pending.remove(&id) {
+                    self.streams.retain(|_, sub_id| *sub_id != id);
+                    let error = error.unwrap_or_else(|| MethodError {
+                        error: Value::from("nosub"),
+                        reason: Some("subscription refused".into()),
+                        message: None,
+                    });
+                    _ = reply.send(Err(error.into()));
+                }
+            }
+            Incoming::Changed {
+                collection,
+                fields: Some(fields),
+            } => {
+                let event =
+                    to_event(&collection, fields).unwrap_or_else(|| Event::Raw(text.to_owned()));
+                _ = self.events.send(event);
+            }
+            // Meteor bookkeeping, e.g. `updated` after a method call, or
+            // `added` for the user's own record after login.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Carries out one command on a live connection.
+    async fn command(&mut self, socket: &mut Socket, command: Command) -> Result<(), Error> {
+        match command {
+            Command::Subscribe { stream, reply } => {
+                if self.streams.contains_key(&stream) {
+                    _ = reply.send(Ok(Value::Null));
+                    return Ok(());
+                }
+                self.send_sub(socket, stream, Some(reply)).await?;
+            }
+            Command::Unsubscribe { stream } => {
+                if let Some(id) = self.streams.remove(&stream) {
+                    socket.send(Frame::text(ddp::unsub(&id))).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends a `sub` and records it; `reply` (if any) gets the server's answer.
+    async fn send_sub(
+        &mut self,
+        socket: &mut Socket,
+        stream: Stream,
+        reply: Option<Reply>,
+    ) -> Result<(), Error> {
+        let id = self.next_id.to_string();
+        self.next_id += 1;
+        // `false`: Rocket.Chat's "use collection" flag; clients send false.
+        let frame = ddp::sub(&id, stream.0, json!([stream.1, false]));
+        self.streams.insert(stream, id.clone());
+        if let Some(reply) = reply {
+            self.pending.insert(id, reply);
+        }
+        socket.send(Frame::text(frame)).await?;
+        Ok(())
+    }
+
+    /// Tries until connected again. `None`: stop for good (handles dropped,
+    /// or logged out).
+    async fn reconnect(&mut self) -> Option<Socket> {
+        let mut delay = Duration::from_secs(1);
+        loop {
+            // Wait before trying, but keep taking commands meanwhile.
+            let retry_at = Instant::now() + delay;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(retry_at) => break,
+                    command = self.commands.recv() => match command {
+                        None => return None,
+                        Some(command) => self.command_offline(command),
+                    },
+                }
+            }
+            match self.server.open().await {
+                Ok((socket, _)) => return Some(socket),
+                Err(error) if error.is_logged_out() => {
+                    _ = self.events.send(Event::Stopped { error });
+                    return None;
+                }
+                Err(_) => delay = (delay * 2).min(MAX_RETRY_DELAY),
+            }
+        }
+    }
+
+    /// Carries out a command while disconnected: subscriptions are just
+    /// recorded, to be made on reconnect.
+    fn command_offline(&mut self, command: Command) {
+        match command {
+            Command::Subscribe { stream, reply } => {
+                self.streams.entry(stream).or_default();
+                _ = reply.send(Ok(Value::Null));
+            }
+            Command::Unsubscribe { stream } => {
+                self.streams.remove(&stream);
+            }
+        }
+    }
 }
 
 /// Turns a stream event into an [`Event`]; `None` if it isn't one we know.

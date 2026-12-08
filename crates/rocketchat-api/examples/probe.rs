@@ -13,7 +13,7 @@
 //!   your own note-to-self DM, and deletes what it sent. Without it, the probe
 //!   changes nothing on the server.
 //! - RC_REALTIME=1: also open the realtime websocket, log in, and listen to
-//!   room-list changes for 40 seconds. Read-only. Prints what kind of event
+//!   room-list changes for 40 seconds (or RC_LISTEN seconds). Read-only. Prints what kind of event
 //!   arrived, not its content. With RC_WRITE=1 too: instead of waiting, it
 //!   subscribes to your note-to-self DM and sends, edits and deletes a message
 //!   there over REST, to show each change arriving over the websocket.
@@ -247,8 +247,12 @@ async fn check_realtime(session: &Session, username: &str, write: bool) {
             realtime.unsubscribe_room(&room.id);
         }
         None => {
-            println!("listening for 40s...");
-            tokio::time::sleep(Duration::from_secs(40)).await;
+            let seconds = std::env::var("RC_LISTEN")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(40);
+            println!("listening for {seconds}s...");
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
         }
     }
     // The last handle: dropping it closes the connection, which ends the printer.
@@ -315,10 +319,12 @@ async fn print_events(mut events: Events, started: Instant, own_room: Option<Str
                     v["msg"], v["collection"], v["fields"]["eventName"]
                 );
             }
-            Event::Disconnected { error } => println!(
-                "  {at:>5.1?} disconnected: {}",
+            Event::ConnectionLost { error } => println!(
+                "  {at:>5.1?} connection lost: {}",
                 error.map(|e| describe(&e)).unwrap_or("closed".into())
             ),
+            Event::Reconnected => println!("  {at:>5.1?} reconnected"),
+            Event::Stopped { error } => println!("  {at:>5.1?} stopped: {}", describe(&error)),
             other => println!("  {at:>5.1?} {other:?}"),
         }
     }
