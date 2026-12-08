@@ -38,14 +38,16 @@ impl Render for Rochat {
 
 fn main() {
     // `Assets` bundles the icons GPUI Kit components draw.
-    gpui_kit::application().with_assets(assets::Assets).run(|cx| {
-        // Sets up themes and component state; must run before any window opens.
-        init(cx);
+    gpui_kit::application()
+        .with_assets(assets::Assets)
+        .run(|cx| {
+            // Sets up themes and component state; must run before any window opens.
+            init(cx);
 
-        // Wraps our view in a `Root`, which hosts dialogs and notifications.
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Rochat::new(window, cx))
-        })
-        .detach_and_log_err(cx);
-    });
+            // Wraps our view in a `Root`, which hosts dialogs and notifications.
+            open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Rochat::new(window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
 }

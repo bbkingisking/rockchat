@@ -144,9 +144,14 @@ mod tests {
 
     #[test]
     fn resume_login_sends_only_the_token() {
-        let request = LoginRequest::Resume { resume: "tok".into() };
+        let request = LoginRequest::Resume {
+            resume: "tok".into(),
+        };
 
-        assert_eq!(serde_json::to_value(&request).unwrap(), json!({ "resume": "tok" }));
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({ "resume": "tok" })
+        );
     }
 
     #[test]
