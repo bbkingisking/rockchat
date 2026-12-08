@@ -5832,6 +5832,8 @@ name = "rochat"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "rocketchat-api",
+ "tokio",
 ]
 
 [[package]]

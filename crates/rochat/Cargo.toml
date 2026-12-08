@@ -5,3 +5,5 @@ edition.workspace = true
 
 [dependencies]
 gpui-kit = "0.13.0"
+rocketchat-api = { version = "0.1.0", path = "../rocketchat-api" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }

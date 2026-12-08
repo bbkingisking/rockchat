@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::error::{ApiError, Error};
+use crate::server::ServerInfo;
 use crate::user::User;
 
 /// A connection to one Rocket.Chat server.
@@ -41,6 +42,12 @@ impl Client {
     pub async fn login(&self, request: &LoginRequest) -> Result<LoginData, Error> {
         let response: LoginResponse = send(self.post("/api/v1/login").json(request)).await?;
         Ok(response.data)
+    }
+
+    /// The server's version. Needs no login, so it also checks that a URL
+    /// really points at a Rocket.Chat server.
+    pub async fn server_info(&self) -> Result<ServerInfo, Error> {
+        send(self.get("/api/info")).await
     }
 
     /// An authenticated session, from a login or from a personal access token.

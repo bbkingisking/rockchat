@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod client;
 pub mod error;
+pub mod server;
 pub mod user;
 
 // The names most callers need, reachable as `rocketchat_api::Client` etc.
