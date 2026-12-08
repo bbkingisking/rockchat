@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# What plain `cargo run` / `cargo build` / `cargo test` work on: the app. Use
+# `-p <crate>` for another (`cargo run -p fake-server`), or `--workspace` for all.
+default-members = ["crates/rochat"]
 
 # Settings every crate in the workspace inherits with `edition.workspace = true`.
 [workspace.package]

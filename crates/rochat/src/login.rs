@@ -120,23 +120,32 @@ impl Login {
     pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = Stage::Restoring;
         self.start_request(window, cx, async move |this, cx| {
+            // RC_URL, if set, picks the server (handy for the fake server);
+            // otherwise the one used last.
+            let chosen = std::env::var("RC_URL")
+                .ok()
+                .filter(|url| !url.trim().is_empty())
+                .map(|url| server_url(&url));
             // The keychain can block (e.g. on a permission prompt): not on the main thread.
-            let server = match cx
-                .background_spawn(async { SavedSession::last_server() })
-                .await
-            {
-                Ok(Some(server)) => server,
-                Ok(None) => {
-                    _ = this.update_in(cx, |this, window, cx| this.show_login(None, window, cx));
-                    return;
-                }
-                Err(error) => {
-                    _ = this.update_in(cx, |this, window, cx| {
-                        this.show_login(None, window, cx);
-                        this.error = Some(format!("Couldn't read the saved login: {error}").into());
-                    });
-                    return;
-                }
+            let last = async { SavedSession::last_server() };
+            let server = match chosen {
+                Some(server) => server,
+                None => match cx.background_spawn(last).await {
+                    Ok(Some(server)) => server,
+                    Ok(None) => {
+                        _ = this
+                            .update_in(cx, |this, window, cx| this.show_login(None, window, cx));
+                        return;
+                    }
+                    Err(error) => {
+                        _ = this.update_in(cx, |this, window, cx| {
+                            this.show_login(None, window, cx);
+                            this.error =
+                                Some(format!("Couldn't read the saved login: {error}").into());
+                        });
+                        return;
+                    }
+                },
             };
 
             match resume(server.clone(), cx).await {
@@ -201,14 +210,11 @@ impl Login {
     }
 
     fn check_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut url = self.server.read(cx).value().trim().to_owned();
-        if url.is_empty() {
+        let typed = self.server.read(cx).value().trim().to_owned();
+        if typed.is_empty() {
             return self.show_error("Enter the server's address.", cx);
         }
-        // Let people type just the host name.
-        if !url.contains("://") {
-            url = format!("https://{url}");
-        }
+        let url = server_url(&typed);
 
         self.start_request(window, cx, async move |this, cx| {
             let address = url.clone();
@@ -362,6 +368,17 @@ impl Login {
     pub fn show_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(message.into());
         cx.notify();
+    }
+}
+
+/// A typed server address as a URL: `chat.example.com` → `https://chat.example.com`.
+fn server_url(typed: &str) -> String {
+    let typed = typed.trim().trim_end_matches('/');
+    // Let people type just the host name.
+    if typed.contains("://") {
+        typed.to_owned()
+    } else {
+        format!("https://{typed}")
     }
 }
 

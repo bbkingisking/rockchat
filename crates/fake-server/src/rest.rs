@@ -1,0 +1,387 @@
+//! The REST API: one function per endpoint the library uses, answering the
+//! way the real server was seen to (see the probe), not just per the docs.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use jiff::Timestamp;
+use serde_json::{Value, json};
+
+use crate::world::{self, Kind, World};
+
+/// The world, shared by all requests. A plain mutex: no request holds it
+/// across an `await`.
+pub type Shared = Arc<Mutex<World>>;
+
+type Params = Query<HashMap<String, String>>;
+
+pub fn router(world: Shared) -> Router {
+    Router::new()
+        .route("/api/info", get(info))
+        .route("/api/v1/login", post(login))
+        .route("/api/v1/logout", post(logout))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/subscriptions.get", get(subscriptions))
+        .route("/api/v1/rooms.get", get(rooms))
+        .route("/api/v1/channels.history", get(channels_history))
+        .route("/api/v1/groups.history", get(groups_history))
+        .route("/api/v1/dm.history", get(dm_history))
+        .route("/api/v1/dm.create", post(dm_create))
+        .route("/api/v1/chat.sendMessage", post(send_message))
+        .route("/api/v1/chat.update", post(update_message))
+        .route("/api/v1/chat.delete", post(delete_message))
+        .route("/api/v1/subscriptions.read", post(mark_read))
+        .route("/avatar/{username}", get(user_avatar))
+        .route("/avatar/room/{room_id}", get(room_avatar))
+        .fallback(not_found)
+        .with_state(world)
+}
+
+/// A success: the body plus `"success": true`.
+fn ok(mut body: Value) -> Response {
+    body["success"] = json!(true);
+    axum::Json(body).into_response()
+}
+
+/// An error, in the real server's envelope.
+fn error(status: StatusCode, code: &str, message: &str) -> Response {
+    let body = json!({ "status": "error", "success": false, "error": code, "message": message });
+    (status, axum::Json(body)).into_response()
+}
+
+/// Exactly what the real server sends for a missing or dead token.
+fn logged_out() -> Response {
+    let sentence = "You must be logged in to do this.";
+    error(StatusCode::UNAUTHORIZED, sentence, sentence)
+}
+
+fn bad_request(message: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, "error-invalid-params", message)
+}
+
+/// Whether the request carries a working user ID and token.
+fn authorized(world: &World, headers: &HeaderMap) -> bool {
+    let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    header("X-User-Id") == Some(world.me().id.as_str())
+        && header("X-Auth-Token").is_some_and(|token| world.tokens.contains(token))
+}
+
+/// Runs `f` on the world if the request is logged in.
+fn with_auth(
+    world: &Shared,
+    headers: &HeaderMap,
+    f: impl FnOnce(&mut World) -> Response,
+) -> Response {
+    let mut world = world.lock().unwrap();
+    if !authorized(&world, headers) {
+        return logged_out();
+    }
+    f(&mut world)
+}
+
+async fn info() -> Response {
+    ok(json!({ "version": "8.9.0 (fake-server)" }))
+}
+
+async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {
+    let mut world = world.lock().unwrap();
+    let unauthorized = || error(StatusCode::UNAUTHORIZED, "Unauthorized", "Unauthorized");
+
+    let token = if let Some(token) = body["resume"].as_str() {
+        // Resuming needs no 2FA and returns the same token, as observed.
+        if !world.tokens.contains(token) {
+            return unauthorized();
+        }
+        token.to_owned()
+    } else {
+        let user = body["user"].as_str().unwrap_or_default();
+        let password = body["password"].as_str().unwrap_or_default();
+        // The password is checked before the code, as on the real server.
+        if user != world::USERNAME || password != world::PASSWORD {
+            return unauthorized();
+        }
+        // The 2FA errors carry the challenge, as the real server's do.
+        let two_factor = |code: &str, message: &str| {
+            let body = json!({
+                "status": "error", "success": false, "error": code, "message": message,
+                "details": { "method": "totp", "codeGenerated": false, "availableMethods": ["totp"] },
+            });
+            (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response()
+        };
+        match body["code"].as_str() {
+            None => return two_factor("totp-required", "TOTP Required"),
+            Some(code) if code != world::TWO_FACTOR_CODE => {
+                return two_factor("totp-invalid", "TOTP Invalid");
+            }
+            Some(_) => {}
+        }
+        let token = format!("token-{}", world.new_id());
+        world.tokens.insert(token.clone());
+        token
+    };
+
+    let body = json!({
+        "status": "success",
+        "data": { "userId": world.me().id, "authToken": token, "me": world.user_json(0) },
+    });
+    axum::Json(body).into_response()
+}
+
+async fn logout(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(token) = headers.get("X-Auth-Token").and_then(|v| v.to_str().ok()) {
+            // The probe's token survives, so it can be used again.
+            if token != world::PAT {
+                world.tokens.remove(token);
+            }
+        }
+        // The real server answers 200 with an empty body.
+        StatusCode::OK.into_response()
+    })
+}
+
+async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| ok(world.user_json(0)))
+}
+
+async fn subscriptions(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        let update: Vec<Value> = world
+            .rooms
+            .iter()
+            .filter_map(|room| world.subscription_json(room))
+            .collect();
+        ok(json!({ "update": update, "remove": [] }))
+    })
+}
+
+async fn rooms(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        let update: Vec<Value> = world
+            .rooms
+            .iter()
+            .map(|room| world.room_json(room))
+            .collect();
+        ok(json!({ "update": update, "remove": [] }))
+    })
+}
+
+async fn channels_history(state: State<Shared>, headers: HeaderMap, params: Params) -> Response {
+    history(Kind::Channel, state, headers, params)
+}
+
+async fn groups_history(state: State<Shared>, headers: HeaderMap, params: Params) -> Response {
+    history(Kind::Group, state, headers, params)
+}
+
+async fn dm_history(state: State<Shared>, headers: HeaderMap, params: Params) -> Response {
+    history(Kind::Direct, state, headers, params)
+}
+
+/// `count` messages, newest first, sent before `latest` (if given).
+fn history(
+    kind: Kind,
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Query(params): Params,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let Some(room) = params.get("roomId").and_then(|id| world.room(id)) else {
+            return bad_request("The required \"roomId\" param is missing or wrong.");
+        };
+        if room.kind != kind {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-room-not-found",
+                "The required \"roomId\" or \"roomName\" param provided does not match any room",
+            );
+        }
+        let count: usize = params
+            .get("count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(20);
+        let latest: Option<Timestamp> = params.get("latest").and_then(|t| t.parse().ok());
+        let messages: Vec<Value> = room
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| latest.is_none_or(|latest| m.sent_at < latest))
+            .take(count)
+            .map(|m| world.message_json(m))
+            .collect();
+        ok(json!({ "messages": messages }))
+    })
+}
+
+async fn dm_create(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let username = body["username"].as_str().unwrap_or_default();
+        let Some(room_id) = world.direct_room(username) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-invalid-user",
+                "Invalid user",
+            );
+        };
+        let room = world.room(&room_id).unwrap();
+        let mut json = world.room_json(room);
+        json["rid"] = json!(room_id);
+        ok(json!({ "room": json }))
+    })
+}
+
+async fn send_message(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let room_id = body["message"]["rid"].as_str().unwrap_or_default();
+        let text = body["message"]["msg"].as_str().unwrap_or_default();
+        if !world.memberships.contains_key(room_id) {
+            return error(StatusCode::BAD_REQUEST, "error-not-allowed", "Not allowed");
+        }
+        let Some(index) = world.send(room_id, text) else {
+            return bad_request("No such room.");
+        };
+        let message = &world.room(room_id).unwrap().messages[index];
+        ok(json!({ "message": world.message_json(message) }))
+    })
+}
+
+async fn update_message(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let room_id = body["roomId"].as_str().unwrap_or_default().to_owned();
+        let message_id = body["msgId"].as_str().unwrap_or_default();
+        let text = body["text"].as_str().unwrap_or_default();
+        let Some(index) = own_message(world, &room_id, message_id) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-action-not-allowed",
+                "Editing is not allowed",
+            );
+        };
+        let now = Timestamp::now();
+        let message = &mut world.room_mut(&room_id).unwrap().messages[index];
+        message.text = text.to_owned();
+        message.edited_at = Some(now);
+        message.updated_at = now;
+        let message = &world.room(&room_id).unwrap().messages[index];
+        ok(json!({ "message": world.message_json(message) }))
+    })
+}
+
+async fn delete_message(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let room_id = body["roomId"].as_str().unwrap_or_default().to_owned();
+        let message_id = body["msgId"].as_str().unwrap_or_default();
+        let Some(index) = own_message(world, &room_id, message_id) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-action-not-allowed",
+                "Not allowed",
+            );
+        };
+        // Like the real server: an `rm` placeholder stays, still marked edited.
+        let now = Timestamp::now();
+        let message = &mut world.room_mut(&room_id).unwrap().messages[index];
+        message.text = String::new();
+        message.system = Some("rm");
+        message.edited_at = Some(now);
+        message.updated_at = now;
+        let message = &world.room(&room_id).unwrap().messages[index];
+        let user = world.user_json(0);
+        ok(json!({
+            "_id": message.id,
+            "ts": world::iso(now),
+            "message": { "_id": message.id, "rid": room_id, "u": user },
+        }))
+    })
+}
+
+/// The index of our own, not yet deleted message in a room.
+fn own_message(world: &World, room_id: &str, message_id: &str) -> Option<usize> {
+    world
+        .room(room_id)?
+        .messages
+        .iter()
+        .position(|m| m.id == message_id && m.author == 0 && m.system != Some("rm"))
+}
+
+async fn mark_read(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let room_id = body["roomId"]
+            .as_str()
+            .or(body["rid"].as_str())
+            .unwrap_or_default();
+        if !world.memberships.contains_key(room_id) {
+            return bad_request("must have required property 'roomId'");
+        }
+        world.mark_read(room_id);
+        ok(json!({}))
+    })
+}
+
+// Avatars: no login needed, as on the real server. A square of one colour,
+// picked from the name, so each user and room looks different but stable.
+
+async fn user_avatar(Path(username): Path<String>, params: Params) -> Response {
+    avatar(&username, params)
+}
+
+async fn room_avatar(Path(room_id): Path<String>, params: Params) -> Response {
+    avatar(&room_id, params)
+}
+
+fn avatar(subject: &str, Query(params): Params) -> Response {
+    let size: u32 = params
+        .get("size")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200)
+        .clamp(1, 512);
+    let hash = subject.bytes().fold(0x811C_9DC5_u32, |h, b| {
+        (h ^ b as u32).wrapping_mul(0x0100_0193)
+    });
+    let [r, g, b, _] = hash.to_le_bytes();
+    // Mid-tone colours: readable in light and dark themes.
+    let colour = [64 + r / 2, 64 + g / 2, 64 + b / 2];
+
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(Cursor::new(&mut png), size, size);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let pixels = colour.repeat((size * size) as usize);
+    let written = encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels));
+    match written {
+        Ok(()) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "Not found", "Not found")
+}
