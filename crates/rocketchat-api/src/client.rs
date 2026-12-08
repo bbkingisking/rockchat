@@ -44,6 +44,11 @@ impl Client {
         Ok(response.data)
     }
 
+    /// The server's base URL, as given to [`Client::new`] (without a trailing slash).
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
     /// The server's version. Needs no login, so it also checks that a URL
     /// really points at a Rocket.Chat server.
     pub async fn server_info(&self) -> Result<ServerInfo, Error> {
@@ -77,6 +82,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
     pub fn credentials(&self) -> &Credentials {
         &self.credentials
     }

@@ -1,4 +1,5 @@
 mod login;
+mod saved_session;
 mod tokio_bridge;
 
 use gpui_kit::component::{ActiveTheme, Theme};

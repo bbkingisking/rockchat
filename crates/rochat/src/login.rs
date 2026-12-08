@@ -1,5 +1,8 @@
 //! The login screen: pick a server, log in with username and password,
 //! then enter a 2FA code if the server asks for one.
+//!
+//! A successful login is saved (see `saved_session`) and checked again on the
+//! next launch, so the user only logs in once.
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,12 +14,15 @@ use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use rocketchat_api::auth::LoginRequest;
 use rocketchat_api::error::ApiErrorKind;
-use rocketchat_api::{Client, Error};
+use rocketchat_api::{Client, Error, Session};
 
+use crate::saved_session::SavedSession;
 use crate::tokio_bridge;
 
 /// Where the user is in the login flow.
 enum Stage {
+    /// On launch: checking whether a saved session still works.
+    Restoring,
     /// Asking for the server's address.
     Server,
     /// The server checked out; asking for username and password.
@@ -29,8 +35,11 @@ enum Stage {
         client: Client,
         version: SharedString,
     },
-    /// Done.
-    LoggedIn { username: SharedString },
+    /// Done. Holds the session so we can log it out.
+    LoggedIn {
+        session: Session,
+        username: SharedString,
+    },
 }
 
 pub struct Login {
@@ -47,6 +56,8 @@ pub struct Login {
     busy: bool,
     /// The request in flight. Kept because dropping a `Task` cancels it.
     _request: Option<Task<()>>,
+    /// Saving a fresh login to the keychain, alongside the rest.
+    _save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,8 +93,8 @@ impl Login {
             }),
         );
 
-        Self {
-            stage: Stage::Server,
+        let mut this = Self {
+            stage: Stage::Restoring,
             server,
             username,
             password,
@@ -91,8 +102,122 @@ impl Login {
             error: None,
             busy: false,
             _request: None,
+            _save: None,
             _subscriptions,
+        };
+        this.restore(window, cx);
+        this
+    }
+
+    /// Logs in with the saved session, if there is one that still works;
+    /// otherwise shows the login form.
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = Stage::Restoring;
+        self.start_request(window, cx, async move |this, cx| {
+            // The keychain can block (e.g. on a permission prompt): not on the main thread.
+            let saved = match cx.background_spawn(async { SavedSession::load() }).await {
+                Ok(Some(saved)) => saved,
+                Ok(None) => {
+                    _ = this.update_in(cx, |this, window, cx| this.show_login(None, window, cx));
+                    return;
+                }
+                Err(error) => {
+                    _ = this.update_in(cx, |this, window, cx| {
+                        this.show_login(None, window, cx);
+                        this.error = Some(format!("Couldn't read the saved login: {error}").into());
+                    });
+                    return;
+                }
+            };
+
+            // Check the session with the server: one cheap authenticated request.
+            let server = saved.server.clone();
+            let credentials = saved.credentials();
+            let result = tokio_bridge::run(async move {
+                let session = Client::new(server)?.session(credentials);
+                let user = session.me().await?;
+                Ok::<_, Error>((session, user))
+            })
+            .await;
+
+            match result {
+                Ok((session, user)) => {
+                    _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        this.stage = Stage::LoggedIn {
+                            session,
+                            username: user.username.into(),
+                        };
+                        cx.notify();
+                    });
+                }
+                // Logged out elsewhere, expired, or revoked: forget it, log in again.
+                Err(Error::Api(api)) if api.kind() == ApiErrorKind::SessionInvalid => {
+                    _ = cx.background_spawn(async { SavedSession::delete() }).await;
+                    _ = this.update_in(cx, |this, window, cx| {
+                        this.show_login(Some(saved.server), window, cx);
+                    });
+                }
+                // Offline, VPN down, server unreachable...: the session may be fine.
+                // Keep it, and let the user retry.
+                Err(error) => {
+                    _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        this.error = Some(format!("Couldn't sign in: {error}").into());
+                        cx.notify();
+                    });
+                }
+            }
+        });
+    }
+
+    /// Shows the login form from its first stage, with `server` filled in if given.
+    fn show_login(&mut self, server: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = None;
+        self.stage = Stage::Server;
+        if let Some(server) = server {
+            self.server
+                .update(cx, |input, cx| input.set_value(server, window, cx));
         }
+        cx.notify();
+    }
+
+    /// Saves a fresh login so the next launch can use it. A failure is reported
+    /// but not fatal: the user just logs in again next time.
+    fn remember(&mut self, session: &Session, cx: &mut Context<Self>) {
+        let saved = SavedSession::from_session(session);
+        self._save = Some(cx.spawn(async move |this, cx| {
+            if let Err(error) = cx.background_spawn(async move { saved.save() }).await {
+                _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Couldn't save the login: {error}").into());
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// Logs out on the server and forgets the saved session.
+    fn log_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::LoggedIn { session, .. } = &self.stage else {
+            return;
+        };
+        let session = session.clone();
+        self.start_request(window, cx, async move |this, cx| {
+            let on_server = tokio_bridge::run(async move { session.logout().await }).await;
+            let on_device = cx.background_spawn(async { SavedSession::delete() }).await;
+
+            _ = this.update_in(cx, |this, window, cx| {
+                // Log out here even if something failed; just say what.
+                this.show_login(None, window, cx);
+                this.error = match (on_server, on_device) {
+                    (Err(error), _) => Some(format!("Couldn't log out on the server: {error}")),
+                    (_, Err(error)) => Some(format!("Couldn't remove the saved login: {error}")),
+                    _ => None,
+                }
+                .map(Into::into);
+            });
+        });
     }
 
     /// The form's main action, for whichever stage we're in.
@@ -103,7 +228,7 @@ impl Login {
         match self.stage {
             Stage::Server => self.check_server(window, cx),
             Stage::Credentials { .. } | Stage::TwoFactor { .. } => self.log_in(window, cx),
-            Stage::LoggedIn { .. } => {}
+            Stage::Restoring | Stage::LoggedIn { .. } => {}
         }
     }
 
@@ -175,7 +300,10 @@ impl Login {
                 this.busy = false;
                 match result {
                     Ok(login) => {
+                        let session = client.session(login.credentials());
+                        this.remember(&session, cx);
                         this.stage = Stage::LoggedIn {
+                            session,
                             username: login.me.username.into(),
                         };
                     }
@@ -331,9 +459,41 @@ impl Render for Login {
                 )
                 .into_any_element(),
 
-            Stage::LoggedIn { username } => {
-                Label::new(format!("Logged in as @{username}")).into_any_element()
-            }
+            // While checking: just a message. If the check failed (busy is over),
+            // the error shows below, with a way to retry or to log in afresh.
+            Stage::Restoring if self.busy => Label::new("Signing in…").into_any_element(),
+            Stage::Restoring => div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("retry")
+                        .primary()
+                        .label("Retry")
+                        .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
+                )
+                .child(
+                    Button::new("log-in-again")
+                        .ghost()
+                        .label("Log in again")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_login(None, window, cx)),
+                        ),
+                )
+                .into_any_element(),
+
+            Stage::LoggedIn { username, .. } => div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(Label::new(format!("Logged in as @{username}")))
+                .child(
+                    Button::new("log-out")
+                        .ghost()
+                        .label("Log out")
+                        .loading(self.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.log_out(window, cx))),
+                )
+                .into_any_element(),
         };
 
         div()
