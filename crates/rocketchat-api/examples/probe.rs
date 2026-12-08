@@ -75,7 +75,7 @@ async fn run_checks(session: &Session) {
             let count = |kind| rooms.iter().filter(|r| r.kind == kind).count();
             println!(
                 "GET /api/v1/subscriptions.get → {} rooms: {} channels, {} groups, \
-                 {} direct, {} livechat, {} unknown kind; {} hidden, {} favorite, {} unread",
+                 {} direct, {} livechat, {} unknown kind; {} hidden, {} favorite, {} unread, {} alert",
                 rooms.len(),
                 count(RoomKind::Channel),
                 count(RoomKind::Group),
@@ -85,6 +85,7 @@ async fn run_checks(session: &Session) {
                 rooms.iter().filter(|r| !r.open).count(),
                 rooms.iter().filter(|r| r.favorite).count(),
                 rooms.iter().filter(|r| r.unread > 0).count(),
+                rooms.iter().filter(|r| r.alert).count(),
             );
         }
         Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),

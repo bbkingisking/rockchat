@@ -53,7 +53,7 @@ impl Rochat {
             event.user.clone(),
             event.notice.clone(),
         );
-        let workspace = cx.new(|_| Workspace::new(session, user, notice));
+        let workspace = cx.new(|cx| Workspace::new(session, user, notice, cx));
         self._screen_events = cx.subscribe_in(
             &workspace,
             window,
@@ -95,15 +95,20 @@ impl Rochat {
 impl Render for Rochat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match &self.screen {
-            Screen::Login(login) => login.clone().into_any_element(),
+            // The login form sits in the middle of the window...
+            Screen::Login(login) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(login.clone())
+                .into_any_element(),
+            // ...the workspace fills it.
             Screen::Workspace(workspace) => workspace.clone().into_any_element(),
         };
 
         div()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
             // `Root` paints nothing, so the view paints the theme's colors itself.
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

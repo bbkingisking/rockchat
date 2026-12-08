@@ -5,3 +5,16 @@ members = ["crates/*"]
 # Settings every crate in the workspace inherits with `edition.workspace = true`.
 [workspace.package]
 edition = "2024"
+
+# Workaround for a GPUI bug (gpui-pre 0.3.16): when a `list` re-runs prepaint to
+# autoscroll (e.g. arrowing to an off-screen room in the Sidebar), its rollback
+# (`Window::transact`) doesn't undo the accessibility nodes already registered,
+# so they're registered twice. Debug builds panic on that ("Duplicate a11y node
+# id"); release builds drop the duplicate. This makes our dev builds behave like
+# release here. Remove once GPUI fixes it.
+#
+# It applies to all dependencies ("*"), not just gpui-pre: GPUI and GPUI Kit
+# include some code only with debug assertions on, so they must all agree.
+# Our own crates keep their debug assertions.
+[profile.dev.package."*"]
+debug-assertions = false
