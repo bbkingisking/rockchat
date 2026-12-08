@@ -87,8 +87,47 @@ async fn run_checks(session: &Session) {
                 rooms.iter().filter(|r| r.unread > 0).count(),
                 rooms.iter().filter(|r| r.alert).count(),
             );
+
+            // One group's and one DM's latest messages, as a summary: what kinds
+            // of messages there are, not what they say.
+            for kind in [RoomKind::Group, RoomKind::Direct] {
+                if let Some(room) = rooms.iter().find(|r| r.kind == kind && r.open) {
+                    check_history(session, &room.room_id, kind).await;
+                }
+            }
         }
         Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),
+    }
+}
+
+async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
+    let label = format!("history of a {kind:?} room");
+    match session.history(room_id, kind, 50).await {
+        Ok(messages) => {
+            let (Some(newest), Some(oldest)) = (messages.first(), messages.last()) else {
+                println!("{label} → no messages");
+                return;
+            };
+            let mut system: Vec<_> = messages
+                .iter()
+                .filter_map(|m| m.system.as_deref())
+                .collect();
+            system.sort();
+            system.dedup();
+            println!(
+                "{label} → {} messages, newest {}, oldest {}; {} system (kinds: {}), \
+                 {} with attachments, {} in threads, {} empty text",
+                messages.len(),
+                newest.sent_at,
+                oldest.sent_at,
+                messages.iter().filter(|m| m.system.is_some()).count(),
+                system.join(", "),
+                messages.iter().filter(|m| m.attachment_count() > 0).count(),
+                messages.iter().filter(|m| m.thread_id.is_some()).count(),
+                messages.iter().filter(|m| m.text.is_empty()).count(),
+            );
+        }
+        Err(error) => println!("{label} → {}", describe(&error)),
     }
 }
 

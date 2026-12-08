@@ -363,7 +363,7 @@ fn describe_login_error(error: &Error) -> SharedString {
             _ => api.to_string().into(),
         },
         Error::Http(_) => "Couldn't reach the server.".into(),
-        Error::UnexpectedResponse { .. } => error.to_string().into(),
+        _ => error.to_string().into(),
     }
 }
 

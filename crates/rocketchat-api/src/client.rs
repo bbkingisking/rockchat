@@ -10,7 +10,8 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::error::{ApiError, Error};
-use crate::room::{Subscription, SubscriptionsResponse};
+use crate::message::{HistoryResponse, Message};
+use crate::room::{RoomKind, Subscription, SubscriptionsResponse};
 use crate::server::ServerInfo;
 use crate::user::User;
 
@@ -102,6 +103,32 @@ impl Session {
         let response: SubscriptionsResponse =
             send(self.authenticate(self.client.get("/api/v1/subscriptions.get"))).await?;
         Ok(response.update)
+    }
+
+    /// The latest `count` messages in a room, **newest first** (as the server sends them).
+    ///
+    /// Takes the room's kind because each kind has its own endpoint. Livechat
+    /// rooms aren't supported.
+    pub async fn history(
+        &self,
+        room_id: &str,
+        kind: RoomKind,
+        count: u32,
+    ) -> Result<Vec<Message>, Error> {
+        let path = match kind {
+            RoomKind::Channel => "/api/v1/channels.history",
+            RoomKind::Group => "/api/v1/groups.history",
+            RoomKind::Direct => "/api/v1/dm.history",
+            RoomKind::Livechat | RoomKind::Unknown => {
+                return Err(Error::UnsupportedRoomKind(kind));
+            }
+        };
+        let request = self
+            .client
+            .get(path)
+            .query(&[("roomId", room_id), ("count", &count.to_string())]);
+        let response: HistoryResponse = send(self.authenticate(request)).await?;
+        Ok(response.messages)
     }
 
     /// Invalidates the auth token on the server.

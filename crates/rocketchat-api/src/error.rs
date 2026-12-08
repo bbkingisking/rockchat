@@ -5,9 +5,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::auth::TwoFactorChallenge;
+use crate::room::RoomKind;
 
 /// Everything a call to the server can fail with.
+///
+/// `non_exhaustive`: new kinds of failure may be added, so a `match` on this
+/// outside the library needs a `_` arm.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The server answered with an error. Check [`ApiError::kind`], e.g. for 2FA.
     // `transparent`: print exactly like the inner ApiError.
@@ -25,6 +30,11 @@ pub enum Error {
         status: u16,
         source: serde_json::Error,
     },
+
+    /// This library can't do that for this kind of room, e.g. fetch the
+    /// history of a livechat room, which uses a different API.
+    #[error("not supported for {0:?} rooms")]
+    UnsupportedRoomKind(RoomKind),
 }
 
 /// The error body every REST endpoint returns, observed as:

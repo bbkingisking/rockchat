@@ -5,7 +5,8 @@ edition.workspace = true
 
 # Must never depend on GPUI or any UI crate: other clients should be able to use this.
 [dependencies]
-reqwest = { version = "0.13.5", features = ["json"] }
+jiff = { version = "1.1.0", features = ["serde"] }
+reqwest = { version = "0.13.5", features = ["json", "query"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

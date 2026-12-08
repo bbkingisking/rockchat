@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod client;
 pub mod error;
+pub mod message;
 pub mod room;
 pub mod server;
 pub mod user;
