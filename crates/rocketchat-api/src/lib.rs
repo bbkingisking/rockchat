@@ -9,5 +9,5 @@ pub mod error;
 pub mod user;
 
 // The names most callers need, reachable as `rocketchat_api::Client` etc.
-pub use client::Client;
+pub use client::{Client, Session};
 pub use error::Error;

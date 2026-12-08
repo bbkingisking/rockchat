@@ -1,10 +1,16 @@
-//! [`Client`]: talks to one Rocket.Chat server over HTTP.
+//! Talking to a Rocket.Chat server over HTTP.
+//!
+//! - [`Client`]: not logged in; can only make requests that need no credentials, like `login`.
+//! - [`Session`]: a `Client` plus [`Credentials`]; every request it makes is authenticated.
+//!
+//! Keeping them separate means an authenticated call without credentials can't compile.
 
-use serde::Serialize;
+use reqwest::{RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 
-use crate::auth::{LoginData, LoginRequest, LoginResponse};
+use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::error::{ApiError, Error};
+use crate::user::User;
 
 /// A connection to one Rocket.Chat server.
 ///
@@ -30,32 +36,88 @@ impl Client {
 
     /// Logs in. With 2FA, the first attempt fails with an [`ApiError`] whose
     /// kind is `TwoFactorRequired`; retry with the code in the request.
+    ///
+    /// Pass the result's [`LoginData::credentials`] to [`Client::session`].
     pub async fn login(&self, request: &LoginRequest) -> Result<LoginData, Error> {
-        let response: LoginResponse = self.post("/api/v1/login", request).await?;
+        let response: LoginResponse = send(self.post("/api/v1/login").json(request)).await?;
         Ok(response.data)
     }
 
-    /// POSTs `body` as JSON and parses the answer: as `T` on success, as an [`ApiError`] otherwise.
-    async fn post<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &impl Serialize,
-    ) -> Result<T, Error> {
-        let url = format!("{}{path}", self.server);
-        let response = self.http.post(url).json(body).send().await?;
-
-        let status = response.status();
-        let bytes = response.bytes().await?;
-        let unexpected = |source| Error::UnexpectedResponse {
-            status: status.as_u16(),
-            source,
-        };
-
-        if status.is_success() {
-            serde_json::from_slice(&bytes).map_err(unexpected)
-        } else {
-            let api_error: ApiError = serde_json::from_slice(&bytes).map_err(unexpected)?;
-            Err(api_error.into())
+    /// An authenticated session, from a login or from a personal access token.
+    pub fn session(&self, credentials: Credentials) -> Session {
+        Session {
+            client: self.clone(),
+            credentials,
         }
     }
+
+    fn get(&self, path: &str) -> RequestBuilder {
+        self.http.get(format!("{}{path}", self.server))
+    }
+
+    fn post(&self, path: &str) -> RequestBuilder {
+        self.http.post(format!("{}{path}", self.server))
+    }
+}
+
+/// A logged-in connection: every request carries the user's credentials.
+///
+/// Cheap to clone, like [`Client`].
+#[derive(Debug, Clone)]
+pub struct Session {
+    client: Client,
+    credentials: Credentials,
+}
+
+impl Session {
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+
+    /// The logged-in user. Also a cheap way to check that the credentials still work.
+    pub async fn me(&self) -> Result<User, Error> {
+        send(self.authenticate(self.client.get("/api/v1/me"))).await
+    }
+
+    /// Invalidates the auth token on the server.
+    ///
+    /// Takes `self`, so this session can't be used afterwards.
+    pub async fn logout(self) -> Result<(), Error> {
+        // Only success matters. The docs promise a JSON message, but servers
+        // have been seen to answer with an empty body, so the body is not read.
+        send_raw(self.authenticate(self.client.post("/api/v1/logout"))).await?;
+        Ok(())
+    }
+
+    fn authenticate(&self, request: RequestBuilder) -> RequestBuilder {
+        request
+            .header("X-User-Id", &self.credentials.user_id)
+            .header("X-Auth-Token", &self.credentials.auth_token)
+    }
+}
+
+/// Sends a request and parses a successful answer as `T`.
+async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
+    let response = send_raw(request).await?;
+    let status = response.status().as_u16();
+    let body = response.bytes().await?;
+    serde_json::from_slice(&body).map_err(|source| Error::UnexpectedResponse { status, source })
+}
+
+/// Sends a request. A successful response is returned with its body unread;
+/// any other is turned into an error, its body parsed as an [`ApiError`].
+async fn send_raw(request: RequestBuilder) -> Result<Response, Error> {
+    let response = request.send().await?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+
+    let body = response.bytes().await?;
+    let api_error: ApiError =
+        serde_json::from_slice(&body).map_err(|source| Error::UnexpectedResponse {
+            status: status.as_u16(),
+            source,
+        })?;
+    Err(api_error.into())
 }

@@ -55,9 +55,16 @@ pub enum ApiErrorKind {
     TwoFactorInvalid(TwoFactorChallenge),
     /// Wrong username or password, or an unknown user: the server deliberately doesn't say which.
     Unauthorized,
+    /// The session's credentials are no longer valid (logged out, expired, revoked):
+    /// log in again.
+    SessionInvalid,
     /// Anything else; see `error` and `message`.
     Other,
 }
+
+/// The server has no short code for an invalid session, only this sentence in `error`.
+/// Fragile (a server update could reword it), but it's all there is.
+const SESSION_INVALID: &str = "You must be logged in to do this.";
 
 impl ApiError {
     pub fn kind(&self) -> ApiErrorKind {
@@ -65,6 +72,7 @@ impl ApiError {
             ("totp-required", Some(challenge)) => ApiErrorKind::TwoFactorRequired(challenge),
             ("totp-invalid", Some(challenge)) => ApiErrorKind::TwoFactorInvalid(challenge),
             ("Unauthorized", _) => ApiErrorKind::Unauthorized,
+            (SESSION_INVALID, _) => ApiErrorKind::SessionInvalid,
             _ => ApiErrorKind::Other,
         }
     }
@@ -139,6 +147,17 @@ mod tests {
 
         assert_eq!(error.kind(), ApiErrorKind::Unauthorized);
         assert_eq!(error.details, None);
+    }
+
+    #[test]
+    fn session_invalid() {
+        // A request with the credentials of a logged-out session.
+        let error = parse(json!({
+            "error": "You must be logged in to do this.",
+            "message": "You must be logged in to do this."
+        }));
+
+        assert_eq!(error.kind(), ApiErrorKind::SessionInvalid);
     }
 
     #[test]
