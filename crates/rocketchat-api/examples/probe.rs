@@ -1,20 +1,23 @@
-//! Probe: exercise the library's auth against a real Rocket.Chat server.
-//!
-//! 1. Log in with password + 2FA, and fetch the user with the new session.
-//! 2. Log in again with `Resume` and the token from step 1, as an app does on launch.
-//! 3. Log out, then check that the tokens no longer work.
+//! Probe: run the library against a real Rocket.Chat server and print what comes back.
 //!
 //! Run from the workspace root:
-//!     cargo run -p rocketchat-api --example login
+//!     cargo run -p rocketchat-api --example probe
 //!
-//! Set RC_URL (e.g. https://chat.example.com) to skip the server prompt.
-//! The password and auth tokens are never printed.
+//! Environment (the same names rcterm used):
+//! - RC_URL: the server, e.g. https://chat.example.com. Asked for if not set.
+//! - RC_USER and RC_PAT: your user ID and a personal access token (Rocket.Chat:
+//!   Account → Personal Access Tokens). With both set, no login is needed.
+//!   Otherwise the probe asks for username, password and 2FA code, and logs that
+//!   session out at the end. A token is never logged out: that would delete it.
+//!
+//! The password and tokens are never printed.
 
 use std::io::{self, Write};
 
-use rocketchat_api::auth::{LoginData, LoginRequest};
+use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::error::ApiErrorKind;
-use rocketchat_api::{Client, Error};
+use rocketchat_api::room::RoomKind;
+use rocketchat_api::{Client, Error, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
 #[tokio::main]
@@ -23,54 +26,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(url) => url,
         Err(_) => prompt("Server URL")?,
     };
-    let user = prompt("Username or email")?;
-    let password = rpassword::prompt_password("Password: ")?;
     let client = Client::new(server)?;
 
-    // 1. Password + 2FA.
-    let Some(first) = password_login(&client, &user, &password).await? else {
-        return Ok(());
-    };
-    println!("\n1. Password login OK: {:?}", first.credentials());
-    let session = client.session(first.credentials());
-    println!("   GET /api/v1/me → @{}", session.me().await?.username);
-
-    // 2. Resume with that token: no password, no 2FA.
-    let request = LoginRequest::Resume {
-        resume: first.auth_token.clone(),
-    };
-    let resumed = match client.login(&request).await {
-        Ok(resumed) => resumed,
-        Err(error) => {
-            println!("\n2. Resume login failed: {}", describe(&error));
-            session.logout().await?;
-            return Ok(());
+    // A personal access token if there is one; otherwise a temporary password login.
+    let (session, temporary) = match (std::env::var("RC_USER"), std::env::var("RC_PAT")) {
+        (Ok(user_id), Ok(auth_token)) => {
+            println!("Using the personal access token in RC_PAT.");
+            let credentials = Credentials {
+                user_id,
+                auth_token,
+            };
+            (client.session(credentials), false)
+        }
+        _ => {
+            println!("RC_USER and RC_PAT aren't set: logging in with a password.");
+            let user = prompt("Username or email")?;
+            let password = rpassword::prompt_password("Password: ")?;
+            let Some(login) = password_login(&client, &user, &password).await? else {
+                return Ok(());
+            };
+            (client.session(login.credentials()), true)
         }
     };
-    // Compared, never printed.
-    let same_token = resumed.auth_token == first.auth_token;
-    println!("\n2. Resume login OK. Same token as step 1: {same_token}");
-    let resumed_session = client.session(resumed.credentials());
-    println!(
-        "   GET /api/v1/me → @{}",
-        resumed_session.me().await?.username
-    );
 
-    // 3. Log out every token we got, then check that none of them works any more.
-    resumed_session.logout().await?;
-    if !same_token {
+    run_checks(&session).await;
+
+    if temporary {
         session.logout().await?;
-    }
-    println!("\n3. Logged out.");
-    for (name, login) in [("step 1", &first), ("step 2", &resumed)] {
-        let result = client.session(login.credentials()).me().await;
-        let outcome = match result {
-            Ok(_) => "!! still works".to_owned(),
-            Err(error) => describe(&error),
-        };
-        println!("   GET /api/v1/me with the {name} token → {outcome}");
+        println!("\nLogged out the temporary session.");
     }
     Ok(())
+}
+
+/// What the probe currently looks at. Add new checks here.
+async fn run_checks(session: &Session) {
+    println!();
+    match session.me().await {
+        Ok(user) => println!("GET /api/v1/me → @{}", user.username),
+        Err(error) => {
+            println!("GET /api/v1/me → {}", describe(&error));
+            return;
+        }
+    }
+
+    // The room list: a summary, so names don't have to be pasted anywhere.
+    match session.subscriptions().await {
+        Ok(rooms) => {
+            let count = |kind| rooms.iter().filter(|r| r.kind == kind).count();
+            println!(
+                "GET /api/v1/subscriptions.get → {} rooms: {} channels, {} groups, \
+                 {} direct, {} livechat, {} unknown kind; {} hidden, {} favorite, {} unread",
+                rooms.len(),
+                count(RoomKind::Channel),
+                count(RoomKind::Group),
+                count(RoomKind::Direct),
+                count(RoomKind::Livechat),
+                count(RoomKind::Unknown),
+                rooms.iter().filter(|r| !r.open).count(),
+                rooms.iter().filter(|r| r.favorite).count(),
+                rooms.iter().filter(|r| r.unread > 0).count(),
+            );
+        }
+        Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),
+    }
 }
 
 /// Logs in with a password, asking for 2FA codes until one works.
