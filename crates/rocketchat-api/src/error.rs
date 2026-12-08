@@ -1,9 +1,31 @@
-//! Errors reported by the Rocket.Chat server.
+//! Errors: [`Error`] for anything a library call can fail with, [`ApiError`] for
+//! errors the Rocket.Chat server itself reports.
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::auth::TwoFactorChallenge;
+
+/// Everything a call to the server can fail with.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The server answered with an error. Check [`ApiError::kind`], e.g. for 2FA.
+    // `transparent`: print exactly like the inner ApiError.
+    // `#[from]`: lets `?` turn an ApiError into an Error automatically.
+    #[error(transparent)]
+    Api(#[from] ApiError),
+
+    /// The request never got a proper answer: no network, DNS, TLS, timeout, invalid URL...
+    #[error("could not reach the server: {0}")]
+    Http(#[from] reqwest::Error),
+
+    /// The server answered, but not with the JSON we expected (e.g. an HTML error page).
+    #[error("unexpected response from the server (HTTP {status}): {source}")]
+    UnexpectedResponse {
+        status: u16,
+        source: serde_json::Error,
+    },
+}
 
 /// The error body every REST endpoint returns, observed as:
 ///

@@ -1,5 +1,13 @@
 //! A Rocket.Chat client library: REST and realtime protocol, independent of any UI.
+//!
+//! Async, built on reqwest, so it needs a tokio runtime. Modules other than
+//! `client` hold plain types with no networking, usable with any transport.
 
 pub mod auth;
+pub mod client;
 pub mod error;
 pub mod user;
+
+// The names most callers need, reachable as `rocketchat_api::Client` etc.
+pub use client::Client;
+pub use error::Error;
