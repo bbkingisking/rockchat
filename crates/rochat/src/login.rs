@@ -1,9 +1,12 @@
-//! The login screen: pick a server, then log in with username and password.
+//! The login screen: pick a server, log in with username and password,
+//! then enter a 2FA code if the server asks for one.
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
-use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
+use gpui_kit::component::input::{
+    Input, InputContentType, InputEvent, InputState, OtpEvent, OtpInput, OtpState,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use rocketchat_api::auth::LoginRequest;
@@ -21,6 +24,11 @@ enum Stage {
         client: Client,
         version: SharedString,
     },
+    /// The password was right; the server wants a 2FA code too.
+    TwoFactor {
+        client: Client,
+        version: SharedString,
+    },
     /// Done.
     LoggedIn { username: SharedString },
 }
@@ -31,6 +39,8 @@ pub struct Login {
     server: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
+    /// The 2FA code, one box per digit.
+    code: Entity<OtpState>,
     /// The last thing that went wrong, shown under the form.
     error: Option<SharedString>,
     /// A request is in flight: buttons show a spinner, and submitting again does nothing.
@@ -49,9 +59,11 @@ impl Login {
         });
         let username = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        // Authenticator apps show 6 digits.
+        let code = cx.new(|cx| OtpState::new(6, window, cx));
 
         // Pressing Enter in any field does what the form's button does.
-        let _subscriptions = [&server, &username, &password]
+        let mut _subscriptions: Vec<_> = [&server, &username, &password]
             .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, window, |this, _, event, window, cx| {
@@ -61,12 +73,21 @@ impl Login {
                 })
             })
             .collect();
+        // Typing the last digit of the code submits it, no click needed.
+        _subscriptions.push(
+            cx.subscribe_in(&code, window, |this, _, event, window, cx| {
+                if let OtpEvent::Complete = event {
+                    this.submit(window, cx);
+                }
+            }),
+        );
 
         Self {
             stage: Stage::Server,
             server,
             username,
             password,
+            code,
             error: None,
             busy: false,
             _request: None,
@@ -81,7 +102,7 @@ impl Login {
         }
         match self.stage {
             Stage::Server => self.check_server(window, cx),
-            Stage::Credentials { .. } => self.log_in(window, cx),
+            Stage::Credentials { .. } | Stage::TwoFactor { .. } => self.log_in(window, cx),
             Stage::LoggedIn { .. } => {}
         }
     }
@@ -129,21 +150,28 @@ impl Login {
         });
     }
 
+    /// Logs in with username and password, plus the 2FA code when in that stage.
     fn log_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Stage::Credentials { client, .. } = &self.stage else {
-            return;
+        let (client, version, code) = match &self.stage {
+            Stage::Credentials { client, version } => (client.clone(), version.clone(), None),
+            Stage::TwoFactor { client, version } => {
+                let code = self.code.read(cx).value().to_string();
+                (client.clone(), version.clone(), Some(code))
+            }
+            _ => return,
         };
-        let client = client.clone();
         let request = LoginRequest::Password {
             user: self.username.read(cx).value().trim().to_owned(),
             password: self.password.read(cx).value().to_string(),
-            code: None,
+            code,
         };
 
         self.start_request(window, cx, async move |this, cx| {
-            let result = tokio_bridge::run(async move { client.login(&request).await }).await;
+            // `Client` is cheap to clone; one copy goes to tokio, one stays for the stage.
+            let api = client.clone();
+            let result = tokio_bridge::run(async move { api.login(&request).await }).await;
 
-            _ = this.update(cx, |this, cx| {
+            _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
                     Ok(login) => {
@@ -151,10 +179,29 @@ impl Login {
                             username: login.me.username.into(),
                         };
                     }
+                    Err(Error::Api(api)) => match api.kind() {
+                        ApiErrorKind::TwoFactorRequired(_) => {
+                            this.stage = Stage::TwoFactor { client, version };
+                            this.reset_code(window, cx);
+                        }
+                        ApiErrorKind::TwoFactorInvalid(_) => {
+                            this.error = Some("Wrong code. Try again.".into());
+                            this.reset_code(window, cx);
+                        }
+                        _ => this.error = Some(describe_login_error(&Error::Api(api))),
+                    },
                     Err(error) => this.error = Some(describe_login_error(&error)),
                 }
                 cx.notify();
             });
+        });
+    }
+
+    /// Empties the 2FA code boxes and puts the cursor in the first one.
+    fn reset_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code.update(cx, |code, cx| {
+            code.set_value("", window, cx);
+            code.focus(window, cx);
         });
     }
 
@@ -163,6 +210,18 @@ impl Login {
         self.stage = Stage::Server;
         self.error = None;
         cx.notify();
+    }
+
+    /// Leaves the 2FA stage for the username and password again.
+    fn cancel_two_factor(&mut self, cx: &mut Context<Self>) {
+        if let Stage::TwoFactor { client, version } = &self.stage {
+            self.stage = Stage::Credentials {
+                client: client.clone(),
+                version: version.clone(),
+            };
+            self.error = None;
+            cx.notify();
+        }
     }
 
     /// Marks the view busy and runs `work` as a task that can update the view and its window.
@@ -188,9 +247,6 @@ fn describe_login_error(error: &Error) -> SharedString {
     match error {
         Error::Api(api) => match api.kind() {
             ApiErrorKind::Unauthorized => "Wrong username or password.".into(),
-            ApiErrorKind::TwoFactorRequired(_) => {
-                "Password accepted, but this account needs a 2FA code. Not supported yet.".into()
-            }
             _ => api.to_string().into(),
         },
         Error::Http(_) => "Couldn't reach the server.".into(),
@@ -245,6 +301,33 @@ impl Render for Login {
                         .label("Log in")
                         .loading(self.busy)
                         .on_click(submit),
+                )
+                .into_any_element(),
+
+            Stage::TwoFactor { .. } => v_form()
+                .child(
+                    field()
+                        .label("Authentication code")
+                        .description("From your authenticator app.")
+                        .child(OtpInput::new(&self.code)),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-2fa")
+                                .ghost()
+                                .label("Back")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_two_factor(cx))),
+                        )
+                        .child(
+                            Button::new("verify")
+                                .primary()
+                                .label("Verify")
+                                .loading(self.busy)
+                                .on_click(submit),
+                        ),
                 )
                 .into_any_element(),
 
