@@ -1,0 +1,132 @@
+//! Rooms the user belongs to.
+//!
+//! Rocket.Chat separates a *room* (shared by everyone in it) from a user's
+//! *subscription* to it (personal: unread count, favorite, hidden). The room list
+//! comes from the subscriptions.
+
+use serde::Deserialize;
+
+/// The kind of room, sent as `t`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RoomKind {
+    /// A public channel.
+    #[serde(rename = "c")]
+    Channel,
+    /// A private group.
+    #[serde(rename = "p")]
+    Group,
+    /// A direct message, with one or more people.
+    #[serde(rename = "d")]
+    Direct,
+    /// An omnichannel (customer support) conversation.
+    #[serde(rename = "l")]
+    Livechat,
+    /// A kind newer than this library.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The current user's membership in one room: what a sidebar entry shows.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Subscription {
+    /// The room's ID (`rid`). Use it for everything about the room itself.
+    #[serde(rename = "rid")]
+    pub room_id: String,
+    #[serde(rename = "t")]
+    pub kind: RoomKind,
+    /// The room's name; for a direct message, the other user's username.
+    pub name: String,
+    /// A friendlier name, if any: a channel's display name, or for a direct
+    /// message the other user's full name. Often `null`.
+    pub fname: Option<String>,
+    /// Unread messages, as the server counts them (depends on server settings).
+    #[serde(default)]
+    pub unread: u32,
+    /// Something new happened, even if `unread` is 0 (e.g. in a thread).
+    #[serde(default)]
+    pub alert: bool,
+    /// `false` if the user hid the room from their list.
+    #[serde(default = "yes")]
+    pub open: bool,
+    /// Starred by the user.
+    #[serde(rename = "f", default)]
+    pub favorite: bool,
+}
+
+impl Subscription {
+    /// The name to show: `fname` when there is one, otherwise `name`.
+    pub fn display_name(&self) -> &str {
+        self.fname.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// The body of `GET /api/v1/subscriptions.get`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SubscriptionsResponse {
+    pub update: Vec<Subscription>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_spec_example() {
+        // From rocketchat-openapi/rooms.yaml, `subscriptions.get`.
+        let body = json!({
+            "update": [{
+                "t": "c",
+                "ts": "2017-11-25T15:08:17.249Z",
+                "name": "general",
+                "fname": null,
+                "rid": "GENERAL",
+                "u": { "_id": "EoyAmF4mxx5HxJHJB", "username": "rocket.cat", "name": "Rocket Cat" },
+                "open": true,
+                "alert": true,
+                "unread": 1,
+                "userMentions": 1,
+                "groupMentions": 0,
+                "_updatedAt": "2017-11-25T15:08:17.249Z",
+                "_id": "5ALsG3QhpJfdMpyc8"
+            }],
+            "remove": [],
+            "success": true
+        });
+
+        let response: SubscriptionsResponse = serde_json::from_value(body).unwrap();
+        let general = &response.update[0];
+
+        assert_eq!(general.room_id, "GENERAL");
+        assert_eq!(general.kind, RoomKind::Channel);
+        assert_eq!(general.display_name(), "general");
+        assert_eq!(general.unread, 1);
+        assert!(general.alert && general.open && !general.favorite);
+    }
+
+    #[test]
+    fn direct_message_shows_full_name() {
+        let dm: Subscription = serde_json::from_value(json!({
+            "rid": "abc", "t": "d", "name": "alice", "fname": "Alice Example"
+        }))
+        .unwrap();
+
+        assert_eq!(dm.kind, RoomKind::Direct);
+        assert_eq!(dm.display_name(), "Alice Example");
+        // Missing fields take their defaults.
+        assert_eq!(dm.unread, 0);
+        assert!(dm.open);
+    }
+
+    #[test]
+    fn unknown_kind_still_parses() {
+        let room: Subscription =
+            serde_json::from_value(json!({ "rid": "x", "t": "v", "name": "call" })).unwrap();
+
+        assert_eq!(room.kind, RoomKind::Unknown);
+    }
+}

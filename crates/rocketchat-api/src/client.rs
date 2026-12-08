@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::error::{ApiError, Error};
+use crate::room::{Subscription, SubscriptionsResponse};
 use crate::server::ServerInfo;
 use crate::user::User;
 
@@ -93,6 +94,14 @@ impl Session {
     /// The logged-in user. Also a cheap way to check that the credentials still work.
     pub async fn me(&self) -> Result<User, Error> {
         send(self.authenticate(self.client.get("/api/v1/me"))).await
+    }
+
+    /// Every room the user belongs to, hidden ones included (see
+    /// [`Subscription::open`]), in no particular order.
+    pub async fn subscriptions(&self) -> Result<Vec<Subscription>, Error> {
+        let response: SubscriptionsResponse =
+            send(self.authenticate(self.client.get("/api/v1/subscriptions.get"))).await?;
+        Ok(response.update)
     }
 
     /// Invalidates the auth token on the server.
