@@ -148,32 +148,57 @@ async fn check_activity(session: &Session, subscriptions: &[Subscription]) {
 
 async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
     let label = format!("history of a {kind:?} room");
-    match session.history(room_id, kind, 50).await {
-        Ok(messages) => {
-            let (Some(newest), Some(oldest)) = (messages.first(), messages.last()) else {
-                println!("{label} → no messages");
-                return;
-            };
-            let mut system: Vec<_> = messages
+    let messages = match session.history(room_id, kind, 50, None).await {
+        Ok(messages) => messages,
+        Err(error) => {
+            println!("{label} → {}", describe(&error));
+            return;
+        }
+    };
+    let (Some(newest), Some(oldest)) = (messages.first(), messages.last()) else {
+        println!("{label} → no messages");
+        return;
+    };
+    let mut system: Vec<_> = messages
+        .iter()
+        .filter_map(|m| m.system.as_deref())
+        .collect();
+    system.sort();
+    system.dedup();
+    println!(
+        "{label} → {} messages, newest {}, oldest {}; {} system (kinds: {}), \
+         {} with attachments, {} in threads, {} empty text",
+        messages.len(),
+        newest.sent_at,
+        oldest.sent_at,
+        messages.iter().filter(|m| m.system.is_some()).count(),
+        system.join(", "),
+        messages.iter().filter(|m| m.attachment_count() > 0).count(),
+        messages.iter().filter(|m| m.thread_id.is_some()).count(),
+        messages.iter().filter(|m| m.text.is_empty()).count(),
+    );
+
+    // The page before it: all older than `oldest`, with no message repeated.
+    match session
+        .history(room_id, kind, 50, Some(oldest.sent_at))
+        .await
+    {
+        Ok(older) => {
+            let all_older = older.iter().all(|m| m.sent_at < oldest.sent_at);
+            let repeated = older
                 .iter()
-                .filter_map(|m| m.system.as_deref())
-                .collect();
-            system.sort();
-            system.dedup();
+                .filter(|m| messages.iter().any(|seen| seen.id == m.id))
+                .count();
             println!(
-                "{label} → {} messages, newest {}, oldest {}; {} system (kinds: {}), \
-                 {} with attachments, {} in threads, {} empty text",
-                messages.len(),
-                newest.sent_at,
-                oldest.sent_at,
-                messages.iter().filter(|m| m.system.is_some()).count(),
-                system.join(", "),
-                messages.iter().filter(|m| m.attachment_count() > 0).count(),
-                messages.iter().filter(|m| m.thread_id.is_some()).count(),
-                messages.iter().filter(|m| m.text.is_empty()).count(),
+                "  older page → {} messages{}; all older: {all_older}, repeated: {repeated}",
+                older.len(),
+                older
+                    .first()
+                    .map(|m| format!(", newest {}", m.sent_at))
+                    .unwrap_or_default(),
             );
         }
-        Err(error) => println!("{label} → {}", describe(&error)),
+        Err(error) => println!("  older page → {}", describe(&error)),
     }
 }
 

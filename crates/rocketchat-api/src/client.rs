@@ -5,6 +5,7 @@
 //!
 //! Keeping them separate means an authenticated call without credentials can't compile.
 
+use jiff::Timestamp;
 use reqwest::{RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 
@@ -113,7 +114,12 @@ impl Session {
         Ok(response.update)
     }
 
-    /// The latest `count` messages in a room, **newest first** (as the server sends them).
+    /// Up to `count` messages in a room, **newest first** (as the server sends them).
+    ///
+    /// With `before: None`, the latest messages. To page back, pass the oldest
+    /// message's [`Message::sent_at`] from the previous call: only messages sent
+    /// strictly before it come back, so none repeat. An empty result means
+    /// there's nothing older.
     ///
     /// Takes the room's kind because each kind has its own endpoint. Livechat
     /// rooms aren't supported.
@@ -122,6 +128,7 @@ impl Session {
         room_id: &str,
         kind: RoomKind,
         count: u32,
+        before: Option<Timestamp>,
     ) -> Result<Vec<Message>, Error> {
         let path = match kind {
             RoomKind::Channel => "/api/v1/channels.history",
@@ -131,10 +138,12 @@ impl Session {
                 return Err(Error::UnsupportedRoomKind(kind));
             }
         };
-        let request = self
-            .client
-            .get(path)
-            .query(&[("roomId", room_id), ("count", &count.to_string())]);
+        let mut query = vec![("roomId", room_id.to_owned()), ("count", count.to_string())];
+        if let Some(before) = before {
+            // `latest` is the end of the time range; it's exclusive unless `inclusive=true`.
+            query.push(("latest", before.to_string()));
+        }
+        let request = self.client.get(path).query(&query);
         let response: HistoryResponse = send(self.authenticate(request)).await?;
         Ok(response.messages)
     }
