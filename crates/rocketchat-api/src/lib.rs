@@ -4,6 +4,7 @@
 //! `client` hold plain types with no networking, usable with any transport.
 
 pub mod auth;
+pub mod avatar;
 pub mod client;
 pub mod error;
 pub mod message;

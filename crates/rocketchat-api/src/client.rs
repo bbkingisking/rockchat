@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
+use crate::avatar::{Avatar, AvatarOf};
 use crate::error::{ApiError, Error};
 use crate::message::{HistoryResponse, Message, MessageResponse};
 use crate::room::{
@@ -48,6 +49,12 @@ impl Client {
     pub async fn login(&self, request: &LoginRequest) -> Result<LoginData, Error> {
         let response: LoginResponse = send(self.post("/api/v1/login").json(request)).await?;
         Ok(response.data)
+    }
+
+    /// The URL of an avatar, `size`×`size` pixels. Works without logging in,
+    /// unless the server requires a login for avatars: see [`Session::avatar`].
+    pub fn avatar_url(&self, of: AvatarOf, size: u32) -> String {
+        format!("{}{}", self.server, of.path(size))
     }
 
     /// The server's base URL, as given to [`Client::new`] (without a trailing slash).
@@ -199,6 +206,40 @@ impl Session {
         // Only success matters; the body just echoes the message's ID.
         send_raw(self.authenticate(request)).await?;
         Ok(())
+    }
+
+    /// Marks everything in a room as read.
+    pub async fn mark_read(&self, room_id: &str) -> Result<(), Error> {
+        let request = self
+            .client
+            .post("/api/v1/subscriptions.read")
+            .json(&json!({ "roomId": room_id }));
+        send_raw(self.authenticate(request)).await?;
+        Ok(())
+    }
+
+    /// Downloads an avatar, `size`×`size` pixels, logged in.
+    pub async fn avatar(&self, of: AvatarOf<'_>, size: u32) -> Result<Avatar, Error> {
+        // Avatars ignore the auth headers; they take the credentials as cookies.
+        let cookies = format!(
+            "rc_uid={}; rc_token={}",
+            self.credentials.user_id, self.credentials.auth_token
+        );
+        let request = self
+            .client
+            .get(&of.path(size))
+            .header(reqwest::header::COOKIE, cookies);
+        let response = send_raw(request).await?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = response.bytes().await?.to_vec();
+        Ok(Avatar {
+            content_type,
+            bytes,
+        })
     }
 
     /// Invalidates the auth token on the server.

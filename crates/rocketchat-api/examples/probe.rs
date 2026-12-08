@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
+use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
 use rocketchat_api::{Client, Error, Session};
@@ -106,8 +107,62 @@ async fn run_checks(session: &Session) {
         Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),
     }
 
+    let group = match session.subscriptions().await {
+        Ok(rooms) => rooms.into_iter().find(|r| r.kind == RoomKind::Group),
+        Err(_) => None,
+    };
+    check_avatars(session, &me.username, group.as_ref()).await;
+
     if std::env::var("RC_WRITE").as_deref() == Ok("1") {
         check_writes(session, &me.username).await;
+    }
+}
+
+/// Your avatar and a group's, logged in; and yours without logging in, to see
+/// whether this server lets anyone fetch avatars.
+async fn check_avatars(session: &Session, username: &str, group: Option<&Subscription>) {
+    let mut subjects = vec![("your avatar", AvatarOf::User(username))];
+    if let Some(group) = group {
+        subjects.push(("a group's avatar", AvatarOf::Room(&group.room_id)));
+    }
+    for (label, of) in subjects {
+        match session.avatar(of, 64).await {
+            Ok(avatar) => println!(
+                "{label} → {} bytes, {}, PNG data: {}",
+                avatar.bytes.len(),
+                avatar.content_type.as_deref().unwrap_or("no content type"),
+                avatar.bytes.starts_with(b"\x89PNG"),
+            ),
+            Err(error) => println!("{label} → {}", describe(&error)),
+        }
+    }
+
+    let url = session.client().avatar_url(AvatarOf::User(username), 64);
+    match reqwest::get(&url).await {
+        Ok(response) => println!(
+            "your avatar, not logged in → HTTP {}, {}",
+            response.status(),
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("no content type"),
+        ),
+        Err(error) => println!("your avatar, not logged in → {error}"),
+    }
+}
+
+/// When the user last read a room, per the server.
+async fn last_seen(session: &Session, room_id: &str) -> String {
+    match session.subscriptions().await {
+        Ok(rooms) => match rooms.iter().find(|r| r.room_id == room_id) {
+            Some(room) => room
+                .last_seen
+                .map(|t| t.to_string())
+                .unwrap_or("never".into()),
+            None => "(room not in subscriptions)".into(),
+        },
+        Err(error) => describe(&error),
     }
 }
 
@@ -157,6 +212,15 @@ async fn check_writes(session: &Session, username: &str) {
         Err(error) => println!("delete → {}", describe(&error)),
     }
     print_latest(session, &room, &sent.id, "history after delete").await;
+
+    let before = last_seen(session, &room.id).await;
+    match session.mark_read(&room.id).await {
+        Ok(()) => println!(
+            "mark read → ok; last seen {before} → {}",
+            last_seen(session, &room.id).await
+        ),
+        Err(error) => println!("mark read → {}", describe(&error)),
+    }
 }
 
 /// Prints what the room's history says about the probe's message.
