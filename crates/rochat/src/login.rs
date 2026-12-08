@@ -115,14 +115,17 @@ impl Login {
         }
     }
 
-    /// Logs in with the saved session, if there is one that still works;
+    /// Logs in with the last server's saved session, if it still works;
     /// otherwise shows the login form. Meant for app launch.
     pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = Stage::Restoring;
         self.start_request(window, cx, async move |this, cx| {
             // The keychain can block (e.g. on a permission prompt): not on the main thread.
-            let saved = match cx.background_spawn(async { SavedSession::load() }).await {
-                Ok(Some(saved)) => saved,
+            let server = match cx
+                .background_spawn(async { SavedSession::last_server() })
+                .await
+            {
+                Ok(Some(server)) => server,
                 Ok(None) => {
                     _ = this.update_in(cx, |this, window, cx| this.show_login(None, window, cx));
                     return;
@@ -136,44 +139,40 @@ impl Login {
                 }
             };
 
-            // Check the session with the server: one cheap authenticated request.
-            let server = saved.server.clone();
-            let credentials = saved.credentials();
-            let result = tokio_bridge::run(async move {
-                let session = Client::new(server)?.session(credentials);
-                let user = session.me().await?;
-                Ok::<_, Error>((session, user))
-            })
-            .await;
-
-            match result {
-                Ok((session, user)) => {
-                    _ = this.update(cx, |this, cx| {
-                        this.busy = false;
-                        cx.emit(LoggedIn {
-                            session,
-                            user,
-                            notice: None,
-                        });
-                    });
+            match resume(server.clone(), cx).await {
+                Ok(Some((session, user))) => {
+                    _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
                 }
-                // Logged out elsewhere, expired, or revoked: forget it, log in again.
-                Err(Error::Api(api)) if api.kind() == ApiErrorKind::SessionInvalid => {
-                    _ = cx.background_spawn(async { SavedSession::delete() }).await;
+                Ok(None) => {
                     _ = this.update_in(cx, |this, window, cx| {
-                        this.show_login(Some(saved.server), window, cx);
+                        this.show_login(Some(server), window, cx);
                     });
                 }
-                // Offline, VPN down, server unreachable...: the session may be fine.
-                // Keep it, and let the user retry.
-                Err(error) => {
+                // E.g. offline: the session may be fine. Let the user retry.
+                Err(message) => {
                     _ = this.update(cx, |this, cx| {
                         this.busy = false;
-                        this.error = Some(format!("Couldn't sign in: {error}").into());
+                        this.error = Some(message.into());
                         cx.notify();
                     });
                 }
             }
+        });
+    }
+
+    /// Announces that the user is in; this view's job is done.
+    fn logged_in(
+        &mut self,
+        session: Session,
+        user: User,
+        notice: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        cx.emit(LoggedIn {
+            session,
+            user,
+            notice,
         });
     }
 
@@ -220,6 +219,20 @@ impl Login {
             })
             .await;
 
+            // A session saved for this server? Then no need to log in.
+            let mut problem = None;
+            if let Ok((client, _)) = &result {
+                match resume(client.server().to_owned(), cx).await {
+                    Ok(Some((session, user))) => {
+                        _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
+                        return;
+                    }
+                    Ok(None) => {}
+                    // Odd, as the server just answered; log in normally, but say so.
+                    Err(message) => problem = Some(message),
+                }
+            }
+
             _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
@@ -228,6 +241,7 @@ impl Login {
                             client,
                             version: info.version.into(),
                         };
+                        this.error = problem.map(Into::into);
                         this.username
                             .update(cx, |input, cx| input.focus(window, cx));
                     }
@@ -299,12 +313,7 @@ impl Login {
                 Err(error) => Some(format!("Couldn't save the login for next time: {error}")),
             };
             _ = this.update(cx, |this, cx| {
-                this.busy = false;
-                cx.emit(LoggedIn {
-                    session,
-                    user: login.me,
-                    notice: notice.map(Into::into),
-                });
+                this.logged_in(session, login.me, notice.map(Into::into), cx);
             });
         });
     }
@@ -353,6 +362,47 @@ impl Login {
     pub fn show_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(message.into());
         cx.notify();
+    }
+}
+
+/// Tries the session saved for `server`, checking it with the server.
+///
+/// `Ok(None)`: nothing saved, or it no longer works (then it's forgotten).
+/// `Err`: couldn't tell, e.g. offline; the saved session is kept.
+async fn resume(
+    server: String,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<(Session, User)>, String> {
+    let key = server.clone();
+    let saved = match cx
+        .background_spawn(async move { SavedSession::load(&key) })
+        .await
+    {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return Ok(None),
+        Err(error) => return Err(format!("Couldn't read the saved login: {error}")),
+    };
+
+    // One cheap authenticated request tells whether the session still works.
+    let credentials = saved.credentials();
+    let address = server.clone();
+    let result = tokio_bridge::run(async move {
+        let session = Client::new(address)?.session(credentials);
+        let user = session.me().await?;
+        Ok::<_, Error>((session, user))
+    })
+    .await;
+
+    match result {
+        Ok(found) => Ok(Some(found)),
+        // Logged out elsewhere, expired, or revoked: forget it.
+        Err(error) if error.is_logged_out() => {
+            _ = cx
+                .background_spawn(async move { SavedSession::delete(&server) })
+                .await;
+            Ok(None)
+        }
+        Err(error) => Err(format!("Couldn't sign in: {error}")),
     }
 }
 

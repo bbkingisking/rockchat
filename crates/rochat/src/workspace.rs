@@ -115,9 +115,12 @@ impl Workspace {
         cx.notify();
 
         let session = self.session.clone();
+        let server = session.client().server().to_owned();
         self._log_out = Some(cx.spawn(async move |this, cx| {
             let on_server = tokio_bridge::run(async move { session.logout().await }).await;
-            let on_device = cx.background_spawn(async { SavedSession::delete() }).await;
+            let on_device = cx
+                .background_spawn(async move { SavedSession::delete(&server) })
+                .await;
 
             // Log out here even if something failed; just say what.
             let notice = match (on_server, on_device) {
