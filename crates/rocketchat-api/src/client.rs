@@ -8,11 +8,14 @@
 use jiff::Timestamp;
 use reqwest::{RequestBuilder, Response};
 use serde::de::DeserializeOwned;
+use serde_json::json;
 
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::error::{ApiError, Error};
-use crate::message::{HistoryResponse, Message};
-use crate::room::{Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse};
+use crate::message::{HistoryResponse, Message, MessageResponse};
+use crate::room::{
+    DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
+};
 use crate::server::ServerInfo;
 use crate::user::User;
 
@@ -146,6 +149,56 @@ impl Session {
         let request = self.client.get(path).query(&query);
         let response: HistoryResponse = send(self.authenticate(request)).await?;
         Ok(response.messages)
+    }
+
+    /// The direct-message room with `username`, created if there isn't one yet.
+    ///
+    /// With the user's own username, this is their note-to-self room.
+    pub async fn direct_room(&self, username: &str) -> Result<Room, Error> {
+        let request = self
+            .client
+            .post("/api/v1/dm.create")
+            .json(&json!({ "username": username }));
+        let response: DirectRoomResponse = send(self.authenticate(request)).await?;
+        Ok(response.room)
+    }
+
+    /// Sends a message, Markdown and all. Returns it as the server stored it.
+    pub async fn send(&self, room_id: &str, text: &str) -> Result<Message, Error> {
+        let request = self
+            .client
+            .post("/api/v1/chat.sendMessage")
+            .json(&json!({ "message": { "rid": room_id, "msg": text } }));
+        let response: MessageResponse = send(self.authenticate(request)).await?;
+        Ok(response.message)
+    }
+
+    /// Replaces a message's text. Returns the edited message.
+    pub async fn edit(
+        &self,
+        room_id: &str,
+        message_id: &str,
+        text: &str,
+    ) -> Result<Message, Error> {
+        let request = self.client.post("/api/v1/chat.update").json(&json!({
+            "roomId": room_id,
+            "msgId": message_id,
+            "text": text,
+        }));
+        let response: MessageResponse = send(self.authenticate(request)).await?;
+        Ok(response.message)
+    }
+
+    /// Deletes a message. Depending on server settings, the room may keep a
+    /// "message removed" placeholder (a system message of kind `rm`).
+    pub async fn delete(&self, room_id: &str, message_id: &str) -> Result<(), Error> {
+        let request = self
+            .client
+            .post("/api/v1/chat.delete")
+            .json(&json!({ "roomId": room_id, "msgId": message_id }));
+        // Only success matters; the body just echoes the message's ID.
+        send_raw(self.authenticate(request)).await?;
+        Ok(())
     }
 
     /// Invalidates the auth token on the server.

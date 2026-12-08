@@ -80,6 +80,12 @@ pub struct Room {
     pub last_message_at: Option<Timestamp>,
 }
 
+/// The body of `POST /api/v1/dm.create`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DirectRoomResponse {
+    pub room: Room,
+}
+
 /// The body of `GET /api/v1/rooms.get`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct RoomsResponse {

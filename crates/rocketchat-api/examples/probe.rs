@@ -9,6 +9,9 @@
 //!   Account → Personal Access Tokens). With both set, no login is needed.
 //!   Otherwise the probe asks for username, password and 2FA code, and logs that
 //!   session out at the end. A token is never logged out: that would delete it.
+//! - RC_WRITE=1: also check sending, editing and deleting. This only touches
+//!   your own note-to-self DM, and deletes what it sent. Without it, the probe
+//!   changes nothing on the server.
 //!
 //! The password and tokens are never printed.
 
@@ -17,7 +20,7 @@ use std::io::{self, Write};
 
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::error::ApiErrorKind;
-use rocketchat_api::room::{RoomKind, Subscription};
+use rocketchat_api::room::{Room, RoomKind, Subscription};
 use rocketchat_api::{Client, Error, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
@@ -62,13 +65,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// What the probe currently looks at. Add new checks here.
 async fn run_checks(session: &Session) {
     println!();
-    match session.me().await {
-        Ok(user) => println!("GET /api/v1/me → @{}", user.username),
+    let me = match session.me().await {
+        Ok(user) => user,
         Err(error) => {
             println!("GET /api/v1/me → {}", describe(&error));
             return;
         }
-    }
+    };
+    println!("GET /api/v1/me → @{}", me.username);
 
     // The room list: a summary, so names don't have to be pasted anywhere.
     match session.subscriptions().await {
@@ -100,6 +104,74 @@ async fn run_checks(session: &Session) {
             }
         }
         Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),
+    }
+
+    if std::env::var("RC_WRITE").as_deref() == Ok("1") {
+        check_writes(session, &me.username).await;
+    }
+}
+
+/// Sends, edits and deletes one message in the user's note-to-self DM.
+async fn check_writes(session: &Session, username: &str) {
+    println!();
+    let room = match session.direct_room(username).await {
+        Ok(room) => room,
+        Err(error) => {
+            println!("note-to-self room → {}", describe(&error));
+            return;
+        }
+    };
+    println!("note-to-self room → {:?} room", room.kind);
+
+    let sent = match session.send(&room.id, "rochat probe test").await {
+        Ok(message) => message,
+        Err(error) => {
+            println!("send → {}", describe(&error));
+            return;
+        }
+    };
+    println!(
+        "send → {:?}, at {}, by @{}",
+        sent.text, sent.sent_at, sent.author.username
+    );
+
+    // From here on a message exists: whatever happens, try to delete it.
+    match session
+        .edit(&room.id, &sent.id, "rochat probe test (edited)")
+        .await
+    {
+        Ok(edited) => println!(
+            "edit → {:?}, edited at {}",
+            edited.text,
+            edited
+                .edited_at
+                .map(|t| t.to_string())
+                .unwrap_or("(not set)".into())
+        ),
+        Err(error) => println!("edit → {}", describe(&error)),
+    }
+    print_latest(session, &room, &sent.id, "history after edit").await;
+
+    match session.delete(&room.id, &sent.id).await {
+        Ok(()) => println!("delete → ok"),
+        Err(error) => println!("delete → {}", describe(&error)),
+    }
+    print_latest(session, &room, &sent.id, "history after delete").await;
+}
+
+/// Prints what the room's history says about the probe's message.
+async fn print_latest(session: &Session, room: &Room, message_id: &str, label: &str) {
+    match session.history(&room.id, room.kind, 5, None).await {
+        Ok(messages) => match messages.iter().find(|m| m.id == message_id) {
+            Some(m) => println!(
+                "{label} → found: {:?}, system: {:?}, edited: {}",
+                m.text,
+                m.system,
+                m.edited_at.is_some()
+            ),
+            None => println!("{label} → not among the latest 5"),
+        },
+        Err(error) => println!("{label} → {}", describe(&error)),
     }
 }
 

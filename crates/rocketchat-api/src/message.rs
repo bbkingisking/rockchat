@@ -24,6 +24,9 @@ pub struct Message {
     /// When it was sent.
     #[serde(rename = "ts", deserialize_with = "timestamp::required")]
     pub sent_at: Timestamp,
+    /// When it was last edited; `None` if never.
+    #[serde(rename = "editedAt", default, deserialize_with = "timestamp::optional")]
+    pub edited_at: Option<Timestamp>,
     /// Who sent it. Only `id`, `username` and `name` are sent with a message.
     #[serde(rename = "u")]
     pub author: User,
@@ -44,6 +47,12 @@ impl Message {
     pub fn attachment_count(&self) -> usize {
         self.attachments.len()
     }
+}
+
+/// The body of `chat.sendMessage` and `chat.update`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MessageResponse {
+    pub message: Message,
 }
 
 /// The body of `GET /api/v1/{channels,groups,dm}.history`.
@@ -93,9 +102,41 @@ mod tests {
         assert_eq!(message.author.username, "testing");
         assert_eq!(message.sent_at.to_string(), "2016-12-09T12:50:51.555Z");
         assert_eq!(message.system, None);
+        assert_eq!(message.edited_at, None);
         assert_eq!(message.attachment_count(), 0);
         // A "user joined" system message: its text is the username.
         assert_eq!(joined.system.as_deref(), Some("uj"));
+    }
+
+    #[test]
+    fn edited_message_from_spec_example() {
+        // Trimmed from rocketchat-openapi/messaging.yaml, `chat.update`
+        // (its `urls` and parsed-Markdown `md` left out).
+        let body = json!({
+            "message": {
+                "_id": "vzGBzSwy6jJQDwtZe",
+                "rid": "64f0f82c2c26843a68c1f7ba",
+                "msg": "Updated list of links! https://google.com",
+                "ts": "2023-09-20T17:27:59.945Z",
+                "u": { "_id": "rbAXPnMktTFbNpwtJ", "username": "roxie", "name": "test test" },
+                "_updatedAt": "2023-09-20T22:22:45.793Z",
+                "mentions": [],
+                "channels": [],
+                "editedAt": "2023-09-20T22:22:45.737Z",
+                "editedBy": { "_id": "rbAXPnMktTFbNpwtJ", "username": "roxie" }
+            },
+            "success": true
+        });
+
+        let message = serde_json::from_value::<MessageResponse>(body)
+            .unwrap()
+            .message;
+
+        assert_eq!(message.author.name.as_deref(), Some("test test"));
+        assert_eq!(
+            message.edited_at.map(|t| t.to_string()).as_deref(),
+            Some("2023-09-20T22:22:45.737Z")
+        );
     }
 
     #[test]
