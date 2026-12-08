@@ -12,6 +12,7 @@ use rocketchat_api::room::RoomKind;
 use rocketchat_api::user::User;
 
 use crate::room_list::{self, RoomEntry};
+use crate::room_view::RoomView;
 use crate::saved_session::SavedSession;
 use crate::tokio_bridge;
 
@@ -35,8 +36,8 @@ pub struct Workspace {
     session: Session,
     user: User,
     rooms: Rooms,
-    /// The open room's ID.
-    selected: Option<String>,
+    /// The open room, if any.
+    open: Option<Entity<RoomView>>,
     /// A message for the user, e.g. from logging in.
     notice: Option<SharedString>,
     /// Logging out is in progress.
@@ -56,7 +57,7 @@ impl Workspace {
             session,
             user,
             rooms: Rooms::Loading,
-            selected: None,
+            open: None,
             notice,
             logging_out: false,
             _load_rooms: None,
@@ -91,9 +92,22 @@ impl Workspace {
         }));
     }
 
-    fn select(&mut self, room_id: String, cx: &mut Context<Self>) {
-        self.selected = Some(room_id);
+    /// Opens `room` on the right, unless it's open already.
+    fn open(&mut self, room: RoomEntry, cx: &mut Context<Self>) {
+        if self.open_id(cx).as_deref() == Some(room.id()) {
+            return;
+        }
+        let session = self.session.clone();
+        // Replacing the old view drops it, which cancels anything it was loading.
+        self.open = Some(cx.new(|cx| RoomView::new(session, room, cx)));
         cx.notify();
+    }
+
+    /// The open room's ID.
+    fn open_id(&self, cx: &App) -> Option<String> {
+        self.open
+            .as_ref()
+            .map(|view| view.read(cx).room_id().to_owned())
     }
 
     /// Logs out on the server and forgets the saved session, then emits [`LoggedOut`].
@@ -131,8 +145,11 @@ impl Workspace {
             Rooms::Loaded(rooms) => rooms,
             Rooms::Loading | Rooms::Failed(_) => &[],
         };
-        let items: Vec<SidebarMenuItem> =
-            rooms.iter().map(|room| self.room_item(room, cx)).collect();
+        let open_id = self.open_id(cx);
+        let items: Vec<SidebarMenuItem> = rooms
+            .iter()
+            .map(|room| self.room_item(room, open_id.as_deref() == Some(room.id()), cx))
+            .collect();
 
         Sidebar::new("rooms")
             .child(SidebarMenu::new().children(items))
@@ -155,8 +172,9 @@ impl Workspace {
             )
     }
 
-    fn room_item(&self, room: &RoomEntry, cx: &mut Context<Self>) -> SidebarMenuItem {
+    fn room_item(&self, room: &RoomEntry, open: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
         let room_id = room.id().to_owned();
+        let entry = room.clone();
         let unread = room.subscription.unread as usize;
         let news = room.has_news();
 
@@ -164,7 +182,7 @@ impl Workspace {
             .icon(kind_icon(room.subscription.kind))
             // A stable ID keeps keyboard focus on the right room when the list changes.
             .id(SharedString::from(room_id.clone()))
-            .active(self.selected.as_deref() == Some(room.id()))
+            .active(open)
             .when(news, |item| {
                 item.label_style(StyleRefinement::default().font_weight(FontWeight::BOLD))
             })
@@ -175,40 +193,33 @@ impl Workspace {
             .when(news && unread == 0, |item| {
                 item.suffix(|_, cx| news_dot(cx))
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.select(room_id.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open(entry.clone(), cx)))
     }
 
     /// The right-hand side: the open room, or what's going on with the list.
     fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.rooms {
-            Rooms::Loading => Label::new("Loading rooms…").into_any_element(),
-            Rooms::Failed(error) => div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_color(cx.theme().danger)
-                        .child(Label::new(error.clone())),
-                )
-                .child(
-                    Button::new("retry-rooms")
-                        .primary()
-                        .label("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.load_rooms(cx))),
-                )
-                .into_any_element(),
-            Rooms::Loaded(rooms) => {
-                let open = self
-                    .selected
-                    .as_ref()
-                    .and_then(|id| rooms.iter().find(|room| room.id() == id));
-                match open {
-                    Some(room) => Label::new(room.name().to_owned()).into_any_element(),
-                    None => Label::new("Select a room").into_any_element(),
-                }
-            }
+        let content = match (&self.rooms, &self.open) {
+            (_, Some(view)) => view.clone().into_any_element(),
+            (Rooms::Loading, None) => centered(Label::new("Loading rooms…")),
+            (Rooms::Failed(error), None) => centered(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(cx.theme().danger)
+                            .child(Label::new(error.clone())),
+                    )
+                    .child(
+                        Button::new("retry-rooms")
+                            .primary()
+                            .label("Retry")
+                            .on_click(cx.listener(|this, _, _, cx| this.load_rooms(cx))),
+                    ),
+            ),
+            (Rooms::Loaded(_), None) => centered(Label::new("Select a room")),
         };
 
         div()
@@ -216,16 +227,26 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .child(content)
             .children(self.notice.clone().map(|notice| {
                 div()
+                    .px_4()
+                    .py_2()
                     .text_color(cx.theme().danger)
                     .child(Label::new(notice))
             }))
+            .child(content)
     }
+}
+
+/// Something in the middle of the main area.
+fn centered(content: impl IntoElement) -> AnyElement {
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(content)
+        .into_any_element()
 }
 
 impl Render for Workspace {
