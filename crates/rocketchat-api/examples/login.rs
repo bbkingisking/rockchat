@@ -10,6 +10,7 @@
 use std::io::{self, Write};
 
 use rocketchat_api::auth::{LoginRequest, LoginResponse, TwoFactorChallenge};
+use rocketchat_api::error::{ApiError, ApiErrorKind};
 use serde_json::Value;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,16 +36,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut body = send(&agent, &url, &request)?;
 
-    // If the server wants a 2FA code, show what it asked for, then retry with one.
-    if let Some(details) = body.get("details") {
-        match serde_json::from_value::<TwoFactorChallenge>(details.clone()) {
-            Ok(challenge) => println!("\nParsed as TwoFactorChallenge: {challenge:#?}"),
-            Err(error) => println!("\n`details` did not parse as TwoFactorChallenge: {error}"),
-        }
-        let code = prompt("\n2FA code")?;
+    // While the server wants a 2FA code (first time, or again after a wrong one), ask and retry.
+    while let Some(challenge) = two_factor_challenge(&body) {
+        let code = prompt(&format!("\n2FA code ({:?})", challenge.method))?;
         let request = LoginRequest::Password {
-            user,
-            password,
+            user: user.clone(),
+            password: password.clone(),
             code: Some(code),
         };
         body = send(&agent, &url, &request)?;
@@ -62,6 +59,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => println!("\nNot a LoginResponse ({error})."),
     }
     Ok(())
+}
+
+/// If `body` is an error, prints how our `ApiError` reads it; returns the 2FA challenge if any.
+fn two_factor_challenge(body: &Value) -> Option<TwoFactorChallenge> {
+    let error: ApiError = serde_json::from_value(body.clone()).ok()?;
+    println!("\nParsed as ApiError: {error} → {:?}", error.kind());
+    match error.kind() {
+        ApiErrorKind::TwoFactorRequired(challenge) | ApiErrorKind::TwoFactorInvalid(challenge) => {
+            Some(challenge)
+        }
+        _ => None,
+    }
 }
 
 /// POSTs the request as JSON, prints the status and (token-redacted) body, and returns the body.

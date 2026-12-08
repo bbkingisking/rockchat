@@ -6,8 +6,9 @@ edition.workspace = true
 # Must never depend on GPUI or any UI crate: other clients should be able to use this.
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
 
 [dev-dependencies]
 rpassword = "7.5.5"
-serde_json = "1.0.157"
 ureq = { version = "3.6.0", features = ["json"] }
