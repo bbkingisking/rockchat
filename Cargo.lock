@@ -5713,6 +5713,10 @@ dependencies = [
 [[package]]
 name = "rocketchat-api"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ropey"
