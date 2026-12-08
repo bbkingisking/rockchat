@@ -110,7 +110,7 @@ fn answer(
         Some("method") if message["method"] == "login" => {
             let world = world.lock().unwrap();
             let token = message["params"][0]["resume"].as_str().unwrap_or_default();
-            if !world.tokens.contains(token) {
+            if !world.token_works(token) {
                 // What the real server said to a made-up token.
                 let error = json!({
                     "error": 401, "reason": "User not found",

@@ -7,7 +7,7 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::task::JoinHandle;
 
 use crate::rest::Shared;
-use crate::world::{self, Change};
+use crate::world::Change;
 
 pub const HELP: &str = "\
 commands:
@@ -52,7 +52,7 @@ pub async fn run(world: Shared) {
             }
             (Some("revoke"), _) => {
                 let mut world = world.lock().unwrap();
-                world.tokens.retain(|token| token == world::PAT);
+                world.revoke_tokens();
                 // Connected clients notice on their next login: drop them.
                 _ = world.changes.send(Change::Drop);
                 println!("revoked every login token, dropped every websocket");

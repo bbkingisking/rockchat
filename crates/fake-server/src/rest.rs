@@ -70,7 +70,7 @@ fn bad_request(message: &str) -> Response {
 fn authorized(world: &World, headers: &HeaderMap) -> bool {
     let header = |name| headers.get(name).and_then(|v| v.to_str().ok());
     header("X-User-Id") == Some(world.me().id.as_str())
-        && header("X-Auth-Token").is_some_and(|token| world.tokens.contains(token))
+        && header("X-Auth-Token").is_some_and(|token| world.token_works(token))
 }
 
 /// Runs `f` on the world if the request is logged in.
@@ -96,7 +96,7 @@ async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>)
 
     let token = if let Some(token) = body["resume"].as_str() {
         // Resuming needs no 2FA and returns the same token, as observed.
-        if !world.tokens.contains(token) {
+        if !world.token_works(token) {
             return unauthorized();
         }
         token.to_owned()
@@ -122,9 +122,7 @@ async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>)
             }
             Some(_) => {}
         }
-        let token = format!("token-{}", world.new_id());
-        world.tokens.insert(token.clone());
-        token
+        world.issue_token()
     };
 
     let body = json!({
@@ -137,10 +135,7 @@ async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>)
 async fn logout(State(world): State<Shared>, headers: HeaderMap) -> Response {
     with_auth(&world, &headers, |world| {
         if let Some(token) = headers.get("X-Auth-Token").and_then(|v| v.to_str().ok()) {
-            // The probe's token survives, so it can be used again.
-            if token != world::PAT {
-                world.tokens.remove(token);
-            }
+            world.forget_token(token);
         }
         // The real server answers 200 with an empty body.
         StatusCode::OK.into_response()

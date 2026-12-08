@@ -93,8 +93,9 @@ pub struct World {
     pub rooms: Vec<Room>,
     /// By room ID.
     pub memberships: HashMap<String, Membership>,
-    /// Auth tokens that currently work.
-    pub tokens: HashSet<String>,
+    /// Auth tokens that currently work. Kept in [`tokens_file`] too, so a
+    /// login survives restarting the fake server, as on a real one.
+    tokens: HashSet<String>,
     /// Every websocket connection listens here.
     pub changes: broadcast::Sender<Change>,
     next_id: u64,
@@ -603,6 +604,69 @@ pub fn generate() -> World {
     }
     world.tokens.insert(PAT.to_owned());
     world
+}
+
+/// Where login tokens are kept between runs: the system's temporary folder.
+fn tokens_file() -> std::path::PathBuf {
+    std::env::temp_dir().join("rochat-fake-server-tokens.txt")
+}
+
+impl World {
+    /// Takes back the login tokens saved by earlier runs, if any.
+    pub fn load_tokens(&mut self) {
+        if let Ok(saved) = std::fs::read_to_string(tokens_file()) {
+            self.tokens.extend(saved.lines().map(str::to_owned));
+        }
+    }
+
+    pub fn token_works(&self, token: &str) -> bool {
+        self.tokens.contains(token)
+    }
+
+    /// A new login token, working from now on.
+    pub fn issue_token(&mut self) -> String {
+        // The time keeps it from matching a token saved by an earlier run:
+        // `new_id` starts the same way every run.
+        let token = format!(
+            "token-{}-{}",
+            jiff::Timestamp::now().as_millisecond(),
+            self.new_id()
+        );
+        self.tokens.insert(token.clone());
+        self.save_tokens();
+        token
+    }
+
+    /// Logging out: `token` stops working. The probe's PAT survives, so it
+    /// can be used again.
+    pub fn forget_token(&mut self, token: &str) {
+        if token != PAT {
+            self.tokens.remove(token);
+            self.save_tokens();
+        }
+    }
+
+    /// Every login token stops working; the PAT survives.
+    pub fn revoke_tokens(&mut self) {
+        self.tokens.retain(|token| token == PAT);
+        self.save_tokens();
+    }
+
+    fn save_tokens(&self) {
+        // The PAT is built in, no need to save it.
+        let lines: Vec<&str> = self
+            .tokens
+            .iter()
+            .map(String::as_str)
+            .filter(|&token| token != PAT)
+            .collect();
+        if let Err(error) = std::fs::write(tokens_file(), lines.join("\n")) {
+            println!(
+                "couldn't save login tokens to {}: {error}",
+                tokens_file().display()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

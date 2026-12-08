@@ -19,7 +19,8 @@ async fn main() {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
-    let world = world::generate();
+    let mut world = world::generate();
+    world.load_tokens();
     let me = world.me().id.clone();
     let rooms = world.rooms.len();
     let world = Arc::new(Mutex::new(world));
