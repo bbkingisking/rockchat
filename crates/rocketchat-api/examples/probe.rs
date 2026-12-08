@@ -12,21 +12,24 @@
 //! - RC_WRITE=1: also check sending, editing and deleting. This only touches
 //!   your own note-to-self DM, and deletes what it sent. Without it, the probe
 //!   changes nothing on the server.
-//! - RC_REALTIME=1: also open the realtime websocket, log in, and listen for
-//!   40 seconds. Read-only. Prints only the kind of each event, not its content.
+//! - RC_REALTIME=1: also open the realtime websocket, log in, and listen to
+//!   room-list changes for 40 seconds. Read-only. Prints what kind of event
+//!   arrived, not its content. With RC_WRITE=1 too: instead of waiting, it
+//!   subscribes to your note-to-self DM and sends, edits and deletes a message
+//!   there over REST, to show each change arriving over the websocket.
 //!
 //! The password and tokens are never printed.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
-use rocketchat_api::{Client, Error, Realtime, Session};
+use rocketchat_api::{Client, Error, Events, Realtime, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
 #[tokio::main]
@@ -117,11 +120,13 @@ async fn run_checks(session: &Session) {
     };
     check_avatars(session, &me.username, group.as_ref()).await;
 
-    if std::env::var("RC_WRITE").as_deref() == Ok("1") {
-        check_writes(session, &me.username).await;
-    }
-    if std::env::var("RC_REALTIME").as_deref() == Ok("1") {
-        check_realtime(session).await;
+    let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
+    let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
+    match (write, realtime) {
+        (true, false) => check_writes(session, &me.username).await,
+        // The realtime check does the writes itself, watching them arrive.
+        (_, true) => check_realtime(session, &me.username, write).await,
+        (false, false) => {}
     }
 }
 
@@ -173,12 +178,12 @@ async fn last_seen(session: &Session, room_id: &str) -> String {
     }
 }
 
-/// Connects over the websocket, listens for a while, and tries a bad token.
-async fn check_realtime(session: &Session) {
+/// Connects over the websocket, watches events, and tries a bad token.
+async fn check_realtime(session: &Session, username: &str, write: bool) {
     println!();
-    let started = std::time::Instant::now();
-    let mut realtime = match Realtime::connect(session).await {
-        Ok(realtime) => realtime,
+    let started = Instant::now();
+    let (realtime, events) = match Realtime::connect(session).await {
+        Ok(connection) => connection,
         Err(error) => {
             println!("realtime connect → {}", describe(&error));
             return;
@@ -189,34 +194,66 @@ async fn check_realtime(session: &Session) {
         started.elapsed(),
         realtime.user_id() == session.credentials().user_id
     );
+    match realtime.subscribe_room_list().await {
+        Ok(()) => println!("subscribe to room list → ok"),
+        Err(error) => println!("subscribe to room list → {}", describe(&error)),
+    }
 
-    let listen = Duration::from_secs(40);
-    println!("listening for {listen:?}...");
-    let deadline = tokio::time::sleep(listen);
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => break,
-            event = realtime.next_event() => match event {
-                Some(Event::Ping) => println!("  {:>5.1?} ping, answered", started.elapsed()),
-                Some(Event::Raw(text)) => {
-                    // Only the kind of message: its content may be private.
-                    let kind = serde_json::from_str::<serde_json::Value>(&text)
-                        .ok()
-                        .and_then(|v| v["msg"].as_str().map(str::to_owned))
-                        .unwrap_or("(no msg field)".into());
-                    println!("  {:>5.1?} other message: {kind}", started.elapsed());
-                }
-                Some(Event::Disconnected { error }) => {
-                    println!("  disconnected: {}", error.map(|e| describe(&e)).unwrap_or("closed".into()));
-                    break;
-                }
-                Some(other) => println!("  {other:?}"),
-                None => break,
-            },
+    let room = if write {
+        match session.direct_room(username).await {
+            Ok(room) => Some(room),
+            Err(error) => {
+                println!("note-to-self room → {}", describe(&error));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(room) = &room {
+        match realtime.subscribe_room(&room.id).await {
+            Ok(()) => println!("subscribe to note-to-self room → ok"),
+            Err(error) => println!("subscribe to note-to-self room → {}", describe(&error)),
         }
     }
+
+    // Print events as they come, while this task makes changes (or waits).
+    let own_room = room.as_ref().map(|room| room.id.clone());
+    let printer = tokio::spawn(print_events(events, started, own_room));
+
+    match &room {
+        Some(room) => {
+            let step = Duration::from_secs(1);
+            println!("  {:>5.1?} REST: send", started.elapsed());
+            match session.send(&room.id, "rochat realtime test").await {
+                Ok(sent) => {
+                    tokio::time::sleep(step).await;
+                    println!("  {:>5.1?} REST: edit", started.elapsed());
+                    if let Err(error) = session
+                        .edit(&room.id, &sent.id, "rochat realtime test (edited)")
+                        .await
+                    {
+                        println!("  edit → {}", describe(&error));
+                    }
+                    tokio::time::sleep(step).await;
+                    println!("  {:>5.1?} REST: delete", started.elapsed());
+                    if let Err(error) = session.delete(&room.id, &sent.id).await {
+                        println!("  delete → {}", describe(&error));
+                    }
+                }
+                Err(error) => println!("  send → {}", describe(&error)),
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            realtime.unsubscribe_room(&room.id);
+        }
+        None => {
+            println!("listening for 40s...");
+            tokio::time::sleep(Duration::from_secs(40)).await;
+        }
+    }
+    // The last handle: dropping it closes the connection, which ends the printer.
     drop(realtime);
+    _ = printer.await;
     println!("closed");
 
     // A made-up token, to see how the server refuses it.
@@ -227,9 +264,63 @@ async fn check_realtime(session: &Session) {
     match Realtime::connect(&bad).await {
         Ok(_) => println!("realtime with a bad token → logged in?!"),
         Err(error) => println!(
-            "realtime with a bad token → {} ({error:?})",
-            describe(&error)
+            "realtime with a bad token → {}; is_logged_out: {}",
+            describe(&error),
+            error.is_logged_out()
         ),
+    }
+}
+
+/// Prints each event's kind. Content only for the probe's own room, whose
+/// messages are the probe's own.
+async fn print_events(mut events: Events, started: Instant, own_room: Option<String>) {
+    let own = |room_id: &str| own_room.as_deref() == Some(room_id);
+    while let Some(event) = events.next().await {
+        let at = started.elapsed();
+        match event {
+            Event::Ping => println!("  {at:>5.1?} ping, answered"),
+            Event::Message(m) if own(&m.room_id) => println!(
+                "  {at:>5.1?} message: {:?}, edited: {}, system: {:?}",
+                m.text,
+                m.edited_at.is_some(),
+                m.system
+            ),
+            Event::Message(_) => println!("  {at:>5.1?} message in another room"),
+            Event::MessageDeleted { room_id, .. } => {
+                println!(
+                    "  {at:>5.1?} message deleted, in own room: {}",
+                    own(&room_id)
+                )
+            }
+            Event::SubscriptionChanged(s) => println!(
+                "  {at:>5.1?} subscription changed, own room: {}, unread {}, last seen {}",
+                own(&s.room_id),
+                s.unread,
+                s.last_seen.map(|t| t.to_string()).unwrap_or("never".into())
+            ),
+            Event::SubscriptionRemoved { .. } => println!("  {at:>5.1?} subscription removed"),
+            Event::RoomChanged(r) => println!(
+                "  {at:>5.1?} room changed, own room: {}, last message {}",
+                own(&r.id),
+                r.last_message_at
+                    .map(|t| t.to_string())
+                    .unwrap_or("none".into())
+            ),
+            Event::RoomRemoved { .. } => println!("  {at:>5.1?} room removed"),
+            Event::Raw(text) => {
+                // Only where it came from: its content may be private.
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                println!(
+                    "  {at:>5.1?} not understood: msg {}, collection {}, event {}",
+                    v["msg"], v["collection"], v["fields"]["eventName"]
+                );
+            }
+            Event::Disconnected { error } => println!(
+                "  {at:>5.1?} disconnected: {}",
+                error.map(|e| describe(&e)).unwrap_or("closed".into())
+            ),
+            other => println!("  {at:>5.1?} {other:?}"),
+        }
     }
 }
 

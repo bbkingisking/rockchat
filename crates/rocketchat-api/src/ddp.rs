@@ -6,7 +6,8 @@
 //! - `connect` → `connected` (or `failed`): the handshake;
 //! - `method` → `result`: a request and its answer, matched by `id`;
 //! - `ping` → `pong`: keep-alive, both ways;
-//! - `sub` → `ready`, then `changed`...: subscriptions to event streams (later).
+//! - `sub` → `ready` (or `nosub` if refused), then `changed` for each event;
+//!   `unsub` → `nosub`: subscriptions to event streams.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,9 +31,33 @@ pub(crate) enum Incoming {
         result: Value,
         error: Option<MethodError>,
     },
+    /// Subscriptions that are now active, by id.
+    Ready {
+        subs: Vec<String>,
+    },
+    /// A subscription ended: refused (with `error`), or after our `unsub`.
+    Nosub {
+        id: String,
+        error: Option<MethodError>,
+    },
+    /// An event on a stream we subscribed to.
+    Changed {
+        collection: String,
+        fields: Option<Fields>,
+    },
     /// Anything else, including frames with no `msg` at all (e.g. `{"server_id":"0"}`).
     #[serde(other)]
     Other,
+}
+
+/// What a `changed` carries, for Rocket.Chat's `stream-*` collections.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Fields {
+    /// Which event: a room ID, or e.g. `"<userId>/subscriptions-changed"`.
+    #[serde(rename = "eventName")]
+    pub event_name: String,
+    #[serde(default)]
+    pub args: Vec<Value>,
 }
 
 impl Incoming {
@@ -58,6 +83,17 @@ pub(crate) fn pong(id: Option<&str>) -> String {
 /// Calls a server method, e.g. `login`. The answer is a `result` with the same `id`.
 pub(crate) fn method(id: &str, method: &str, params: Value) -> String {
     json!({ "msg": "method", "id": id, "method": method, "params": params }).to_string()
+}
+
+/// Subscribes to a stream, e.g. `stream-room-messages` with `[roomId, false]`.
+/// The answer is a `ready` listing this `id`, or a `nosub` with an error.
+pub(crate) fn sub(id: &str, name: &str, params: Value) -> String {
+    json!({ "msg": "sub", "id": id, "name": name, "params": params }).to_string()
+}
+
+/// Ends the subscription with this `id`.
+pub(crate) fn unsub(id: &str) -> String {
+    json!({ "msg": "unsub", "id": id }).to_string()
 }
 
 /// A realtime method call failed on the server. The documented example:
@@ -96,8 +132,34 @@ mod tests {
             Incoming::Other
         ));
         assert!(matches!(
-            Incoming::parse(r#"{"msg":"changed","collection":"x"}"#),
+            Incoming::parse(r#"{"msg":"updated","methods":["1"]}"#),
             Incoming::Other
+        ));
+    }
+
+    #[test]
+    fn parses_subscription_messages() {
+        let Incoming::Ready { subs } = Incoming::parse(r#"{"msg":"ready","subs":["89494"]}"#)
+        else {
+            panic!("not ready");
+        };
+        assert_eq!(subs, ["89494"]);
+
+        let Incoming::Changed { collection, fields } = Incoming::parse(
+            r#"{"msg":"changed","collection":"stream-room-messages","id":"id",
+                "fields":{"eventName":"ROOM","args":[{"_id":"m"}]}}"#,
+        ) else {
+            panic!("not changed");
+        };
+        let fields = fields.unwrap();
+        assert_eq!(collection, "stream-room-messages");
+        assert_eq!(fields.event_name, "ROOM");
+        assert_eq!(fields.args.len(), 1);
+
+        // A plain unsubscribe acknowledgement has no error.
+        assert!(matches!(
+            Incoming::parse(r#"{"msg":"nosub","id":"7"}"#),
+            Incoming::Nosub { error: None, .. }
         ));
     }
 

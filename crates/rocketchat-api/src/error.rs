@@ -58,6 +58,20 @@ pub enum Error {
     UnsupportedRoomKind(RoomKind),
 }
 
+impl Error {
+    /// The session's token no longer works (logged out, expired, revoked):
+    /// the user has to log in again. Recognizes both REST's and realtime's way
+    /// of saying so.
+    pub fn is_logged_out(&self) -> bool {
+        match self {
+            Error::Api(api) => api.kind() == ApiErrorKind::SessionInvalid,
+            // Seen on realtime login with a bad token: 401 "User not found".
+            Error::Method(method) => method.error == 401,
+            _ => false,
+        }
+    }
+}
+
 /// The error body every REST endpoint returns, observed as:
 ///
 /// ```json
@@ -189,6 +203,22 @@ mod tests {
         }));
 
         assert_eq!(error.kind(), ApiErrorKind::SessionInvalid);
+        assert!(Error::Api(error).is_logged_out());
+    }
+
+    #[test]
+    fn realtime_logged_out() {
+        // What the probe got for realtime login with a made-up token.
+        let refused: MethodError = serde_json::from_value(json!({
+            "error": 401,
+            "reason": "User not found",
+            "message": "User not found [401]",
+            "errorType": "Meteor.Error"
+        }))
+        .unwrap();
+
+        assert!(Error::Method(refused).is_logged_out());
+        assert!(!Error::Timeout.is_logged_out());
     }
 
     #[test]
