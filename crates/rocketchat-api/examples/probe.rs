@@ -12,17 +12,21 @@
 //! - RC_WRITE=1: also check sending, editing and deleting. This only touches
 //!   your own note-to-self DM, and deletes what it sent. Without it, the probe
 //!   changes nothing on the server.
+//! - RC_REALTIME=1: also open the realtime websocket, log in, and listen for
+//!   40 seconds. Read-only. Prints only the kind of each event, not its content.
 //!
 //! The password and tokens are never printed.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::time::Duration;
 
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
+use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
-use rocketchat_api::{Client, Error, Session};
+use rocketchat_api::{Client, Error, Realtime, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
 #[tokio::main]
@@ -116,6 +120,9 @@ async fn run_checks(session: &Session) {
     if std::env::var("RC_WRITE").as_deref() == Ok("1") {
         check_writes(session, &me.username).await;
     }
+    if std::env::var("RC_REALTIME").as_deref() == Ok("1") {
+        check_realtime(session).await;
+    }
 }
 
 /// Your avatar and a group's, logged in; and yours without logging in, to see
@@ -163,6 +170,66 @@ async fn last_seen(session: &Session, room_id: &str) -> String {
             None => "(room not in subscriptions)".into(),
         },
         Err(error) => describe(&error),
+    }
+}
+
+/// Connects over the websocket, listens for a while, and tries a bad token.
+async fn check_realtime(session: &Session) {
+    println!();
+    let started = std::time::Instant::now();
+    let mut realtime = match Realtime::connect(session).await {
+        Ok(realtime) => realtime,
+        Err(error) => {
+            println!("realtime connect → {}", describe(&error));
+            return;
+        }
+    };
+    println!(
+        "realtime connect → logged in after {:?}, same user as REST: {}",
+        started.elapsed(),
+        realtime.user_id() == session.credentials().user_id
+    );
+
+    let listen = Duration::from_secs(40);
+    println!("listening for {listen:?}...");
+    let deadline = tokio::time::sleep(listen);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            event = realtime.next_event() => match event {
+                Some(Event::Ping) => println!("  {:>5.1?} ping, answered", started.elapsed()),
+                Some(Event::Raw(text)) => {
+                    // Only the kind of message: its content may be private.
+                    let kind = serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .and_then(|v| v["msg"].as_str().map(str::to_owned))
+                        .unwrap_or("(no msg field)".into());
+                    println!("  {:>5.1?} other message: {kind}", started.elapsed());
+                }
+                Some(Event::Disconnected { error }) => {
+                    println!("  disconnected: {}", error.map(|e| describe(&e)).unwrap_or("closed".into()));
+                    break;
+                }
+                Some(other) => println!("  {other:?}"),
+                None => break,
+            },
+        }
+    }
+    drop(realtime);
+    println!("closed");
+
+    // A made-up token, to see how the server refuses it.
+    let bad = session.client().session(Credentials {
+        user_id: session.credentials().user_id.clone(),
+        auth_token: "not-a-real-token".into(),
+    });
+    match Realtime::connect(&bad).await {
+        Ok(_) => println!("realtime with a bad token → logged in?!"),
+        Err(error) => println!(
+            "realtime with a bad token → {} ({error:?})",
+            describe(&error)
+        ),
     }
 }
 

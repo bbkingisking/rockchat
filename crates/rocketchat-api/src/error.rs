@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::auth::TwoFactorChallenge;
+use crate::ddp::MethodError;
 use crate::room::RoomKind;
 
 /// Everything a call to the server can fail with.
@@ -30,6 +31,26 @@ pub enum Error {
         status: u16,
         source: serde_json::Error,
     },
+
+    /// The realtime websocket failed: couldn't connect, or the connection broke.
+    #[error("realtime connection failed: {0}")]
+    WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
+
+    /// The realtime connection is closed, or closed before an answer came.
+    #[error("the realtime connection is closed")]
+    Disconnected,
+
+    /// A realtime method call failed on the server.
+    #[error(transparent)]
+    Method(#[from] MethodError),
+
+    /// The server didn't answer in time.
+    #[error("the server didn't answer in time")]
+    Timeout,
+
+    /// The server broke the realtime protocol, e.g. an odd handshake.
+    #[error("unexpected realtime message: {0}")]
+    Protocol(String),
 
     /// This library can't do that for this kind of room, e.g. fetch the
     /// history of a livechat room, which uses a different API.

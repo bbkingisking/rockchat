@@ -6,8 +6,10 @@
 pub mod auth;
 pub mod avatar;
 pub mod client;
+pub mod ddp;
 pub mod error;
 pub mod message;
+pub mod realtime;
 pub mod room;
 pub mod server;
 mod timestamp;
@@ -16,3 +18,4 @@ pub mod user;
 // The names most callers need, reachable as `rocketchat_api::Client` etc.
 pub use client::{Client, Session};
 pub use error::Error;
+pub use realtime::Realtime;
