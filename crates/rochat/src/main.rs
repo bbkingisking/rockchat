@@ -1,15 +1,26 @@
 mod login;
 mod saved_session;
 mod tokio_bridge;
+mod workspace;
 
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::*;
 
-use crate::login::Login;
+use crate::login::{LoggedIn, Login};
+use crate::workspace::{LoggedOut, Workspace};
+
+/// What the window shows. The root view is the only place that switches it.
+enum Screen {
+    Login(Entity<Login>),
+    Workspace(Entity<Workspace>),
+}
 
 /// The root view of the window.
 struct Rochat {
-    login: Entity<Login>,
+    screen: Screen,
+    /// Listens to the current screen for "I'm done" (logged in / logged out).
+    /// Replaced along with the screen; dropping it unsubscribes from the old one.
+    _screen_events: Subscription,
     /// Keeps the "OS appearance changed" callback alive; dropping it would unsubscribe.
     _appearance: Subscription,
 }
@@ -24,14 +35,70 @@ impl Rochat {
             Theme::sync_system_appearance(Some(window), cx);
         });
 
+        // On launch, try the saved session first.
         let login = cx.new(|cx| Login::new(window, cx));
+        login.update(cx, |login, cx| login.restore(window, cx));
 
-        Self { login, _appearance }
+        Self {
+            _screen_events: Self::when_logged_in(&login, window, cx),
+            screen: Screen::Login(login),
+            _appearance,
+        }
+    }
+
+    /// Switches to the workspace for a fresh session.
+    fn show_workspace(&mut self, event: &LoggedIn, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, user, notice) = (
+            event.session.clone(),
+            event.user.clone(),
+            event.notice.clone(),
+        );
+        let workspace = cx.new(|_| Workspace::new(session, user, notice));
+        self._screen_events = cx.subscribe_in(
+            &workspace,
+            window,
+            |this, _, event: &LoggedOut, window, cx| {
+                this.show_login(event.notice.clone(), window, cx);
+            },
+        );
+        self.screen = Screen::Workspace(workspace);
+        cx.notify();
+    }
+
+    /// Switches to a fresh login form, with `notice` shown on it if given.
+    fn show_login(
+        &mut self,
+        notice: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let login = cx.new(|cx| Login::new(window, cx));
+        if let Some(notice) = notice {
+            login.update(cx, |login, cx| login.show_error(notice, cx));
+        }
+        self._screen_events = Self::when_logged_in(&login, window, cx);
+        self.screen = Screen::Login(login);
+        cx.notify();
+    }
+
+    fn when_logged_in(
+        login: &Entity<Login>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(login, window, |this, _, event: &LoggedIn, window, cx| {
+            this.show_workspace(event, window, cx);
+        })
     }
 }
 
 impl Render for Rochat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let screen = match &self.screen {
+            Screen::Login(login) => login.clone().into_any_element(),
+            Screen::Workspace(workspace) => workspace.clone().into_any_element(),
+        };
+
         div()
             .size_full()
             .flex()
@@ -40,7 +107,7 @@ impl Render for Rochat {
             // `Root` paints nothing, so the view paints the theme's colors itself.
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.login.clone())
+            .child(screen)
     }
 }
 
