@@ -9,6 +9,7 @@ pub mod error;
 pub mod message;
 pub mod room;
 pub mod server;
+mod timestamp;
 pub mod user;
 
 // The names most callers need, reachable as `rocketchat_api::Client` etc.

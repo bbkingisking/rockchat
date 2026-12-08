@@ -2,9 +2,13 @@
 //!
 //! Rocket.Chat separates a *room* (shared by everyone in it) from a user's
 //! *subscription* to it (personal: unread count, favorite, hidden). The room list
-//! comes from the subscriptions.
+//! comes from the subscriptions; [`Room`] adds what's shared, like when the
+//! last message was sent. Join the two on the room ID.
 
+use jiff::Timestamp;
 use serde::Deserialize;
+
+use crate::timestamp;
 
 /// The kind of room, sent as `t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -51,6 +55,10 @@ pub struct Subscription {
     /// Starred by the user.
     #[serde(rename = "f", default)]
     pub favorite: bool,
+    /// When the user last read the room. Compare with
+    /// [`Room::last_message_at`] to tell whether there's something new.
+    #[serde(rename = "ls", default, deserialize_with = "timestamp::optional")]
+    pub last_seen: Option<Timestamp>,
 }
 
 impl Subscription {
@@ -58,6 +66,24 @@ impl Subscription {
     pub fn display_name(&self) -> &str {
         self.fname.as_deref().unwrap_or(&self.name)
     }
+}
+
+/// A room itself, shared by everyone in it. Only what a subscription lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Room {
+    #[serde(rename = "_id")]
+    pub id: String,
+    #[serde(rename = "t")]
+    pub kind: RoomKind,
+    /// When the latest message was sent; `None` if there are no messages yet.
+    #[serde(rename = "lm", default, deserialize_with = "timestamp::optional")]
+    pub last_message_at: Option<Timestamp>,
+}
+
+/// The body of `GET /api/v1/rooms.get`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct RoomsResponse {
+    pub update: Vec<Room>,
 }
 
 /// The body of `GET /api/v1/subscriptions.get`.
@@ -120,6 +146,43 @@ mod tests {
         // Missing fields take their defaults.
         assert_eq!(dm.unread, 0);
         assert!(dm.open);
+        assert_eq!(dm.last_seen, None);
+    }
+
+    #[test]
+    fn room_from_spec_example() {
+        // Trimmed from rocketchat-openapi/rooms.yaml, `rooms.get` (its
+        // `lastMessage` left out), plus a room with no messages.
+        let body = json!({
+            "update": [{
+                "_id": "GENERAL",
+                "ts": "2024-02-14T14:34:49.365Z",
+                "t": "c",
+                "name": "general",
+                "usernames": [],
+                "msgs": 55,
+                "usersCount": 36,
+                "_updatedAt": "2024-07-16T08:49:34.732Z",
+                "default": true,
+                "lm": "2024-07-11T11:32:11.220Z"
+            }, {
+                "_id": "empty", "t": "p", "name": "quiet"
+            }],
+            "remove": [],
+            "success": true
+        });
+
+        let response: RoomsResponse = serde_json::from_value(body).unwrap();
+        let [general, empty] = &response.update[..] else {
+            panic!("expected two rooms");
+        };
+
+        assert_eq!(general.id, "GENERAL");
+        assert_eq!(
+            general.last_message_at.map(|t| t.to_string()).as_deref(),
+            Some("2024-07-11T11:32:11.22Z")
+        );
+        assert_eq!(empty.last_message_at, None);
     }
 
     #[test]

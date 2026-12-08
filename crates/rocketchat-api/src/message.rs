@@ -1,9 +1,10 @@
 //! Messages in a room.
 
 use jiff::Timestamp;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
 
+use crate::timestamp;
 use crate::user::User;
 
 /// One message, as `*.history` and (later) realtime send it.
@@ -21,7 +22,7 @@ pub struct Message {
     #[serde(rename = "msg", default)]
     pub text: String,
     /// When it was sent.
-    #[serde(rename = "ts", deserialize_with = "timestamp")]
+    #[serde(rename = "ts", deserialize_with = "timestamp::required")]
     pub sent_at: Timestamp,
     /// Who sent it. Only `id`, `username` and `name` are sent with a message.
     #[serde(rename = "u")]
@@ -49,28 +50,6 @@ impl Message {
 #[derive(Debug, Deserialize)]
 pub(crate) struct HistoryResponse {
     pub messages: Vec<Message>,
-}
-
-/// Reads a Rocket.Chat timestamp in either of its two shapes:
-/// - REST: an ISO 8601 string, `"2026-12-08T18:47:31.033Z"`;
-/// - realtime (Meteor's EJSON): `{"$date": 1796755651033}`, milliseconds since 1970.
-fn timestamp<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Timestamp, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Shape {
-        Iso(Timestamp),
-        Ejson {
-            #[serde(rename = "$date")]
-            millis: i64,
-        },
-    }
-
-    match Shape::deserialize(deserializer)? {
-        Shape::Iso(timestamp) => Ok(timestamp),
-        Shape::Ejson { millis } => {
-            Timestamp::from_millisecond(millis).map_err(serde::de::Error::custom)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -117,23 +96,6 @@ mod tests {
         assert_eq!(message.attachment_count(), 0);
         // A "user joined" system message: its text is the username.
         assert_eq!(joined.system.as_deref(), Some("uj"));
-    }
-
-    #[test]
-    fn both_timestamp_shapes_agree() {
-        let message = |ts| {
-            serde_json::from_value::<Message>(json!({
-                "_id": "m", "rid": "r", "ts": ts, "u": { "_id": "u", "username": "alice" }
-            }))
-            .unwrap()
-        };
-
-        let rest = message(json!("2016-12-09T12:50:51.555Z"));
-        let realtime = message(json!({ "$date": 1481287851555_i64 }));
-
-        assert_eq!(rest.sent_at, realtime.sent_at);
-        // Missing text defaults to empty.
-        assert_eq!(rest.text, "");
     }
 
     #[test]

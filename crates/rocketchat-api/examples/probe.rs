@@ -12,11 +12,12 @@
 //!
 //! The password and tokens are never printed.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::error::ApiErrorKind;
-use rocketchat_api::room::RoomKind;
+use rocketchat_api::room::{RoomKind, Subscription};
 use rocketchat_api::{Client, Error, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
@@ -88,6 +89,8 @@ async fn run_checks(session: &Session) {
                 rooms.iter().filter(|r| r.alert).count(),
             );
 
+            check_activity(session, &rooms).await;
+
             // One group's and one DM's latest messages, as a summary: what kinds
             // of messages there are, not what they say.
             for kind in [RoomKind::Group, RoomKind::Direct] {
@@ -98,6 +101,49 @@ async fn run_checks(session: &Session) {
         }
         Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),
     }
+}
+
+/// Rooms' last-message times, joined with when the user last read them.
+async fn check_activity(session: &Session, subscriptions: &[Subscription]) {
+    let rooms = match session.rooms().await {
+        Ok(rooms) => rooms,
+        Err(error) => {
+            println!("GET /api/v1/rooms.get → {}", describe(&error));
+            return;
+        }
+    };
+    let last_message: HashMap<_, _> = rooms
+        .iter()
+        .map(|room| (room.id.as_str(), room.last_message_at))
+        .collect();
+
+    let (mut seen, mut news, mut unmatched) = (0, 0, 0);
+    for subscription in subscriptions {
+        seen += usize::from(subscription.last_seen.is_some());
+        match last_message.get(subscription.room_id.as_str()) {
+            None => unmatched += 1,
+            Some(last) => {
+                // Something new: a message after the last read (or never read).
+                news += usize::from(match (last, subscription.last_seen) {
+                    (Some(last), Some(seen)) => *last > seen,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                });
+            }
+        }
+    }
+    println!(
+        "GET /api/v1/rooms.get → {} rooms, {} with a last message; of the subscriptions: \
+         {} with last seen, {} with messages since, {} with no matching room",
+        rooms.len(),
+        rooms
+            .iter()
+            .filter(|room| room.last_message_at.is_some())
+            .count(),
+        seen,
+        news,
+        unmatched,
+    );
 }
 
 async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {

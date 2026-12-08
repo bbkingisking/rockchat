@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::error::{ApiError, Error};
 use crate::message::{HistoryResponse, Message};
-use crate::room::{RoomKind, Subscription, SubscriptionsResponse};
+use crate::room::{Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse};
 use crate::server::ServerInfo;
 use crate::user::User;
 
@@ -102,6 +102,14 @@ impl Session {
     pub async fn subscriptions(&self) -> Result<Vec<Subscription>, Error> {
         let response: SubscriptionsResponse =
             send(self.authenticate(self.client.get("/api/v1/subscriptions.get"))).await?;
+        Ok(response.update)
+    }
+
+    /// The rooms the user is in, with what's shared by everyone in them, like
+    /// when the last message was sent. Pair with [`Self::subscriptions`] by room ID.
+    pub async fn rooms(&self) -> Result<Vec<Room>, Error> {
+        let response: RoomsResponse =
+            send(self.authenticate(self.client.get("/api/v1/rooms.get"))).await?;
         Ok(response.update)
     }
 
