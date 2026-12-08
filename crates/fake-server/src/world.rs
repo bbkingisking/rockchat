@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 pub const USERNAME: &str = "tester";
 pub const PASSWORD: &str = "password";
@@ -71,6 +72,21 @@ pub struct Membership {
     pub last_seen: Option<Timestamp>,
 }
 
+/// Something every websocket connection should hear about.
+#[derive(Clone, Debug)]
+pub enum Change {
+    /// An event on a stream: sent to connections subscribed to it.
+    Event {
+        collection: &'static str,
+        event_name: String,
+        args: Value,
+    },
+    /// Close every connection (the `drop` command).
+    Drop,
+    /// Go quiet on every connection: no pings, no answers (the `silence` command).
+    Silence,
+}
+
 pub struct World {
     /// `users[0]` is the one who logs in.
     pub users: Vec<User>,
@@ -79,7 +95,10 @@ pub struct World {
     pub memberships: HashMap<String, Membership>,
     /// Auth tokens that currently work.
     pub tokens: HashSet<String>,
+    /// Every websocket connection listens here.
+    pub changes: broadcast::Sender<Change>,
     next_id: u64,
+    dice: Dice,
 }
 
 impl World {
@@ -129,13 +148,57 @@ impl World {
 
     /// Adds our message to a room; returns its index there.
     pub fn send(&mut self, room_id: &str, text: &str) -> Option<usize> {
+        let index = self.add_message(room_id, 0, text)?;
+        // Sending marks the room read, as the real server does.
+        self.mark_read(room_id);
+        Some(index)
+    }
+
+    /// Someone else writes: in the room named `room` (or a random one we're
+    /// in), a random line. Returns what happened, for the terminal.
+    pub fn say(&mut self, room: Option<&str>) -> Result<String, String> {
+        let me = self.me().id.clone();
+        let candidates: Vec<usize> = (0..self.rooms.len())
+            .filter(|&i| self.memberships.contains_key(&self.rooms[i].id))
+            // Not note-to-self: nobody else writes there.
+            .filter(|&i| self.rooms[i].id != format!("{me}{me}"))
+            .filter(|&i| room.is_none_or(|name| self.rooms[i].name == name))
+            .collect();
+        if candidates.is_empty() {
+            return Err(format!("no room called {:?}", room.unwrap_or_default()));
+        }
+        let index = candidates[self.dice.below(candidates.len())];
+        let room_id = self.rooms[index].id.clone();
+        let author = match self.rooms[index].kind {
+            // A DM's other person: the room is named after them.
+            Kind::Direct => {
+                let name = &self.rooms[index].name;
+                self.users
+                    .iter()
+                    .position(|u| &u.username == name)
+                    .unwrap_or(1)
+            }
+            _ => 1 + self.dice.below(self.users.len() - 1),
+        };
+        let text = self.dice.pick(LINES).to_string();
+        let at = self.add_message(&room_id, author, &text).unwrap();
+        self.message_changed(&room_id, at);
+        Ok(format!(
+            "@{} in {}: {}",
+            self.users[author].username,
+            self.rooms[index].name,
+            text.lines().next().unwrap_or_default()
+        ))
+    }
+
+    fn add_message(&mut self, room_id: &str, author: usize, text: &str) -> Option<usize> {
         let id = self.new_id();
         let now = Timestamp::now();
         let room = self.room_mut(room_id)?;
         room.messages.push(Message {
             id,
             room_id: room_id.to_owned(),
-            author: 0,
+            author,
             text: text.to_owned(),
             sent_at: now,
             edited_at: None,
@@ -144,10 +207,44 @@ impl World {
             attachments: 0,
             updated_at: now,
         });
-        let index = room.messages.len() - 1;
-        // Sending marks the room read, as the real server does.
-        self.mark_read(room_id);
-        Some(index)
+        Some(room.messages.len() - 1)
+    }
+
+    // Telling the websocket connections, as the real server was seen to:
+    // the subscription, the room, then the message itself.
+
+    /// A message was added, edited or deleted.
+    pub fn message_changed(&self, room_id: &str, index: usize) {
+        self.subscription_changed(room_id, "updated");
+        let Some(room) = self.room(room_id) else {
+            return;
+        };
+        let message = self.message_json(&room.messages[index], Dates::Ejson);
+        self.announce("stream-room-messages", room_id.to_owned(), json!([message]));
+    }
+
+    /// The user's subscription to a room changed (and so may the room).
+    pub fn subscription_changed(&self, room_id: &str, action: &str) {
+        let Some(room) = self.room(room_id) else {
+            return;
+        };
+        let me = &self.me().id;
+        if let Some(subscription) = self.subscription_json(room, Dates::Ejson) {
+            let event = format!("{me}/subscriptions-changed");
+            self.announce("stream-notify-user", event, json!([action, subscription]));
+        }
+        let event = format!("{me}/rooms-changed");
+        let room = self.room_json(room, Dates::Ejson);
+        self.announce("stream-notify-user", event, json!([action, room]));
+    }
+
+    fn announce(&self, collection: &'static str, event_name: String, args: Value) {
+        // Nobody listening is fine.
+        _ = self.changes.send(Change::Event {
+            collection,
+            event_name,
+            args,
+        });
     }
 
     pub fn mark_read(&mut self, room_id: &str) {
@@ -173,14 +270,14 @@ impl World {
         json!({ "_id": user.id, "username": user.username, "name": user.name })
     }
 
-    pub fn message_json(&self, message: &Message) -> Value {
+    pub fn message_json(&self, message: &Message, dates: Dates) -> Value {
         let mut json = json!({
             "_id": message.id,
             "rid": message.room_id,
             "msg": message.text,
-            "ts": iso(message.sent_at),
+            "ts": dates.of(message.sent_at),
             "u": self.user_json(message.author),
-            "_updatedAt": iso(message.updated_at),
+            "_updatedAt": dates.of(message.updated_at),
             "mentions": [],
             "channels": [],
         });
@@ -188,7 +285,7 @@ impl World {
             json["t"] = json!(system);
         }
         if let Some(edited_at) = message.edited_at {
-            json["editedAt"] = json!(iso(edited_at));
+            json["editedAt"] = dates.of(edited_at);
             json["editedBy"] = json!({ "_id": self.me().id, "username": self.me().username });
         }
         if let Some(thread_id) = &message.thread_id {
@@ -202,7 +299,7 @@ impl World {
         json
     }
 
-    pub fn subscription_json(&self, room: &Room) -> Option<Value> {
+    pub fn subscription_json(&self, room: &Room, dates: Dates) -> Option<Value> {
         let membership = self.memberships.get(&room.id)?;
         let unread = self.unread(room);
         let mut json = json!({
@@ -218,35 +315,54 @@ impl World {
             "alert": unread > 0,
             "userMentions": 0,
             "groupMentions": 0,
-            "ts": iso(room.messages.first().map_or_else(Timestamp::now, |m| m.sent_at)),
-            "_updatedAt": iso(Timestamp::now()),
+            "ts": dates.of(room.messages.first().map_or_else(Timestamp::now, |m| m.sent_at)),
+            "_updatedAt": dates.of(Timestamp::now()),
         });
         if let Some(last_seen) = membership.last_seen {
-            json["ls"] = json!(iso(last_seen));
+            json["ls"] = dates.of(last_seen);
         }
         Some(json)
     }
 
-    pub fn room_json(&self, room: &Room) -> Value {
+    pub fn room_json(&self, room: &Room, dates: Dates) -> Value {
         let mut json = json!({
             "_id": room.id,
             "t": room.kind.code(),
             "msgs": room.messages.len(),
-            "_updatedAt": iso(Timestamp::now()),
+            "_updatedAt": dates.of(Timestamp::now()),
         });
         if room.kind == Kind::Direct {
             json["usernames"] = json!([self.me().username, room.name]);
         } else {
             json["name"] = json!(room.name);
         }
-        if let Some(last) = room.messages.iter().rev().find(|m| m.system != Some("rm")) {
-            json["lm"] = json!(iso(last.sent_at));
+        // A deleted message still counts, as on the real server.
+        if let Some(last) = room.messages.last() {
+            json["lm"] = dates.of(last.sent_at);
         }
         json
     }
 }
 
-/// How the real server writes times: always three decimals.
+/// How times are written: REST and realtime differ.
+#[derive(Clone, Copy)]
+pub enum Dates {
+    /// REST: `"2026-12-08T21:06:30.400Z"`.
+    Iso,
+    /// Realtime (Meteor's EJSON): `{"$date": 1796763990400}`.
+    Ejson,
+}
+
+impl Dates {
+    pub fn of(self, timestamp: Timestamp) -> Value {
+        match self {
+            Dates::Iso => json!(iso(timestamp)),
+            Dates::Ejson => json!({ "$date": timestamp.as_millisecond() }),
+        }
+    }
+}
+
+/// How the real server writes times over REST: always three decimals.
 pub fn iso(timestamp: Timestamp) -> String {
     timestamp.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
@@ -346,7 +462,10 @@ pub fn generate() -> World {
         rooms: Vec::new(),
         memberships: HashMap::new(),
         tokens: HashSet::new(),
+        changes: broadcast::channel(256).0,
         next_id: 0,
+        // A different seed from the one making the world, for `say`.
+        dice: Dice(0xC0FF_EE00_BEEF_4321),
     };
 
     // Users: us, then 40 others.

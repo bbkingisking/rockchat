@@ -2,8 +2,10 @@
 //! real one. Run it with `cargo run -p fake-server`, then point the app (or
 //! the probe) at the address it prints.
 
+mod commands;
 mod rest;
 mod world;
+mod ws;
 
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +22,8 @@ async fn main() {
     let world = world::generate();
     let me = world.me().id.clone();
     let rooms = world.rooms.len();
-    let app = rest::router(Arc::new(Mutex::new(world))).layer(middleware::from_fn(log));
+    let world = Arc::new(Mutex::new(world));
+    let app = rest::router(world.clone()).layer(middleware::from_fn(log));
 
     // Only this machine can connect.
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -40,6 +43,9 @@ async fn main() {
         world::PAT
     );
     println!();
+    println!("{}", commands::HELP);
+    println!();
+    tokio::spawn(commands::run(world));
 
     axum::serve(listener, app).await.expect("server failed");
 }

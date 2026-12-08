@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use crate::world::{self, Kind, World};
+use crate::world::{self, Dates, Kind, World};
 
 /// The world, shared by all requests. A plain mutex: no request holds it
 /// across an `await`.
@@ -37,6 +37,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/chat.update", post(update_message))
         .route("/api/v1/chat.delete", post(delete_message))
         .route("/api/v1/subscriptions.read", post(mark_read))
+        .route("/websocket", get(crate::ws::websocket))
         .route("/avatar/{username}", get(user_avatar))
         .route("/avatar/room/{room_id}", get(room_avatar))
         .fallback(not_found)
@@ -155,7 +156,7 @@ async fn subscriptions(State(world): State<Shared>, headers: HeaderMap) -> Respo
         let update: Vec<Value> = world
             .rooms
             .iter()
-            .filter_map(|room| world.subscription_json(room))
+            .filter_map(|room| world.subscription_json(room, Dates::Iso))
             .collect();
         ok(json!({ "update": update, "remove": [] }))
     })
@@ -166,7 +167,7 @@ async fn rooms(State(world): State<Shared>, headers: HeaderMap) -> Response {
         let update: Vec<Value> = world
             .rooms
             .iter()
-            .map(|room| world.room_json(room))
+            .map(|room| world.room_json(room, Dates::Iso))
             .collect();
         ok(json!({ "update": update, "remove": [] }))
     })
@@ -213,7 +214,7 @@ fn history(
             .rev()
             .filter(|m| latest.is_none_or(|latest| m.sent_at < latest))
             .take(count)
-            .map(|m| world.message_json(m))
+            .map(|m| world.message_json(m, Dates::Iso))
             .collect();
         ok(json!({ "messages": messages }))
     })
@@ -233,8 +234,9 @@ async fn dm_create(
                 "Invalid user",
             );
         };
+        world.subscription_changed(&room_id, "updated");
         let room = world.room(&room_id).unwrap();
-        let mut json = world.room_json(room);
+        let mut json = world.room_json(room, Dates::Iso);
         json["rid"] = json!(room_id);
         ok(json!({ "room": json }))
     })
@@ -254,8 +256,9 @@ async fn send_message(
         let Some(index) = world.send(room_id, text) else {
             return bad_request("No such room.");
         };
+        world.message_changed(room_id, index);
         let message = &world.room(room_id).unwrap().messages[index];
-        ok(json!({ "message": world.message_json(message) }))
+        ok(json!({ "message": world.message_json(message, Dates::Iso) }))
     })
 }
 
@@ -280,8 +283,9 @@ async fn update_message(
         message.text = text.to_owned();
         message.edited_at = Some(now);
         message.updated_at = now;
+        world.message_changed(&room_id, index);
         let message = &world.room(&room_id).unwrap().messages[index];
-        ok(json!({ "message": world.message_json(message) }))
+        ok(json!({ "message": world.message_json(message, Dates::Iso) }))
     })
 }
 
@@ -307,6 +311,7 @@ async fn delete_message(
         message.system = Some("rm");
         message.edited_at = Some(now);
         message.updated_at = now;
+        world.message_changed(&room_id, index);
         let message = &world.room(&room_id).unwrap().messages[index];
         let user = world.user_json(0);
         ok(json!({
@@ -340,6 +345,7 @@ async fn mark_read(
             return bad_request("must have required property 'roomId'");
         }
         world.mark_read(room_id);
+        world.subscription_changed(room_id, "updated");
         ok(json!({}))
     })
 }
