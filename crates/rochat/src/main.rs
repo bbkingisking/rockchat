@@ -1,4 +1,5 @@
 mod login;
+mod room_list;
 mod saved_session;
 mod tokio_bridge;
 mod workspace;

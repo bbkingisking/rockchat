@@ -1,18 +1,17 @@
 //! The signed-in part of the app: the room list on the left, the open room on the right.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::sidebar::{
-    Sidebar, SidebarFooter, SidebarGroup, SidebarMenu, SidebarMenuItem,
-};
+use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rocketchat_api::Session;
-use rocketchat_api::room::{RoomKind, Subscription};
+use rocketchat_api::room::RoomKind;
 use rocketchat_api::user::User;
 
+use crate::room_list::{self, RoomEntry};
 use crate::saved_session::SavedSession;
 use crate::tokio_bridge;
 
@@ -24,20 +23,11 @@ pub struct LoggedOut {
 
 impl EventEmitter<LoggedOut> for Workspace {}
 
-/// The sidebar's groups, in order. Groups with no rooms aren't shown.
-const GROUPS: [(RoomKind, &str); 5] = [
-    (RoomKind::Channel, "Channels"),
-    (RoomKind::Group, "Groups"),
-    (RoomKind::Direct, "Direct messages"),
-    (RoomKind::Livechat, "Livechat"),
-    (RoomKind::Unknown, "Other"),
-];
-
 /// The room list, as far as we've got fetching it.
 enum Rooms {
     Loading,
-    /// Visible rooms only, sorted by name.
-    Loaded(Vec<Subscription>),
+    /// Visible rooms only, most recently active first.
+    Loaded(Vec<RoomEntry>),
     Failed(SharedString),
 }
 
@@ -83,16 +73,16 @@ impl Workspace {
 
         let session = self.session.clone();
         self._load_rooms = Some(cx.spawn(async move |this, cx| {
-            let result = tokio_bridge::run(async move { session.subscriptions().await }).await;
+            // Both at once: the names and counts, and the last-message times.
+            let result = tokio_bridge::run(async move {
+                tokio::try_join!(session.subscriptions(), session.rooms())
+            })
+            .await;
 
             _ = this.update(cx, |this, cx| {
                 this.rooms = match result {
-                    Ok(mut rooms) => {
-                        // Hidden rooms stay hidden, as in Rocket.Chat itself.
-                        rooms.retain(|room| room.open);
-                        // Alphabetical for now; by recent activity once we have timestamps.
-                        rooms.sort_by_cached_key(|room| room.display_name().to_lowercase());
-                        Rooms::Loaded(rooms)
+                    Ok((subscriptions, rooms)) => {
+                        Rooms::Loaded(room_list::build(subscriptions, &rooms))
                     }
                     Err(error) => Rooms::Failed(format!("Couldn't load rooms: {error}").into()),
                 };
@@ -137,50 +127,53 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rooms: &[Subscription] = match &self.rooms {
+        let rooms: &[RoomEntry] = match &self.rooms {
             Rooms::Loaded(rooms) => rooms,
             Rooms::Loading | Rooms::Failed(_) => &[],
         };
+        let items: Vec<SidebarMenuItem> =
+            rooms.iter().map(|room| self.room_item(room, cx)).collect();
 
-        let groups = GROUPS.into_iter().filter_map(|(kind, label)| {
-            let items: Vec<_> = rooms
-                .iter()
-                .filter(|room| room.kind == kind)
-                .map(|room| self.room_item(room, cx))
-                .collect();
-            (!items.is_empty())
-                .then(|| SidebarGroup::new(label).child(SidebarMenu::new().children(items)))
-        });
-
-        Sidebar::new("rooms").children(groups).footer(
-            SidebarFooter::new().child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(Label::new(format!("@{}", self.user.username)))
-                    .child(
-                        Button::new("log-out")
-                            .ghost()
-                            .label("Log out")
-                            .loading(self.logging_out)
-                            .on_click(cx.listener(|this, _, _, cx| this.log_out(cx))),
-                    ),
-            ),
-        )
+        Sidebar::new("rooms")
+            .child(SidebarMenu::new().children(items))
+            .footer(
+                SidebarFooter::new().child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(Label::new(format!("@{}", self.user.username)))
+                        .child(
+                            Button::new("log-out")
+                                .ghost()
+                                .label("Log out")
+                                .loading(self.logging_out)
+                                .on_click(cx.listener(|this, _, _, cx| this.log_out(cx))),
+                        ),
+                ),
+            )
     }
 
-    fn room_item(&self, room: &Subscription, cx: &mut Context<Self>) -> SidebarMenuItem {
-        let room_id = room.room_id.clone();
-        let unread = room.unread as usize;
+    fn room_item(&self, room: &RoomEntry, cx: &mut Context<Self>) -> SidebarMenuItem {
+        let room_id = room.id().to_owned();
+        let unread = room.subscription.unread as usize;
+        let news = room.has_news();
 
-        SidebarMenuItem::new(room.display_name().to_owned())
+        SidebarMenuItem::new(room.name().to_owned())
+            .icon(kind_icon(room.subscription.kind))
             // A stable ID keeps keyboard focus on the right room when the list changes.
-            .id(SharedString::from(room.room_id.clone()))
-            .active(self.selected.as_ref() == Some(&room.room_id))
+            .id(SharedString::from(room_id.clone()))
+            .active(self.selected.as_deref() == Some(room.id()))
+            .when(news, |item| {
+                item.label_style(StyleRefinement::default().font_weight(FontWeight::BOLD))
+            })
+            // The server's count if it has one; otherwise just a dot.
             .when(unread > 0, |item| {
-                item.suffix(move |_, _| Badge::new().count(unread))
+                item.suffix(move |_, cx| count_pill(unread, cx))
+            })
+            .when(news && unread == 0, |item| {
+                item.suffix(|_, cx| news_dot(cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.select(room_id.clone(), cx)))
     }
@@ -210,9 +203,9 @@ impl Workspace {
                 let open = self
                     .selected
                     .as_ref()
-                    .and_then(|id| rooms.iter().find(|room| &room.room_id == id));
+                    .and_then(|id| rooms.iter().find(|room| room.id() == id));
                 match open {
-                    Some(room) => Label::new(room.display_name().to_owned()).into_any_element(),
+                    Some(room) => Label::new(room.name().to_owned()).into_any_element(),
                     None => Label::new("Select a room").into_any_element(),
                 }
             }
@@ -243,4 +236,52 @@ impl Render for Workspace {
             .child(self.sidebar(cx))
             .child(self.main_area(cx))
     }
+}
+
+/// What kind of room it is, at a glance: `#` for a public channel, a
+/// padlock for a private group, `@` for a direct message.
+fn kind_icon(kind: RoomKind) -> IconName {
+    match kind {
+        RoomKind::Channel => IconName::Hash,
+        RoomKind::Group => IconName::Lock,
+        RoomKind::Direct => IconName::AtSign,
+        RoomKind::Livechat => IconName::Headset,
+        // A kind the library doesn't know.
+        RoomKind::Unknown => IconName::MessageCircle,
+    }
+}
+
+/// A small pill with a number, for unread counts. Adapted from Quill's
+/// `folder_badge_pill` (references/quill/src/ui/folder_tabs.rs, MIT).
+fn count_pill(count: usize, cx: &App) -> AnyElement {
+    let label = if count > 999 {
+        format!("{}K", count / 1000)
+    } else {
+        count.to_string()
+    };
+    div()
+        .flex_none()
+        .h(px(16.))
+        .min_w(px(16.))
+        .px(px(4.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(cx.theme().primary)
+        .text_color(cx.theme().primary_foreground)
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
+        .into_any_element()
+}
+
+/// A dot: something new, but the server doesn't say how much.
+fn news_dot(cx: &App) -> AnyElement {
+    div()
+        .flex_none()
+        .size(px(8.))
+        .rounded_full()
+        .bg(cx.theme().primary)
+        .into_any_element()
 }
