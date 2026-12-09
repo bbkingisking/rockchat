@@ -1,47 +1,19 @@
 //! rochat's look: a light and a dark theme after Cinny's colours, in
-//! `themes/cinny.json`, and Cinny's typeface, Inter, all built into the app.
-//! Which theme shows follows the OS.
+//! `themes/cinny.json`, in the OS's own interface font (`.SystemUIFont`,
+//! GPUI's name for it: San Francisco on macOS). Which theme shows follows
+//! the OS.
 
-use std::borrow::Cow;
 use std::rc::Rc;
 
-use gpui_kit::App;
-use gpui_kit::component::{Theme, ThemeSet};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeSet};
+use gpui_kit::{App, Hsla, rgb, white};
 
 const THEMES: &str = include_str!("../themes/cinny.json");
 
-/// Inter (SIL Open Font License, see `fonts/Inter-LICENSE.txt`), in the
-/// weights and style we use. Static files, one per weight, rather than the
-/// variable font: every platform's text system handles those.
-const FONTS: [&[u8]; 5] = [
-    include_bytes!("../fonts/Inter-Regular.ttf"),
-    include_bytes!("../fonts/Inter-Italic.ttf"),
-    include_bytes!("../fonts/Inter-Medium.ttf"),
-    include_bytes!("../fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../fonts/Inter-Bold.ttf"),
-];
-
-/// Loads our fonts and makes our themes the ones for light and dark mode.
+/// Makes our themes the ones for light and dark mode.
 /// Call after GPUI Kit's `init`; the next switch to a mode
 /// (`Theme::sync_system_appearance`) uses them.
 pub fn install(cx: &mut App) {
-    // Without them the themes' "Inter" isn't found and the system font shows.
-    let fonts = FONTS.iter().map(|&font| Cow::Borrowed(font)).collect();
-    if let Err(error) = cx.text_system().add_fonts(fonts) {
-        eprintln!("couldn't load the built-in fonts: {error}");
-    }
-    // A family the text system can't find quietly becomes the system font,
-    // so check (in development builds; listing every font takes a moment).
-    if cfg!(debug_assertions)
-        && !cx
-            .text_system()
-            .all_font_names()
-            .iter()
-            .any(|name| name == "Inter")
-    {
-        eprintln!("the built-in Inter font isn't available; text falls back to the system font");
-    }
-
     let set: ThemeSet = match serde_json::from_str(THEMES) {
         Ok(set) => set,
         // Built in and tested, so this shouldn't happen; GPUI Kit's own
@@ -60,6 +32,35 @@ pub fn install(cx: &mut App) {
             }
         }
     });
+}
+
+/// The bubble behind your own messages: an indigo blue in the dark, a light
+/// blue in the light. (Theme files have no name for it.)
+pub fn bubble_mine(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        rgb(0x283E73).into()
+    } else {
+        rgb(0xC4D0E9).into()
+    }
+}
+
+/// The text on your own bubbles: pure white in the dark, to stand out on the
+/// tint; the usual text colour in the light.
+pub fn bubble_mine_text(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        white()
+    } else {
+        cx.theme().foreground
+    }
+}
+
+/// The bubble behind others' messages: a step off the room's background.
+pub fn bubble_theirs(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        rgb(0x2D2D2D).into()
+    } else {
+        rgb(0xDEDEDE).into()
+    }
 }
 
 #[cfg(test)]

@@ -16,20 +16,27 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rocketchat_api::message::Message;
+use rocketchat_api::room::RoomKind;
 use rocketchat_api::{Realtime, Session};
 
 use crate::avatars::Avatars;
 use crate::room_list::RoomEntry;
+use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
 use crate::workspace::TOP_BAR_HEIGHT;
 
+/// Bubbles' corners, and their tails' size.
+const BUBBLE_RADIUS: Pixels = px(12.);
+const TAIL_WIDTH: Pixels = px(8.);
+const TAIL_HEIGHT: Pixels = px(10.);
+
 /// The size of people's pictures beside their messages.
 const AVATAR_SIZE: Pixels = px(36.);
 
-/// Message text's line height, relative to the font size: Cinny's (20 px
-/// lines for 14 px text), a little looser than the default.
-const LINE_HEIGHT: f32 = 1.43;
+/// Message text's line height, relative to the font size: 22 px lines for
+/// 14 px text, as in whochats.
+const LINE_HEIGHT: f32 = 1.57;
 
 /// The composer's height with one line of text, as in Cinny.
 const COMPOSER_HEIGHT: Pixels = px(48.);
@@ -612,6 +619,9 @@ impl RoomView {
         let older = older.clone();
         let this = cx.entity().downgrade();
         let avatars = self.avatars.clone();
+        let my_id = self.my_id.clone();
+        // In a DM it's plain who wrote: no names on bubbles.
+        let names = self.room.subscription.kind != RoomKind::Direct;
         let today = Timestamp::now()
             .to_zoned_datetime(TimeZone::system())
             .date();
@@ -624,7 +634,18 @@ impl RoomView {
             match messages.get(index) {
                 Some(message) => {
                     let previous = index.checked_sub(1).and_then(|i| messages.get(i));
-                    message_row(message, previous, avatars.read(cx), today, cx)
+                    let next = messages.get(index + 1);
+                    let mine = message.author.id == my_id;
+                    bubble_row(
+                        message,
+                        previous,
+                        next,
+                        mine,
+                        names,
+                        avatars.read(cx),
+                        today,
+                        cx,
+                    )
                 }
                 None => div().into_any_element(),
             }
@@ -738,12 +759,17 @@ fn top_row(older: &Older, this: WeakEntity<RoomView>, cx: &App) -> AnyElement {
     }
 }
 
-/// One message: an avatar and a header (name, time) if it starts a group,
-/// else just its text, lined up with the group's; a day separator above it
-/// if it's the first of its day. Hovering shows the time beside any message.
-fn message_row(
+/// One message as a chat bubble: yours on the right, others' on the left
+/// beside their avatar. A group's first bubble has a tail pointing at its
+/// author, and, in rooms with several people, their name. Hovering shows
+/// the time beside the bubble.
+#[allow(clippy::too_many_arguments)]
+fn bubble_row(
     message: &Message,
     previous: Option<&Message>,
+    next: Option<&Message>,
+    mine: bool,
+    names: bool,
     avatars: &Avatars,
     today: Date,
     cx: &App,
@@ -752,34 +778,45 @@ fn message_row(
     let muted = theme.muted_foreground;
     let local = |m: &Message| m.sent_at.to_zoned_datetime(TimeZone::system());
     let sent = local(message);
-    let time = sent.strftime("%H:%M").to_string();
     let new_day = previous.is_none_or(|previous| local(previous).date() != sent.date());
-    let header =
-        new_day || !previous.is_some_and(|previous| timeline::continues(previous, message));
-
+    let first = new_day || !previous.is_some_and(|previous| timeline::continues(previous, message));
+    // The group's last bubble carries the tail and the avatar.
+    let last = next.is_none_or(|next| {
+        local(next).date() != sent.date() || !timeline::continues(message, next)
+    });
     let separator = new_day.then(|| day_separator(timeline::day_label(sent.date(), today), cx));
-    let row = div()
-        .group("message")
-        .flex()
-        .gap_3()
-        .px_4()
-        .pb(px(2.))
-        .line_height(relative(LINE_HEIGHT))
-        .hover(|row| row.bg(theme.accent.opacity(0.5)));
+    // Shown on hover only, beside the bubble at its foot. Hidden by opacity,
+    // not colour: a text's colour is fixed when it's laid out, before GPUI
+    // knows what the mouse is over; opacity is applied as it's drawn.
+    let time = div()
+        .flex_none()
+        .pb_1()
+        .text_xs()
+        .text_color(muted)
+        .opacity(0.)
+        .group_hover("message", |time| time.opacity(1.))
+        .child(sent.strftime("%H:%M").to_string());
 
     let content = match timeline::body(message) {
-        // Something that happened: one small grey line, lined up with the text.
+        // Something that happened: a small pill in the middle.
         Body::Event(text) => {
-            let row = row.pt_1().child(div().w(AVATAR_SIZE).flex_none()).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .italic()
-                    .text_color(muted)
-                    .child(format!("{text} · {time}")),
-            );
-            return div().children(separator).child(row).into_any_element();
+            let pill = div()
+                .group("message")
+                .flex()
+                .justify_center()
+                .px_4()
+                .py_1()
+                .child(
+                    div()
+                        .px_3()
+                        .py(px(2.))
+                        .rounded_full()
+                        .bg(theme::bubble_theirs(cx))
+                        .text_xs()
+                        .text_color(muted)
+                        .child(text),
+                );
+            return div().children(separator).child(pill).into_any_element();
         }
         Body::Removed => div()
             .italic()
@@ -804,64 +841,134 @@ fn message_row(
         }
     };
 
-    // Left: the avatar, or (in a group) the time, shown on hover.
-    let gutter = if header {
-        avatar(message, avatars.image(&message.author.username))
+    let color = if mine {
+        theme::bubble_mine(cx)
     } else {
-        div()
-            .w(AVATAR_SIZE)
-            .flex_none()
-            .flex()
-            .justify_end()
-            .text_xs()
-            .text_color(transparent_black())
-            .group_hover("message", |time| time.text_color(muted))
-            .child(time.clone())
-            .into_any_element()
+        theme::bubble_theirs(cx)
     };
-
     let attachments = message.attachment_count();
-    let column = div()
-        .flex_1()
+    let bubble = div()
+        .relative()
+        // Long messages wrap at three quarters of the width.
+        .max_w(relative(0.75))
         .min_w_0()
+        .px_3()
+        .py_2()
+        .rounded(BUBBLE_RADIUS)
+        .bg(color)
         .flex()
         .flex_col()
-        .when(header, |column| {
-            column.child(
+        // Text a touch heavier than the rest of the app, as in whochats:
+        // light text on a dark bubble looks thin at regular weight.
+        .font_weight(FontWeight::MEDIUM)
+        .when(mine, |bubble| {
+            bubble.text_color(theme::bubble_mine_text(cx))
+        })
+        // The tail takes the place of the corner it starts from.
+        .when(last && !mine, |bubble| {
+            bubble.rounded_bl(px(0.)).child(tail(color, Side::Left))
+        })
+        .when(last && mine, |bubble| {
+            bubble.rounded_br(px(0.)).child(tail(color, Side::Right))
+        })
+        .when(first && names && !mine, |bubble| {
+            bubble.child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .items_baseline()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(timeline::author_name(message).to_owned()),
-                    )
-                    .child(div().text_xs().text_color(muted).child(time)),
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.primary)
+                    .child(timeline::author_name(message).to_owned()),
             )
         })
         .child(content)
-        .when(attachments > 0, |column| {
+        .when(attachments > 0, |bubble| {
             let label = match attachments {
                 1 => "1 attachment".to_owned(),
                 n => format!("{n} attachments"),
             };
-            column.child(marker(IconName::Paperclip, label, muted))
+            bubble.child(marker(IconName::Paperclip, label, muted))
         })
-        .when(message.thread_id.is_some(), |column| {
-            column.child(marker(
+        .when(message.thread_id.is_some(), |bubble| {
+            bubble.child(marker(
                 IconName::CornerDownRight,
                 "Reply in a thread".into(),
                 muted,
             ))
         });
 
-    let row = row
-        // Room above a group; messages within one sit close.
-        .pt(if header { px(12.) } else { px(2.) })
-        .child(gutter)
-        .child(column);
+    let row = div()
+        .group("message")
+        .flex()
+        // Avatar, bubble and time sit along the bottom, by the tail.
+        .items_end()
+        .gap_2()
+        .px_4()
+        .pb(px(2.))
+        .pt(if first { px(10.) } else { px(2.) })
+        .line_height(relative(LINE_HEIGHT))
+        .map(|row| {
+            if mine {
+                row.justify_end().child(time).child(bubble)
+            } else {
+                // A column for avatars, so a group's bubbles line up; the
+                // extra gap leaves room for the tail.
+                let gutter = if last {
+                    avatar(message, avatars.image(&message.author.username))
+                } else {
+                    div().w(AVATAR_SIZE).flex_none().into_any_element()
+                };
+                row.child(div().flex_none().pr(TAIL_WIDTH).child(gutter))
+                    .child(bubble)
+                    .child(time)
+            }
+        });
     div().children(separator).child(row).into_any_element()
+}
+
+/// Which side of a bubble its tail sticks out of.
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// A bubble's tail: a triangle at its bottom corner, flush with its bottom
+/// edge, pointing out to the side. Drawn as a shape, as nothing else makes one.
+fn tail(color: Hsla, side: Side) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (left, right) = (bounds.left(), bounds.right());
+            let (top, bottom) = (bounds.top(), bounds.bottom());
+            let mut path = PathBuilder::fill();
+            match side {
+                // The tip at the far bottom left; the other two corners
+                // against the bubble.
+                Side::Left => {
+                    path.move_to(point(left, bottom));
+                    path.line_to(point(right, bottom));
+                    path.line_to(point(right, top));
+                }
+                Side::Right => {
+                    path.move_to(point(right, bottom));
+                    path.line_to(point(left, bottom));
+                    path.line_to(point(left, top));
+                }
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .bottom_0()
+    .w(TAIL_WIDTH)
+    .h(TAIL_HEIGHT)
+    .map(|tail| match side {
+        Side::Left => tail.left(-TAIL_WIDTH),
+        Side::Right => tail.right(-TAIL_WIDTH),
+    })
 }
 
 /// A line across the timeline with the day in the middle.

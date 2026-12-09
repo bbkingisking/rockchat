@@ -6,7 +6,7 @@
       "name": "Cinny Light",
       "mode": "light",
       "font.size": 14,
-      "font.family": "Inter",
+      "font.family": ".SystemUIFont",
       "radius": 8,
       "radius.lg": 12,
       "colors": {
@@ -60,7 +60,7 @@
       "name": "Cinny Dark",
       "mode": "dark",
       "font.size": 14,
-      "font.family": "Inter",
+      "font.family": ".SystemUIFont",
       "radius": 8,
       "radius.lg": 12,
       "colors": {
