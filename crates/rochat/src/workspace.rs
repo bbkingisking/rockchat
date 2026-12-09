@@ -4,19 +4,20 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::*;
+use rocketchat_api::directory::DirectoryChannel;
 use rocketchat_api::realtime::{Event, MAX_RETRY_DELAY};
-use rocketchat_api::room::RoomKind;
+use rocketchat_api::room::{self, RoomKind};
 use rocketchat_api::user::{User, UserStatus};
 use rocketchat_api::{Events, Realtime, Session};
 
@@ -116,6 +117,30 @@ pub fn open_settings(cx: &mut App) {
     });
     settings_window::open(workspace, cx);
 }
+
+/// Joins a channel being previewed: the Join button's.
+pub fn join_channel(room_id: String, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = cx.try_global::<Current>().and_then(|c| c.0.upgrade()) else {
+        return;
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.join_channel(room_id, window, cx)
+    });
+}
+
+/// Something the server's directory found for the finder.
+#[derive(Clone)]
+enum OnServer {
+    /// A channel you're not in: opens as a preview.
+    Channel(DirectoryChannel),
+    /// Someone you've no DM with: starts one.
+    Person(User),
+}
+
+/// How long the finder waits after a key before asking the server.
+const SERVER_SEARCH_DELAY: Duration = Duration::from_millis(250);
+/// The most the finder shows from the server, of channels and of people.
+const SERVER_RESULTS: u32 = 8;
 
 /// Opens what a clicked mention names: see [`Workspace::open_mention`].
 pub fn open_mention(target: Target, window: &mut Window, cx: &mut App) {
@@ -297,6 +322,13 @@ pub struct Workspace {
     finder: Option<Entity<CommandState>>,
     /// What the finder lists for what's typed, best first.
     found: Vec<RoomEntry>,
+    /// What the server's directory has for what's typed: channels you're
+    /// not in, people you've no DM with. Under your own rooms.
+    found_on_server: Vec<OnServer>,
+    /// The directory search under way (a moment after the last key).
+    _server_search: Option<Task<()>>,
+    /// Joining a channel, then fetching the room list again.
+    _joining: Option<Task<()>>,
     _open_cache: Option<Task<()>>,
     /// The server's name as its admin set it, for the top bar.
     site_name: Option<String>,
@@ -361,6 +393,9 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             finder: None,
             found: Vec::new(),
+            found_on_server: Vec::new(),
+            _server_search: None,
+            _joining: None,
             _open_cache: None,
             site_name: None,
             logo_error: None,
@@ -719,6 +754,51 @@ impl Workspace {
 
     /// Opens `room` on the right, unless it's open already.
     fn open(&mut self, room: RoomEntry, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_room(room, false, window, cx);
+    }
+
+    /// Opens a public channel the user isn't in, to read before joining.
+    fn preview_channel(
+        &mut self,
+        channel: DirectoryChannel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::debug!("previewing #{}", channel.name);
+        let entry = RoomEntry {
+            subscription: room::Subscription {
+                room_id: channel.id.clone(),
+                kind: channel.kind,
+                name: channel.name.clone(),
+                fname: channel.fname.clone(),
+                unread: 0,
+                alert: false,
+                open: true,
+                favorite: false,
+                last_seen: None,
+            },
+            last_message_at: None,
+            members: Vec::new(),
+        };
+        self.show_room(entry, true, window, cx);
+        // A preview has no composer to type in: the focus goes to the
+        // workspace (vim's normal mode), or it would stay with the composer
+        // of the room shown before, which is gone, and keys would go nowhere.
+        self.focus_handle.focus(window, cx);
+        if Settings::get(cx).vim_mode
+            && let Some(view) = &self.open
+        {
+            view.update(cx, |view, cx| view.start_cursor(cx));
+        }
+    }
+
+    fn show_room(
+        &mut self,
+        room: RoomEntry,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.open_id(cx).as_deref() == Some(room.id()) {
             return;
         }
@@ -730,7 +810,7 @@ impl Workspace {
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
         self.open = Some(cx.new(|cx| {
-            RoomView::new(
+            let view = RoomView::new(
                 session,
                 realtime,
                 self.cache.clone(),
@@ -743,7 +823,8 @@ impl Workspace {
                 room,
                 window,
                 cx,
-            )
+            );
+            if preview { view.previewing() } else { view }
         }));
         self.show_presence_in_header(cx);
         cx.notify();
@@ -841,10 +922,7 @@ impl Workspace {
         }
         match &target {
             Target::Person(username) => self.start_direct(username.clone(), window, cx),
-            Target::Room(name) => {
-                log::debug!("mention: not in #{name}");
-                window.push_notification(format!("You're not in #{name}."), cx);
-            }
+            Target::Room(name) => self.preview_by_name(name.clone(), window, cx),
             Target::Url(_) => {}
         }
     }
@@ -852,35 +930,80 @@ impl Workspace {
     /// Starts a DM with `username` (or finds the server's), then fetches
     /// the room list again so it's in the sidebar, and opens it.
     fn start_direct(&mut self, username: String, window: &mut Window, cx: &mut Context<Self>) {
-        log::debug!("mention: no DM with {username} yet, starting one");
+        log::debug!("no DM with {username} yet, starting one");
         let session = self.session.clone();
-        self._start_direct = Some(cx.spawn_in(window, async move |this, cx| {
+        let task = self.then_open(
+            async move { Ok(session.direct_room(&username).await?.id) },
+            "Couldn't open the conversation",
+            window,
+            cx,
+        );
+        self._start_direct = Some(task);
+    }
+
+    /// Joins a previewed channel; then it's a room like any other.
+    fn join_channel(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("joining a channel");
+        let session = self.session.clone();
+        let task = self.then_open(
+            async move {
+                session.join_channel(&room_id).await?;
+                Ok(room_id)
+            },
+            "Couldn't join",
+            window,
+            cx,
+        );
+        self._joining = Some(task);
+    }
+
+    /// Does `work` on the server (it gives a room's ID), fetches the room
+    /// list again so the room is in the sidebar, and opens it there. If it
+    /// fails, a notification starting `failed` says why.
+    fn then_open(
+        &mut self,
+        work: impl Future<Output = Result<String, rocketchat_api::Error>> + Send + 'static,
+        failed: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let result = tokio_bridge::run(async move {
-                let room = session.direct_room(&username).await?;
+                let room_id = work.await?;
                 let (subscriptions, rooms) =
                     tokio::try_join!(session.subscriptions(), session.rooms())?;
-                Ok::<_, rocketchat_api::Error>((room, subscriptions, rooms))
+                Ok::<_, rocketchat_api::Error>((room_id, subscriptions, rooms))
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((room, subscriptions, rooms)) => {
+                Ok((room_id, subscriptions, rooms)) => {
                     let rooms = room_list::build(subscriptions, &rooms);
-                    let entry = rooms.iter().find(|entry| entry.id() == room.id).cloned();
+                    let entry = rooms.iter().find(|entry| entry.id() == room_id).cloned();
                     this.cache.save_room_list(&rooms);
                     this.rooms = Rooms::Loaded(rooms);
                     match entry {
-                        Some(entry) => this.open(entry, window, cx),
-                        None => log::warn!("mention: the new DM isn't in the room list"),
+                        Some(entry) => {
+                            log::debug!("{} is in the room list now, opening it", entry.name());
+                            // Opened afresh: a preview of it becomes the room.
+                            this.open = None;
+                            this.open(entry, window, cx);
+                            // Ready to write (joined, or a DM started).
+                            this.back_to_composer(&BackToComposer, window, cx);
+                        }
+                        None => log::warn!("the room isn't in the room list"),
                     }
                     cx.notify();
                 }
                 Err(error) => {
-                    log::warn!("mention: couldn't start the DM: {error}");
-                    window
-                        .push_notification(format!("Couldn't open the conversation: {error}"), cx);
+                    log::warn!("{failed}: {error}");
+                    if let Some(view) = &this.open {
+                        view.update(cx, |view, cx| view.join_failed(cx));
+                    }
+                    window.push_notification(format!("{failed}: {error}"), cx);
                 }
             });
-        }));
+        })
     }
 
     /// listing what `room_list::find` matches. Enter opens the room, Escape
@@ -893,6 +1016,8 @@ impl Workspace {
             return;
         }
         self.found = rooms.clone();
+        self.found_on_server.clear();
+        self._server_search = None;
         let state = self
             .finder
             .get_or_insert_with(|| cx.new(|cx| CommandState::new(window, cx)))
@@ -916,7 +1041,7 @@ impl Workspace {
                         return content;
                     };
                     let workspace = workspace.read(cx);
-                    let items: Vec<CommandItem> = workspace
+                    let mine: Vec<CommandItem> = workspace
                         .found
                         .iter()
                         .map(|room| {
@@ -925,18 +1050,56 @@ impl Workspace {
                                 .icon(Icon::new(kind_icon(room.subscription.kind)))
                         })
                         .collect();
+                    let on_server: Vec<CommandItem> = workspace
+                        .found_on_server
+                        .iter()
+                        .map(|found| match found {
+                            OnServer::Channel(channel) => {
+                                let members = match channel.member_count {
+                                    Some(1) => " · 1 member".to_owned(),
+                                    Some(count) => format!(" · {count} members"),
+                                    None => String::new(),
+                                };
+                                CommandItem::new()
+                                    .label(format!("{}{members}", channel.display_name()))
+                                    .icon(Icon::new(IconName::Hash))
+                            }
+                            OnServer::Person(person) => {
+                                let label = match person.name.as_deref() {
+                                    Some(name) if !name.is_empty() => {
+                                        format!("{name} · @{}", person.username)
+                                    }
+                                    _ => format!("@{}", person.username),
+                                };
+                                CommandItem::new()
+                                    .label(label)
+                                    .icon(Icon::new(IconName::AtSign))
+                            }
+                        })
+                        .collect();
+                    // Which section is the server's: the palette numbers
+                    // only the groups it's given.
+                    let server_section = if mine.is_empty() { 0 } else { 1 };
+                    let mut command = Command::new(&state);
+                    if !mine.is_empty() {
+                        command = command.group(CommandGroup::new().items(mine));
+                    }
+                    if !on_server.is_empty() {
+                        command = command
+                            .group(CommandGroup::new().label("On the server").items(on_server));
+                    }
                     let on_query = this.clone();
                     let on_confirm = this.clone();
                     content.child(
-                        Command::new(&state)
+                        command
                             .bordered(false)
                             // We match (and rank) ourselves.
                             .filterable(false)
-                            .placeholder("Go to a room…")
-                            .items(items)
+                            .placeholder("Go to a room, or find one…")
                             .on_query(move |query, window, cx| {
                                 _ = on_query.update(cx, |this, cx| {
                                     this.search(query, cx);
+                                    this.search_server(query, window, cx);
                                     cx.notify();
                                 });
                                 // The dialog belongs to the window's root.
@@ -944,8 +1107,16 @@ impl Workspace {
                             })
                             .on_confirm(move |index, window, cx| {
                                 window.close_dialog(cx);
-                                _ = on_confirm
-                                    .update(cx, |this, cx| this.go_to_found(index.row, window, cx));
+                                _ = on_confirm.update(cx, |this, cx| {
+                                    if index.section == server_section
+                                        && !this.found_on_server.is_empty()
+                                        && (server_section == 1 || this.found.is_empty())
+                                    {
+                                        this.go_to_server_found(index.row, window, cx);
+                                    } else {
+                                        this.go_to_found(index.row, window, cx);
+                                    }
+                                });
                             })
                             .empty(|_, _, cx| {
                                 div()
@@ -965,6 +1136,110 @@ impl Workspace {
             self.found = room_list::find(rooms, query, |room| {
                 overrides.room_name(room, me).map(str::to_owned)
             });
+        }
+    }
+
+    /// A `#channel` mention of a channel you're not in: found in the
+    /// directory and opened as a preview.
+    fn preview_by_name(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("mention: not in #{name}, looking in the directory");
+        let session = self.session.clone();
+        let wanted = name.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let found =
+                tokio_bridge::run(
+                    async move { session.find_channels(&wanted, SERVER_RESULTS).await },
+                )
+                .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                match found.map(|channels| channels.into_iter().find(|c| c.name == name)) {
+                    Ok(Some(channel)) => this.preview_channel(channel, window, cx),
+                    Ok(None) => {
+                        log::debug!("mention: #{name} isn't in the directory");
+                        window.push_notification(
+                            format!("#{name} is private, or doesn't exist."),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        log::warn!("mention: couldn't search the directory: {error}");
+                        window.push_notification(format!("Couldn't look up #{name}: {error}"), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the server's directory about what's typed in the finder, a
+    /// moment after the last key; under your own rooms, what you aren't in.
+    fn search_server(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.found_on_server.clear();
+        let query = query.trim().to_owned();
+        // A letter matches half the server.
+        if query.chars().count() < 2 {
+            self._server_search = None;
+            return;
+        }
+        let session = self.session.clone();
+        self._server_search = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SERVER_SEARCH_DELAY).await;
+            log::debug!("finder: asking the directory");
+            let text = query.clone();
+            let found = tokio_bridge::run(async move {
+                tokio::try_join!(
+                    session.find_channels(&text, SERVER_RESULTS),
+                    session.find_users(&text, SERVER_RESULTS)
+                )
+            })
+            .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                let (channels, people) = match found {
+                    Ok(found) => found,
+                    Err(error) => {
+                        log::warn!("finder: couldn't search the directory: {error}");
+                        return;
+                    }
+                };
+                let Rooms::Loaded(rooms) = &this.rooms else {
+                    return;
+                };
+                let joined = |id: &str| rooms.iter().any(|room| room.id() == id);
+                let has_dm = |username: &str| {
+                    rooms.iter().any(|room| {
+                        room.subscription.kind == RoomKind::Direct
+                            && room.subscription.name == username
+                    })
+                };
+                let channels = channels
+                    .into_iter()
+                    .filter(|channel| channel.kind == RoomKind::Channel && !joined(&channel.id))
+                    .map(OnServer::Channel);
+                let people = people
+                    .into_iter()
+                    .filter(|person| person.id != this.user.id && !has_dm(&person.username))
+                    .map(OnServer::Person);
+                this.found_on_server = channels.chain(people).collect();
+                log::debug!(
+                    "finder: {} on the server you're not in touch with",
+                    this.found_on_server.len()
+                );
+                cx.notify();
+                // The finder is in the window's root, not in us.
+                window.refresh();
+            });
+        }));
+    }
+
+    /// Opens what the finder's "On the server" listed at `row`: a channel
+    /// as a preview, a person's DM (started).
+    fn go_to_server_found(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(found) = self.found_on_server.get(row).cloned() else {
+            return;
+        };
+        match found {
+            OnServer::Channel(channel) => self.preview_channel(channel, window, cx),
+            OnServer::Person(person) => self.start_direct(person.username, window, cx),
         }
     }
 
@@ -1306,7 +1581,22 @@ impl Workspace {
             .when(self.server_logo.read(cx).is_shown(), |bar| {
                 bar.child(self.server_logo.clone())
             })
-            .child(div().min_w_0().truncate().child(server));
+            .child(div().flex_1().min_w_0().truncate().child(server))
+            // The finder, for those who don't use its keys.
+            .child(
+                Button::new("find-room")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
+                    .tooltip(if cfg!(target_os = "macos") {
+                        "Find a room (⌘K)"
+                    } else {
+                        "Find a room (Ctrl+K)"
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.find_room(&FindRoom, window, cx)),
+                    ),
+            );
 
         div()
             .h_full()

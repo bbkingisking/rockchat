@@ -237,6 +237,11 @@ pub struct RoomView {
     /// Vim mode's message cursor: the message `r`, `y`, `o` and Enter act
     /// on. Shown only out of the composer.
     cursor: Option<String>,
+    /// A public channel the user isn't in, opened to read before joining:
+    /// a Join bar instead of the composer, and nothing marked read.
+    preview: bool,
+    /// Join was clicked; waiting for the server.
+    joining: bool,
     /// In vim mode, whether it's normal mode (out of the composer) rather
     /// than insert mode; `None` outside vim mode. Worked out each render.
     vim: Option<bool>,
@@ -394,6 +399,8 @@ impl RoomView {
             flash: None,
             cursor: None,
             vim: None,
+            preview: false,
+            joining: false,
             _flash: None,
             replying: None,
             swipe: None,
@@ -412,6 +419,10 @@ impl RoomView {
     /// Tells the server the user has read the room, which then announces
     /// it (realtime), clearing the room's marker in the list.
     fn mark_read(&mut self, cx: &mut Context<Self>) {
+        // Not in the room: nothing of ours to mark.
+        if self.preview {
+            return;
+        }
         match &mut self.reading {
             // One request at a time, and one more after it at most.
             Reading::Marking { again, .. } => *again = true,
@@ -665,7 +676,68 @@ impl RoomView {
         self.attach(files, cx);
     }
 
-    fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Opens the room as a preview: see [`Self::preview`].
+    pub fn previewing(mut self) -> Self {
+        self.preview = true;
+        self
+    }
+
+    /// Instead of the composer while previewing: what this is, and Join.
+    fn join_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let room_id = self.room.id().to_owned();
+        div()
+            .flex_none()
+            .pt(px(14.))
+            .px_4()
+            .pb_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .h(COMPOSER_HEIGHT)
+                    .px_4()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(theme.input)
+                    .rounded(px(8.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "You're not in #{} yet.",
+                                self.room.subscription.name
+                            )),
+                    )
+                    .child(
+                        Button::new("join")
+                            .primary()
+                            .small()
+                            .label("Join")
+                            .loading(self.joining)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.joining = true;
+                                cx.notify();
+                                crate::workspace::join_channel(room_id.clone(), window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Join didn't work out: the button can be clicked again.
+    pub fn join_failed(&mut self, cx: &mut Context<Self>) {
+        self.joining = false;
+        cx.notify();
+    }
+
+    fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.preview {
+            return self.join_bar(cx);
+        }
         let reply_bar = self.reply_bar(cx);
         let theme = cx.theme();
         // Padding that makes one line a box of `COMPOSER_HEIGHT`, whatever
@@ -761,6 +833,7 @@ impl RoomView {
                         ),
                     ),
             )
+            .into_any_element()
     }
 
     /// Asks the server for this room's messages as they happen; they come

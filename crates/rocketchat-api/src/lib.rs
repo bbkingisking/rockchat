@@ -8,6 +8,7 @@ pub mod auth;
 pub mod avatar;
 pub mod client;
 pub mod ddp;
+pub mod directory;
 pub mod error;
 pub mod markup;
 pub mod message;

@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::avatar::{self, Avatar, AvatarOf};
+use crate::directory::{DirectoryChannel, DirectoryResponse, DirectoryUser};
 use crate::error::{ApiError, Error};
 use crate::markup::{CustomEmoji, CustomEmojiResponse};
 use crate::message::{
@@ -367,6 +368,51 @@ impl Session {
             .post("/api/v1/chat.delete")
             .json(&json!({ "roomId": room_id, "msgId": message_id }));
         // Only success matters; the body just echoes the message's ID.
+        send_raw(self.authenticate(request)).await?;
+        Ok(())
+    }
+
+    /// Channels in the server's directory whose name matches `text` (all
+    /// of them if it's empty), at most `count`, the most members first.
+    pub async fn find_channels(
+        &self,
+        text: &str,
+        count: u32,
+    ) -> Result<Vec<DirectoryChannel>, Error> {
+        self.directory(text, "channels", count).await
+    }
+
+    /// People in the server's directory whose name or username matches
+    /// `text`, at most `count`.
+    pub async fn find_users(&self, text: &str, count: u32) -> Result<Vec<DirectoryUser>, Error> {
+        self.directory(text, "users", count).await
+    }
+
+    async fn directory<T: serde::de::DeserializeOwned>(
+        &self,
+        text: &str,
+        kind: &str,
+        count: u32,
+    ) -> Result<Vec<T>, Error> {
+        let mut query = vec![
+            ("text", text.to_owned()),
+            ("type", kind.to_owned()),
+            ("count", count.to_string()),
+        ];
+        if kind == "channels" {
+            query.push(("sort", r#"{"usersCount":-1}"#.to_owned()));
+        }
+        let request = self.client.get("/api/v1/directory").query(&query);
+        let response: DirectoryResponse<T> = send(self.authenticate(request)).await?;
+        Ok(response.result)
+    }
+
+    /// Joins a public channel.
+    pub async fn join_channel(&self, room_id: &str) -> Result<(), Error> {
+        let request = self
+            .client
+            .post("/api/v1/channels.join")
+            .json(&json!({ "roomId": room_id }));
         send_raw(self.authenticate(request)).await?;
         Ok(())
     }

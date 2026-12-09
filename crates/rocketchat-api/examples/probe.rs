@@ -127,6 +127,7 @@ async fn run_checks(session: &Session) {
     check_presence(session).await;
     check_my_status(session).await;
     check_custom_emojis(session).await;
+    check_directory(session, &me.username).await;
     check_public_settings(session.client()).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
@@ -136,6 +137,88 @@ async fn run_checks(session: &Session) {
         // The realtime check does the writes itself, watching them arrive.
         (_, true) => check_realtime(session, &me.username, write).await,
         (false, false) => {}
+    }
+}
+
+/// The directory: channels and people anyone can find. Counts and yes/no
+/// only; and whether a channel you're not in can be read before joining
+/// (the app's preview). Joins nothing: others would see that.
+async fn check_directory(session: &Session, my_username: &str) {
+    let mine: Vec<String> = match session.subscriptions().await {
+        Ok(rooms) => rooms.into_iter().map(|room| room.room_id).collect(),
+        Err(_) => Vec::new(),
+    };
+    let channels = match session.find_channels("", 50).await {
+        Ok(channels) => channels,
+        Err(error) => {
+            println!("GET /api/v1/directory (channels) → {}", describe(&error));
+            return;
+        }
+    };
+    let counts: Vec<u32> = channels.iter().filter_map(|c| c.member_count).collect();
+    println!(
+        "GET /api/v1/directory (channels) → {}: {} public, {} other kinds; {} with a topic, {} with a member count (most members first: {}); {} you're in",
+        channels.len(),
+        channels
+            .iter()
+            .filter(|c| c.kind == RoomKind::Channel)
+            .count(),
+        channels
+            .iter()
+            .filter(|c| c.kind != RoomKind::Channel)
+            .count(),
+        channels
+            .iter()
+            .filter(|c| c.topic.as_deref().is_some_and(|t| !t.is_empty()))
+            .count(),
+        counts.len(),
+        counts.windows(2).all(|pair| pair[0] >= pair[1]),
+        channels.iter().filter(|c| mine.contains(&c.id)).count(),
+    );
+    if let Some(first) = channels.first() {
+        let text: String = first.name.chars().take(3).collect();
+        match session.find_channels(&text, 50).await {
+            Ok(found) => println!(
+                "  searching 3 letters of one → {}; all of them match: {}",
+                found.len(),
+                found.iter().all(|c| {
+                    c.name.to_lowercase().contains(&text.to_lowercase())
+                        || c.display_name()
+                            .to_lowercase()
+                            .contains(&text.to_lowercase())
+                })
+            ),
+            Err(error) => println!("  searching → {}", describe(&error)),
+        }
+    }
+    match channels
+        .iter()
+        .find(|c| c.kind == RoomKind::Channel && !mine.contains(&c.id))
+    {
+        Some(outside) => match session
+            .history(&outside.id, RoomKind::Channel, 5, None)
+            .await
+        {
+            Ok(messages) => println!(
+                "  history of a channel you're not in → {} messages (readable before joining)",
+                messages.len()
+            ),
+            Err(error) => println!(
+                "  history of a channel you're not in → {}",
+                describe(&error)
+            ),
+        },
+        None => println!("  no public channel you're not in, to try reading"),
+    }
+    let text: String = my_username.chars().take(4).collect();
+    match session.find_users(&text, 50).await {
+        Ok(people) => println!(
+            "GET /api/v1/directory (users) → {} for 4 letters of your username; you among them: {}; {} with a display name",
+            people.len(),
+            people.iter().any(|p| p.username == my_username),
+            people.iter().filter(|p| p.name.is_some()).count(),
+        ),
+        Err(error) => println!("GET /api/v1/directory (users) → {}", describe(&error)),
     }
 }
 

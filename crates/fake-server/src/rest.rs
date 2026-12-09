@@ -33,6 +33,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/groups.history", get(groups_history))
         .route("/api/v1/dm.history", get(dm_history))
         .route("/api/v1/dm.create", post(dm_create))
+        .route("/api/v1/directory", get(directory))
+        .route("/api/v1/channels.join", post(join_channel))
         .route("/api/v1/chat.sendMessage", post(send_message))
         .route("/api/v1/chat.update", post(update_message))
         .route("/api/v1/chat.delete", post(delete_message))
@@ -243,9 +245,11 @@ async fn subscriptions(State(world): State<Shared>, headers: HeaderMap) -> Respo
 
 async fn rooms(State(world): State<Shared>, headers: HeaderMap) -> Response {
     with_auth(&world, &headers, |world| {
+        // Only the rooms we're in, as on the real server.
         let update: Vec<Value> = world
             .rooms
             .iter()
+            .filter(|room| world.memberships.contains_key(&room.id))
             .map(|room| world.room_json(room, Dates::Iso))
             .collect();
         ok(json!({ "update": update, "remove": [] }))
@@ -374,6 +378,49 @@ async fn sync_messages(
             .collect();
         let cursor = json!({ "next": null, "previous": null });
         ok(json!({ "result": { "updated": updated, "deleted": [], "cursor": cursor } }))
+    })
+}
+
+/// The directory: `type` is `channels` or `users`, `text` what's searched
+/// for, `count` the most to send.
+async fn directory(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Query(params): Params,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let text = params.get("text").map_or("", String::as_str);
+        let count: usize = params
+            .get("count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(25);
+        let found = match params.get("type").map(String::as_str) {
+            Some("users") => world.directory_users(text),
+            _ => world.directory_channels(text),
+        };
+        let total = found.len();
+        let result: Vec<Value> = found.into_iter().take(count).collect();
+        ok(json!({ "result": result, "count": result.len(), "offset": 0, "total": total }))
+    })
+}
+
+async fn join_channel(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let room_id = body["roomId"].as_str().unwrap_or_default();
+        if !world.join(room_id) {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-room-not-found",
+                "The required \"roomId\" or \"roomName\" param provided does not match any channel",
+            );
+        }
+        world.subscription_changed(room_id, "inserted");
+        let room = world.room(room_id).unwrap();
+        ok(json!({ "channel": world.room_json(room, Dates::Iso) }))
     })
 }
 

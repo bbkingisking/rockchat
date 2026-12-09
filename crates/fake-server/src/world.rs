@@ -168,6 +168,69 @@ impl World {
         Some(id)
     }
 
+    /// The directory's channels whose name has `text` in it, the most
+    /// members first: every public channel, whether we're in it or not.
+    pub fn directory_channels(&self, text: &str) -> Vec<Value> {
+        let text = text.to_lowercase();
+        let mut found: Vec<(usize, Value)> = self
+            .rooms
+            .iter()
+            .filter(|room| room.kind == Kind::Channel && room.name.contains(&text))
+            .map(|room| {
+                // Everyone who wrote there, as its members.
+                let mut members: Vec<usize> = room.messages.iter().map(|m| m.author).collect();
+                members.sort();
+                members.dedup();
+                let topic = OUTSIDE_CHANNELS
+                    .iter()
+                    .find(|(name, _)| *name == room.name)
+                    .map_or("", |(_, topic)| topic);
+                let json = json!({
+                    "_id": room.id,
+                    "name": room.name,
+                    "fname": room.name,
+                    "t": "c",
+                    "topic": topic,
+                    "usersCount": members.len(),
+                    "ts": Dates::Iso.of(Timestamp::now()),
+                });
+                (members.len(), json)
+            })
+            .collect();
+        found.sort_by_key(|(members, _)| std::cmp::Reverse(*members));
+        found.into_iter().map(|(_, json)| json).collect()
+    }
+
+    /// The directory's people whose username or name has `text` in it.
+    pub fn directory_users(&self, text: &str) -> Vec<Value> {
+        let text = text.to_lowercase();
+        self.users
+            .iter()
+            .filter(|user| {
+                user.username.contains(&text) || user.name.to_lowercase().contains(&text)
+            })
+            .map(|user| json!({ "_id": user.id, "username": user.username, "name": user.name }))
+            .collect()
+    }
+
+    /// Joins a public channel; `false` if there's no such channel.
+    pub fn join(&mut self, room_id: &str) -> bool {
+        if !self
+            .room(room_id)
+            .is_some_and(|room| room.kind == Kind::Channel)
+        {
+            return false;
+        }
+        self.memberships
+            .entry(room_id.to_owned())
+            .or_insert(Membership {
+                open: true,
+                favorite: false,
+                last_seen: Some(Timestamp::now()),
+            });
+        true
+    }
+
     /// Adds our message to a room; returns its index there.
     pub fn send(&mut self, room_id: &str, text: &str) -> Option<usize> {
         let index = self.add_message(room_id, 0, text)?;
@@ -543,6 +606,14 @@ const LAST_NAMES: &[&str] = &[
     "Silva", "Nguyen", "O'Brien", "Rossi", "Dubois", "Petrov", "Haddad",
 ];
 const CHANNELS: &[&str] = &["general", "random", "announcements"];
+/// Public channels the user isn't in: found in the directory, readable
+/// before joining.
+const OUTSIDE_CHANNELS: &[(&str, &str)] = &[
+    ("engineering", "Builds, reviews and outages"),
+    ("photography", "Share what you shot"),
+    ("running-club", "Saturday mornings, all paces"),
+    ("kitchen-talk", ""),
+];
 const GROUPS: &[&str] = &[
     "design-team",
     "release-planning",
@@ -636,6 +707,10 @@ pub fn generate() -> World {
         USERNAME.to_owned(),
         Some("Test User".to_owned()),
     ));
+    // Last, so the dice roll the same for the rooms above as before.
+    for &(name, _) in OUTSIDE_CHANNELS {
+        rooms.push((Kind::Channel, name.to_owned(), None));
+    }
 
     let now = Timestamp::now();
     let four_months = SignedDuration::from_hours(24 * 120);
@@ -727,14 +802,14 @@ pub fn generate() -> World {
             }
             (Some(last), _) => Some(last.sent_at + SignedDuration::from_secs(5)),
         };
-        world.memberships.insert(
-            id.clone(),
-            Membership {
-                open: !dice.chance(8),
-                favorite: dice.chance(5),
-                last_seen,
-            },
-        );
+        let membership = Membership {
+            open: !dice.chance(8),
+            favorite: dice.chance(5),
+            last_seen,
+        };
+        if !OUTSIDE_CHANNELS.iter().any(|(outside, _)| *outside == name) {
+            world.memberships.insert(id.clone(), membership);
+        }
         world.rooms.push(Room {
             id,
             kind,
@@ -839,7 +914,9 @@ mod tests {
     #[test]
     fn rooms_and_ids() {
         let world = generate();
-        assert_eq!(world.rooms.len(), 3 + 6 + 40 + 1);
+        // Channels, groups, DMs, note-to-self, and channels we're not in.
+        assert_eq!(world.rooms.len(), 3 + 6 + 40 + 1 + OUTSIDE_CHANNELS.len());
+        assert_eq!(world.memberships.len(), 3 + 6 + 40 + 1);
         assert_eq!(world.me().id.len(), 17);
         // Note-to-self: our ID twice.
         let me = &world.me().id;
