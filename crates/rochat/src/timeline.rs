@@ -59,6 +59,23 @@ pub fn body(message: &Message) -> Body<'_> {
     })
 }
 
+/// Where a message from realtime goes in a list sorted oldest first.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    /// We have it: an edit, or a deletion's placeholder. Replace it.
+    Replace(usize),
+    /// New: insert it here, after everything sent before it (usually at the end).
+    Insert(usize),
+}
+
+pub fn place(messages: &[Message], message: &Message) -> Place {
+    // Recent messages are the likely match, so look from the end.
+    match messages.iter().rposition(|m| m.id == message.id) {
+        Some(index) => Place::Replace(index),
+        None => Place::Insert(messages.partition_point(|m| m.sent_at <= message.sent_at)),
+    }
+}
+
 /// The name to show for a message's author: their full name if they have one.
 pub fn author_name(message: &Message) -> &str {
     message
@@ -115,5 +132,32 @@ mod tests {
         );
         assert_eq!(body(&removed), Body::Removed);
         assert_eq!(body(&added), Body::Event("ann name added @bob".into()));
+    }
+
+    #[test]
+    fn places_by_id_then_time() {
+        let with_id = |id: &str, at: &str| {
+            let mut m = message("ann", at, json!({}));
+            m.id = id.to_owned();
+            m
+        };
+        let messages = [
+            with_id("a", "2026-12-08T10:00:00Z"),
+            with_id("b", "2026-12-08T10:05:00Z"),
+        ];
+
+        assert_eq!(
+            place(&messages, &with_id("a", "2026-12-08T10:00:00Z")),
+            Place::Replace(0)
+        );
+        assert_eq!(
+            place(&messages, &with_id("c", "2026-12-08T10:09:00Z")),
+            Place::Insert(2)
+        );
+        assert_eq!(
+            place(&messages, &with_id("d", "2026-12-08T10:01:00Z")),
+            Place::Insert(1),
+            "late arrival"
+        );
     }
 }

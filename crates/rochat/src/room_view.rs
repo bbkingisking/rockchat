@@ -1,5 +1,5 @@
 //! The open room: its messages, newest at the bottom, older ones fetched
-//! as you scroll up.
+//! as you scroll up, new ones arriving live.
 
 use std::rc::Rc;
 
@@ -11,11 +11,11 @@ use gpui_kit::component::label::Label;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
-use rocketchat_api::Session;
 use rocketchat_api::message::Message;
+use rocketchat_api::{Realtime, Session};
 
 use crate::room_list::RoomEntry;
-use crate::timeline::{self, Body};
+use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
 
 /// How many messages to fetch at a time.
@@ -29,6 +29,8 @@ enum Messages {
     /// The latest messages are on their way.
     Loading {
         _task: Task<()>,
+        /// Live messages that came meanwhile, applied once loaded.
+        early: Vec<Message>,
     },
     Loaded {
         /// Oldest first, so the list can index them top to bottom. Shared
@@ -52,9 +54,23 @@ enum Older {
     Failed(SharedString),
 }
 
+/// Whether new messages arrive by themselves.
+enum Following {
+    /// No realtime connection when the room was opened.
+    Off,
+    Starting {
+        _task: Task<()>,
+    },
+    On,
+    Failed(SharedString),
+}
+
 pub struct RoomView {
     session: Session,
     room: RoomEntry,
+    /// The connection the room is followed on, if any; see [`Drop`].
+    realtime: Option<Realtime>,
+    following: Following,
     messages: Messages,
     /// The scrolling list's state: which rows are measured, where it's
     /// scrolled to. Bottom-aligned, so it starts at the newest message.
@@ -63,7 +79,12 @@ pub struct RoomView {
 }
 
 impl RoomView {
-    pub fn new(session: Session, room: RoomEntry, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Session,
+        realtime: Option<Realtime>,
+        room: RoomEntry,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let list = ListState::new(0, ListAlignment::Bottom, px(500.));
         let this = cx.entity().downgrade();
         list.set_scroll_handler(move |event, _, cx| {
@@ -79,12 +100,88 @@ impl RoomView {
 
         let messages = Messages::Loading {
             _task: Self::fetch_latest(session.clone(), &room, cx),
+            early: Vec::new(),
+        };
+        let following = match &realtime {
+            Some(realtime) => Following::Starting {
+                _task: Self::follow(realtime.clone(), room.id().to_owned(), cx),
+            },
+            None => Following::Off,
         };
         Self {
             session,
             room,
+            realtime,
+            following,
             messages,
             list,
+        }
+    }
+
+    /// Asks the server for this room's messages as they happen; they come
+    /// in through the workspace, to [`Self::on_message`].
+    fn follow(realtime: Realtime, room_id: String, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let result =
+                tokio_bridge::run(async move { realtime.subscribe_room(&room_id).await }).await;
+            _ = this.update(cx, |this, cx| {
+                this.following = match result {
+                    Ok(()) => Following::On,
+                    Err(error) => Following::Failed(format!("Not live: {error}").into()),
+                };
+                cx.notify();
+            });
+        })
+    }
+
+    /// A new message in this room, or a change to one we may have.
+    pub fn on_message(&mut self, message: Message, cx: &mut Context<Self>) {
+        match &mut self.messages {
+            Messages::Loading { early, .. } => early.push(message),
+            Messages::Loaded { .. } => {
+                self.apply(message);
+                cx.notify();
+            }
+            // Retrying will fetch it.
+            Messages::Failed(_) => {}
+        }
+    }
+
+    /// A message was deleted outright (not just left as a placeholder).
+    pub fn on_message_deleted(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let Messages::Loaded { messages, .. } = &mut self.messages else {
+            return;
+        };
+        if let Some(index) = messages.iter().rposition(|m| m.id == message_id) {
+            Rc::make_mut(messages).remove(index);
+            // Rows are one below their message (row 0 is the top row).
+            self.list.splice(index + 1..index + 2, 0);
+            // The next message may now need its own header.
+            self.list.remeasure_items(index + 1..index + 2);
+            cx.notify();
+        }
+    }
+
+    /// Puts `message` in the loaded list: replaced if we have it, else
+    /// inserted in time order. The list keeps following the newest message
+    /// if it was at the bottom, or stays put if scrolled up.
+    fn apply(&mut self, message: Message) {
+        let Messages::Loaded { messages, .. } = &mut self.messages else {
+            return;
+        };
+        // `make_mut` copies the list only if the last render still holds it.
+        let messages = Rc::make_mut(messages);
+        match timeline::place(messages, &message) {
+            Place::Replace(index) => {
+                messages[index] = message;
+                self.list.remeasure_items(index + 1..index + 2);
+            }
+            Place::Insert(index) => {
+                messages.insert(index, message);
+                self.list.splice(index + 1..index + 1, 1);
+                // The message after it may now continue its group.
+                self.list.remeasure_items(index + 2..index + 3);
+            }
         }
     }
 
@@ -96,6 +193,7 @@ impl RoomView {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.messages = Messages::Loading {
             _task: Self::fetch_latest(self.session.clone(), &self.room, cx),
+            early: Vec::new(),
         };
         cx.notify();
     }
@@ -110,6 +208,10 @@ impl RoomView {
                     .await;
 
             _ = this.update(cx, |this, cx| {
+                let early = match &mut this.messages {
+                    Messages::Loading { early, .. } => std::mem::take(early),
+                    _ => Vec::new(),
+                };
                 this.messages = match result {
                     Ok(mut messages) => {
                         // The server sends newest first; the list wants oldest first.
@@ -124,6 +226,10 @@ impl RoomView {
                         Messages::Failed(format!("Couldn't load messages: {error}").into())
                     }
                 };
+                // Those the history already had are simply replaced.
+                for message in early {
+                    this.apply(message);
+                }
                 cx.notify();
             });
         })
@@ -226,8 +332,23 @@ impl Render for RoomView {
             .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(self.room.name().to_owned());
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.room.name().to_owned()),
+            )
+            .children(match &self.following {
+                Following::Failed(error) => Some(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(error.clone()),
+                ),
+                Following::Off | Following::Starting { .. } | Following::On => None,
+            });
 
         let body = match &self.messages {
             Messages::Loading { .. } => centered(Label::new("Loading messages…")),
@@ -262,6 +383,17 @@ impl Render for RoomView {
             .flex_col()
             .child(header)
             .child(body)
+    }
+}
+
+impl Drop for RoomView {
+    /// Stops following the room once it's closed. (Should this happen while
+    /// still `Starting`, the late subscription only brings events nobody
+    /// shows: the workspace hands messages to the open room only.)
+    fn drop(&mut self) {
+        if let Some(realtime) = &self.realtime {
+            realtime.unsubscribe_room(self.room.id());
+        }
     }
 }
 

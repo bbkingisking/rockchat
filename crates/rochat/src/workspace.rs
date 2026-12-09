@@ -41,7 +41,6 @@ enum Live {
     /// Events flow in, and `_events` applies them as they come.
     Connected {
         /// Keeps the connection open; dropping the last handle closes it.
-        #[expect(dead_code, reason = "used to follow the open room in step 3b")]
         realtime: Realtime,
         _events: Task<()>,
     },
@@ -130,6 +129,26 @@ impl Workspace {
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        // Messages are for the open room; it may be the only room following.
+        match event {
+            Event::Message(message) => {
+                if let Some(view) = self.open_view(&message.room_id, cx) {
+                    view.update(cx, |view, cx| view.on_message(message, cx));
+                }
+                return;
+            }
+            Event::MessageDeleted {
+                room_id,
+                message_id,
+            } => {
+                if let Some(view) = self.open_view(&room_id, cx) {
+                    view.update(cx, |view, cx| view.on_message_deleted(&message_id, cx));
+                }
+                return;
+            }
+            _ => {}
+        }
+
         // Until the list has loaded there's nothing to update; what the
         // load brings is at least as new.
         let Rooms::Loaded(entries) = &mut self.rooms else {
@@ -143,7 +162,7 @@ impl Workspace {
             Event::SubscriptionRemoved { room_id } | Event::RoomRemoved { room_id } => {
                 room_list::remove(entries, &room_id)
             }
-            // Messages come in step 3b, connection trouble in 3c.
+            // Connection trouble comes in step 3c.
             _ => return,
         }
         cx.notify();
@@ -180,9 +199,21 @@ impl Workspace {
             return;
         }
         let session = self.session.clone();
-        // Replacing the old view drops it, which cancels anything it was loading.
-        self.open = Some(cx.new(|cx| RoomView::new(session, room, cx)));
+        let realtime = match &self.live {
+            Live::Connected { realtime, .. } => Some(realtime.clone()),
+            Live::Connecting { .. } | Live::Failed(_) => None,
+        };
+        // Replacing the old view drops it, which cancels anything it was
+        // loading and stops following its room.
+        self.open = Some(cx.new(|cx| RoomView::new(session, realtime, room, cx)));
         cx.notify();
+    }
+
+    /// The open room's view, if `room_id` is the open room.
+    fn open_view(&self, room_id: &str, cx: &App) -> Option<Entity<RoomView>> {
+        self.open
+            .clone()
+            .filter(|view| view.read(cx).room_id() == room_id)
     }
 
     /// The open room's ID.
