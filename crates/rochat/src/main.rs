@@ -11,6 +11,7 @@ mod previews;
 mod room_list;
 mod room_view;
 mod saved_session;
+mod scrolling;
 mod server_logo;
 mod settings;
 mod theme;
@@ -54,11 +55,14 @@ impl Rochat {
             settings::apply(window, cx);
         });
 
-        // Reduce Motion set to the OS's: read it again whenever the window
-        // comes to the front (macOS doesn't tell us when it changes).
+        // The OS's Reduce Motion (when set to follow it) and scrolling
+        // direction: read again whenever the window comes to the front, as
+        // macOS doesn't tell us when they change.
+        scrolling::refresh(cx);
         let _activation = cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 settings::apply_reduce_motion(cx);
+                scrolling::refresh(cx);
             }
         });
 

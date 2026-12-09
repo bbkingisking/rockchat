@@ -325,8 +325,13 @@ impl World {
             "channels": [],
         });
         if message.system.is_none() && !message.text.is_empty() {
-            json["md"] = crate::markup::parse(&message.text);
-            let urls = crate::markup::urls(&message.text);
+            // A reply's link to what it quotes is hidden: parse what follows.
+            let text = match quoted_id(&message.text) {
+                Some(_) => message.text.split_once(") ").map_or("", |(_, rest)| rest),
+                None => message.text.as_str(),
+            };
+            json["md"] = crate::markup::parse(text);
+            let urls = crate::markup::urls(text);
             if urls.as_array().is_some_and(|urls| !urls.is_empty()) {
                 json["urls"] = urls;
             }
@@ -389,6 +394,25 @@ impl World {
                 json["msg"] = json!(format!("[ ]({link}) {}", message.text));
             }
             json["attachments"] = json!(vec![attachment; message.attachments]);
+        }
+        // A reply: its text starts with a link to the message it quotes,
+        // which the real server turns into a quote attachment.
+        if let Some(quoted) = quoted_id(&message.text).and_then(|id| {
+            self.room(&message.room_id)?
+                .messages
+                .iter()
+                .find(|m| m.id == id)
+        }) {
+            let link = message.text[4..].split(')').next().unwrap_or_default();
+            let quote = json!({
+                "author_name": self.users[quoted.author].username,
+                "text": quoted.text,
+                "message_link": link,
+            });
+            match json["attachments"].as_array_mut() {
+                Some(attachments) => attachments.insert(0, quote),
+                None => json["attachments"] = json!([quote]),
+            }
         }
         json
     }
@@ -784,6 +808,14 @@ impl World {
             );
         }
     }
+}
+
+/// The ID of the message a reply quotes, from the link starting its text:
+/// `[ ](https://server/channel/name?msg=ID) ...`.
+fn quoted_id(text: &str) -> Option<&str> {
+    let link = text.strip_prefix("[ ](")?.split(')').next()?;
+    let id = link.split("msg=").nth(1)?;
+    Some(id.split('&').next().unwrap_or(id))
 }
 
 #[cfg(test)]

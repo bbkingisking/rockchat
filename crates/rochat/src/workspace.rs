@@ -913,6 +913,12 @@ impl Workspace {
     }
 
     fn leave_composer(&mut self, _: &LeaveComposer, window: &mut Window, cx: &mut Context<Self>) {
+        // A reply being written goes first; the next Escape leaves.
+        if let Some(view) = &self.open
+            && view.update(cx, |view, cx| view.cancel_reply(cx))
+        {
+            return;
+        }
         self.focus_handle.focus(window, cx);
         cx.notify();
     }

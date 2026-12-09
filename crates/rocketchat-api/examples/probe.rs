@@ -444,6 +444,47 @@ async fn check_writes(session: &Session, username: &str) {
     }
     print_latest(session, &room, &sent.id, "history after edit").await;
 
+    // A reply: a label-less link to the message before the text, which
+    // the server should turn into a quote of it.
+    let link = format!(
+        "{}/direct/{}?msg={}",
+        session.client().server().trim_end_matches('/'),
+        room.id,
+        sent.id
+    );
+    match session
+        .send(&room.id, &format!("[ ]({link}) rochat probe reply test"))
+        .await
+    {
+        Ok(reply) => {
+            let quote = reply.attachments().into_iter().find_map(|a| match a {
+                Attachment::Quote(quote) => Some(quote),
+                _ => None,
+            });
+            println!(
+                "reply → shown {:?}; quote: {}",
+                reply.shown_text(),
+                match &quote {
+                    Some(quote) => format!(
+                        "yes, by {:?}, text {:?}, links back: {}",
+                        quote.author,
+                        quote.text,
+                        quote
+                            .message_link
+                            .as_deref()
+                            .is_some_and(|l| l.contains(&sent.id))
+                    ),
+                    None => "none".to_owned(),
+                }
+            );
+            match session.delete(&room.id, &reply.id).await {
+                Ok(()) => {}
+                Err(error) => println!("  delete the reply → {}", describe(&error)),
+            }
+        }
+        Err(error) => println!("reply → {}", describe(&error)),
+    }
+
     match session.delete(&room.id, &sent.id).await {
         Ok(()) => println!("delete → ok"),
         Err(error) => println!("delete → {}", describe(&error)),

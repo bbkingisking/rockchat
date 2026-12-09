@@ -21,7 +21,8 @@ icon_assets!(
         MessageCircle,
         // Markers under messages.
         Paperclip,
-        CornerDownRight,
+        // Replying: beside bubbles, behind a swiped one, above the composer.
+        Reply,
         // The composer.
         SendHorizontal,
         // The text size in the settings.

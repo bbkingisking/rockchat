@@ -80,7 +80,10 @@ impl Attachment {
         if quoted.is_some() || link.is_some() {
             return Some(Attachment::Quote(Quote {
                 author: text("author_name"),
-                text: quoted.unwrap_or_default(),
+                // Quoting a reply copies its text, its own quote's link too.
+                text: quoted
+                    .map(|quoted| crate::message::without_quote_links(&quoted).to_owned())
+                    .unwrap_or_default(),
                 message_link: link,
             }));
         }
@@ -168,6 +171,19 @@ pub struct Download {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_quote_of_a_reply_hides_its_link() {
+        let quote = Attachment::from_json(&json!({
+            "author_name": "gracem",
+            "text": "[ ](https://chat/group/g?msg=1) sounds good",
+            "message_link": "https://chat/group/g?msg=2",
+        }));
+        let Some(Attachment::Quote(quote)) = quote else {
+            panic!("not a quote: {quote:?}");
+        };
+        assert_eq!(quote.text, "sounds good");
+    }
 
     #[test]
     fn reads_each_kind() {

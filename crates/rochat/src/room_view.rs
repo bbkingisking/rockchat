@@ -17,7 +17,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use rocketchat_api::attachment::FileMessage;
+use rocketchat_api::attachment::{Attachment, FileMessage};
 use rocketchat_api::message::Message;
 use rocketchat_api::room::RoomKind;
 use rocketchat_api::{Realtime, Session};
@@ -30,6 +30,7 @@ use crate::formatting;
 use crate::overrides::{Overrides, Subject};
 use crate::previews::Previews;
 use crate::room_list::RoomEntry;
+use crate::scrolling;
 use crate::settings::Settings;
 use crate::theme;
 use crate::timeline::{self, Body, Place};
@@ -76,6 +77,31 @@ const PAGE: u32 = 50;
 const THREAD_PAGE: usize = 100;
 /// How long a message jumped to stays outlined.
 const FLASH: Duration = Duration::from_millis(1200);
+/// A sideways swipe on a bubble: how far it goes before it counts as one,
+/// how far to replying, and the most a bubble follows the fingers.
+const SWIPE_DECIDE: f32 = 8.;
+const SWIPE_REPLY: f32 = 48.;
+const SWIPE_MAX: f32 = 72.;
+
+/// A trackpad gesture on a bubble, from its start: sideways (a reply) or
+/// not (the list scrolls), decided once it's gone `SWIPE_DECIDE`.
+struct Swipe {
+    message_id: String,
+    dx: f32,
+    dy: f32,
+    sideways: Option<bool>,
+}
+
+impl Swipe {
+    /// How far the bubble has followed the fingers, either way.
+    fn offset(&self) -> f32 {
+        if self.sideways == Some(true) {
+            self.dx.clamp(-SWIPE_MAX, SWIPE_MAX)
+        } else {
+            0.
+        }
+    }
+}
 
 /// Fetch older messages once the top of the list is this many rows away.
 const NEAR_TOP: usize = 5;
@@ -198,6 +224,9 @@ pub struct RoomView {
     /// A message just jumped to, outlined for a moment.
     flash: Option<String>,
     _flash: Option<Task<()>>,
+    /// The message the next one sent answers: it's sent as a quote of it.
+    replying: Option<Message>,
+    swipe: Option<Swipe>,
 }
 
 impl RoomView {
@@ -342,6 +371,8 @@ impl RoomView {
             _threads: Vec::new(),
             flash: None,
             _flash: None,
+            replying: None,
+            swipe: None,
         };
         if from_cache {
             this.want_avatars(cx);
@@ -398,15 +429,17 @@ impl RoomView {
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        let reply = self.replying.take();
+        let quote = reply.as_ref().map(|message| self.quote_link(message));
         if !self.pending.is_empty() {
             let files = std::mem::take(&mut self.pending);
-            return self.send_files(text, files, window, cx);
+            return self.send_files(text, quote, reply, files, window, cx);
         }
 
         let session = self.session.clone();
         let room_id = self.room.id().to_owned();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let sent = text.clone();
+            let sent = format!("{}{text}", quote.unwrap_or_default());
             let result =
                 tokio_bridge::run(async move { session.send(&room_id, &sent).await }).await;
 
@@ -422,6 +455,9 @@ impl RoomView {
                         if this.composer.read(cx).value().is_empty() {
                             this.composer
                                 .update(cx, |composer, cx| composer.set_value(text, window, cx));
+                        }
+                        if this.replying.is_none() {
+                            this.replying = reply;
                         }
                     }
                 }
@@ -439,6 +475,8 @@ impl RoomView {
     fn send_files(
         &mut self,
         text: String,
+        quote: Option<String>,
+        mut reply: Option<Message>,
         files: Vec<Pending>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -447,6 +485,8 @@ impl RoomView {
         let room_id = self.room.id().to_owned();
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut text = Some(text).filter(|text| !text.is_empty());
+            // A reply goes with the first file, as its text does.
+            let mut quote = quote;
             for (index, file) in files.iter().enumerate() {
                 let reading = file.clone();
                 let read = cx.background_spawn(async move { reading.read() }).await;
@@ -455,8 +495,16 @@ impl RoomView {
                         let session = session.clone();
                         let room_id = room_id.clone();
                         let (name, content_type) = (file.name.clone(), file.content_type.clone());
+                        let msg = match (&quote, &text) {
+                            (None, None) => None,
+                            (quote, text) => Some(format!(
+                                "{}{}",
+                                quote.as_deref().unwrap_or_default(),
+                                text.as_deref().unwrap_or_default()
+                            )),
+                        };
                         let with = FileMessage {
-                            msg: text.clone(),
+                            msg,
                             ..FileMessage::default()
                         };
                         tokio_bridge::run(async move {
@@ -472,6 +520,8 @@ impl RoomView {
                 match result {
                     Ok(message) => {
                         text = None;
+                        quote = None;
+                        reply = None;
                         log::debug!("sent {} ({} bytes)", file.name, file.size);
                         _ = this
                             .update_in(cx, |this, window, cx| this.on_message(message, window, cx));
@@ -484,6 +534,9 @@ impl RoomView {
                             );
                             // Before any added meanwhile.
                             this.pending.splice(0..0, unsent);
+                            if this.replying.is_none() {
+                                this.replying = reply;
+                            }
                             if let Some(text) = text
                                 && this.composer.read(cx).value().is_empty()
                             {
@@ -560,6 +613,7 @@ impl RoomView {
     }
 
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let reply_bar = self.reply_bar(cx);
         let theme = cx.theme();
         // Padding that makes one line a box of `COMPOSER_HEIGHT`, whatever
         // the font size, with the text 13 px from the sides as in Cinny.
@@ -596,6 +650,7 @@ impl RoomView {
             .when(!self.pending.is_empty(), |composer| {
                 composer.child(uploads::chips(&self.pending, remove, cx))
             })
+            .children(reply_bar)
             .child(
                 div()
                     .flex()
@@ -853,6 +908,147 @@ impl RoomView {
                     Err(error) => log::warn!("couldn't fetch a thread's replies: {error}"),
                 });
             }));
+        }
+    }
+
+    /// Starts a reply to `message`: the composer says so, and what's sent
+    /// next quotes it. Replying to another message instead replaces it.
+    pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("room {}: replying to a message", self.room.name());
+        self.replying = Some(message);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Drops the reply being written, if any; says whether there was one
+    /// (Escape drops it before leaving the composer).
+    pub fn cancel_reply(&mut self, cx: &mut Context<Self>) -> bool {
+        let had = self.replying.take().is_some();
+        if had {
+            log::debug!("room {}: reply cancelled", self.room.name());
+            cx.notify();
+        }
+        had
+    }
+
+    /// What makes a message a quote of `message` on Rocket.Chat: a link to
+    /// it with no label, before the text. The server turns it into the
+    /// quote attachment, and every client hides the link.
+    fn quote_link(&self, message: &Message) -> String {
+        let server = self.session.client().server().trim_end_matches('/');
+        let room = &self.room.subscription;
+        let (kind, name) = match room.kind {
+            RoomKind::Direct => ("direct", self.room.id()),
+            RoomKind::Group => ("group", room.name.as_str()),
+            _ => ("channel", room.name.as_str()),
+        };
+        format!("[ ]({server}/{kind}/{name}?msg={}) ", message.id)
+    }
+
+    /// Above the composer while replying: what the reply answers, and ×.
+    fn reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let message = self.replying.as_ref()?;
+        let theme = cx.theme();
+        let author = self
+            .overrides
+            .read(cx)
+            .person_name(&message.author.id)
+            .unwrap_or(timeline::author_name(message))
+            .to_owned();
+        Some(
+            div()
+                .pb_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(Icon::new(IconName::Reply).text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().child(attachments::quote_box(
+                    Some(author.into()),
+                    quoted_text(message).into(),
+                    cx,
+                )))
+                .child(
+                    Button::new("cancel-reply")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Close).text_color(theme.muted_foreground))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_reply(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A trackpad gesture over a bubble. Sideways, the bubble follows the
+    /// fingers either way, and letting go far enough replies to it; any
+    /// other gesture is left to the list, to scroll. Says whether it took
+    /// the event.
+    fn on_swipe(
+        &mut self,
+        message: &Message,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let delta = event.delta.pixel_delta(px(20.));
+        match event.touch_phase {
+            TouchPhase::Started => {
+                self.swipe = Some(Swipe {
+                    message_id: message.id.clone(),
+                    dx: 0.,
+                    dy: 0.,
+                    sideways: None,
+                });
+                false
+            }
+            TouchPhase::Moved => {
+                let Some(swipe) = self
+                    .swipe
+                    .as_mut()
+                    .filter(|swipe| swipe.message_id == message.id)
+                else {
+                    return false;
+                };
+                if swipe.sideways == Some(false) {
+                    return false;
+                }
+                // Natural or not, the bubble moves with the fingers.
+                let direction = if scrolling::natural() { 1. } else { -1. };
+                swipe.dx += f32::from(delta.x) * direction;
+                swipe.dy += f32::from(delta.y);
+                if swipe.sideways.is_none() && swipe.dx.abs() + swipe.dy.abs() >= SWIPE_DECIDE {
+                    swipe.sideways = Some(swipe.dx.abs() > swipe.dy.abs() * 1.5);
+                }
+                let sideways = swipe.sideways == Some(true);
+                if sideways {
+                    cx.notify();
+                }
+                sideways
+            }
+            TouchPhase::Ended => {
+                let Some(swipe) = self
+                    .swipe
+                    .take()
+                    .filter(|swipe| swipe.message_id == message.id)
+                else {
+                    return false;
+                };
+                if swipe.sideways != Some(true) {
+                    return false;
+                }
+                if swipe.offset().abs() >= SWIPE_REPLY {
+                    self.reply_to(message.clone(), window, cx);
+                }
+                cx.notify();
+                true
+            }
+            _ => {
+                if self.swipe.take().is_some() {
+                    cx.notify();
+                }
+                false
+            }
         }
     }
 
@@ -1251,6 +1447,11 @@ impl RoomView {
         let previews = self.previews.clone();
         let my_id = self.my_id.clone();
         let flash = self.flash.clone();
+        // The bubble being swiped, and how far it's followed the fingers.
+        let swiping = self
+            .swipe
+            .as_ref()
+            .map(|swipe| (swipe.message_id.clone(), swipe.offset()));
         // In a DM it's plain who wrote: no names on bubbles.
         let names = self.room.subscription.kind != RoomKind::Direct;
         let today = Timestamp::now()
@@ -1270,9 +1471,17 @@ impl RoomView {
                     let answers = message.thread_id.as_deref().map(|parent_id| {
                         parent_quote(&messages, parent_id, overrides.read(cx), this.clone(), cx)
                     });
-                    bubble_row(
+                    // Anything someone wrote can be answered; events can't.
+                    let can_reply = message.system.is_none();
+                    let reply_button = can_reply.then(|| reply_button(message, this.clone(), cx));
+                    let offset = swiping
+                        .as_ref()
+                        .filter(|(id, _)| *id == message.id)
+                        .map_or(0., |(_, offset)| *offset);
+                    let row = bubble_row(
                         message,
                         answers,
+                        reply_button,
                         flash.as_deref() == Some(message.id.as_str()),
                         previous,
                         next,
@@ -1285,7 +1494,12 @@ impl RoomView {
                         &attachments,
                         today,
                         cx,
-                    )
+                    );
+                    if can_reply {
+                        swipeable(row, message, offset, this.clone(), cx)
+                    } else {
+                        row
+                    }
                 }
                 None => div().into_any_element(),
             }
@@ -1438,6 +1652,86 @@ fn top_row(older: &Older, this: WeakEntity<RoomView>, cx: &App) -> AnyElement {
     }
 }
 
+/// A message's text as a quote shows it: what it says, else what it is.
+fn quoted_text(message: &Message) -> String {
+    match timeline::body(message) {
+        Body::Removed => "Message removed".to_owned(),
+        _ if !message.shown_text().trim().is_empty() => message.shown_text().to_owned(),
+        _ if message
+            .attachments()
+            .iter()
+            .any(|a| matches!(a, Attachment::Quote(_))) =>
+        {
+            "A quote".to_owned()
+        }
+        _ if message.attachment_count() > 0 => "An attachment".to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// A small reply arrow beside a bubble, shown while it's hovered.
+fn reply_button(message: &Message, view: WeakEntity<RoomView>, cx: &App) -> AnyElement {
+    let message = message.clone();
+    div()
+        .flex_none()
+        .pb(px(2.))
+        .opacity(0.)
+        .group_hover("message", |button| button.opacity(1.))
+        .child(
+            Button::new(ElementId::Name(format!("{}-reply", message.id).into()))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Reply).text_color(cx.theme().muted_foreground))
+                .on_click(move |_, window, cx| {
+                    let message = message.clone();
+                    _ = view.update(cx, |view, cx| view.reply_to(message, window, cx));
+                }),
+        )
+        .into_any_element()
+}
+
+/// A bubble's row that a sideways trackpad swipe moves either way, a reply
+/// arrow appearing on the side it leaves; letting go far enough replies.
+fn swipeable(
+    row: AnyElement,
+    message: &Message,
+    offset: f32,
+    view: WeakEntity<RoomView>,
+    cx: &App,
+) -> AnyElement {
+    let swiped = message.clone();
+    let shown = (offset.abs() / SWIPE_REPLY).clamp(0., 1.);
+    div()
+        .id(ElementId::Name(format!("{}-swipe", message.id).into()))
+        .relative()
+        .on_scroll(move |event, window, cx| {
+            let took = view
+                .update(cx, |view, cx| view.on_swipe(&swiped, event, window, cx))
+                .unwrap_or(false);
+            if took {
+                cx.stop_propagation();
+            }
+        })
+        .when(shown > 0., |wrapper| {
+            wrapper.child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .map(|arrow| {
+                        if offset < 0. {
+                            arrow.right_4()
+                        } else {
+                            arrow.left_4()
+                        }
+                    })
+                    .opacity(shown)
+                    .child(Icon::new(IconName::Reply).text_color(cx.theme().muted_foreground)),
+            )
+        })
+        .child(div().relative().left(px(offset)).child(row))
+        .into_any_element()
+}
+
 /// What a thread reply answers, as a quote of it: its author and text,
 /// jumping to it when clicked. A message older than what's loaded is "a
 /// message from earlier", until scrolling up brings it.
@@ -1457,13 +1751,7 @@ fn parent_quote(
         .person_name(&parent.author.id)
         .unwrap_or(timeline::author_name(parent))
         .to_owned();
-    let text = match timeline::body(parent) {
-        Body::Removed => "Message removed".to_owned(),
-        _ if !parent.shown_text().trim().is_empty() => parent.shown_text().to_owned(),
-        _ if parent.attachment_count() > 0 => "An attachment".to_owned(),
-        _ => String::new(),
-    };
-    attachments::quote_box(Some(author.into()), text.into(), cx)
+    attachments::quote_box(Some(author.into()), quoted_text(parent).into(), cx)
         .id(ElementId::Name(format!("{parent_id}-answered").into()))
         .cursor_pointer()
         .on_click(move |_, _, cx| {
@@ -1480,6 +1768,7 @@ fn parent_quote(
 fn bubble_row(
     message: &Message,
     answers: Option<AnyElement>,
+    reply_button: Option<AnyElement>,
     flash: bool,
     previous: Option<&Message>,
     next: Option<&Message>,
@@ -1691,7 +1980,10 @@ fn bubble_row(
         .line_height(relative(LINE_HEIGHT))
         .map(|row| {
             if mine {
-                row.justify_end().child(time).child(bubble)
+                row.justify_end()
+                    .children(reply_button)
+                    .child(time)
+                    .child(bubble)
             } else {
                 // A column for avatars, so a group's bubbles line up; the
                 // extra gap leaves room for the tail.
@@ -1709,6 +2001,7 @@ fn bubble_row(
                 row.child(div().flex_none().pr(TAIL_WIDTH).child(gutter))
                     .child(bubble)
                     .child(time)
+                    .children(reply_button)
             }
         });
     div().children(separator).child(row).into_any_element()

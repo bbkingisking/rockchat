@@ -91,26 +91,7 @@ impl Message {
     /// one per quote, hidden by its own clients). The quotes themselves are
     /// in [`Message::attachments`].
     pub fn shown_text(&self) -> &str {
-        let mut text = self.text.as_str();
-        let mut stripped = false;
-        loop {
-            let rest = text.trim_start();
-            // An empty (or blank) label, then a link.
-            let Some(after_label) = rest
-                .strip_prefix('[')
-                .and_then(|r| r.split_once("]("))
-                .filter(|(label, _)| label.trim().is_empty())
-                .map(|(_, after)| after)
-            else {
-                // The space after the links is theirs, not the text's.
-                return if stripped { rest } else { text };
-            };
-            let Some((_, after_link)) = after_label.split_once(')') else {
-                return text;
-            };
-            text = after_link;
-            stripped = true;
-        }
+        without_quote_links(&self.text)
     }
 
     /// The message's formatting, as the server parsed it (bold, links,
@@ -135,6 +116,33 @@ impl Message {
             .iter()
             .filter_map(Attachment::from_json)
             .collect()
+    }
+}
+
+/// `text` without the links that make a message a quote of others
+/// (`[ ](https://...)`, one per quote, at its start), as clients show it.
+/// A quote of a reply carries the reply's text links and all, so quotes
+/// need this as much as messages do.
+pub fn without_quote_links(text: &str) -> &str {
+    let mut rest_of = text;
+    let mut stripped = false;
+    loop {
+        let rest = rest_of.trim_start();
+        // An empty (or blank) label, then a link.
+        let Some(after_label) = rest
+            .strip_prefix('[')
+            .and_then(|r| r.split_once("]("))
+            .filter(|(label, _)| label.trim().is_empty())
+            .map(|(_, after)| after)
+        else {
+            // The space after the links is theirs, not the text's.
+            return if stripped { rest } else { rest_of };
+        };
+        let Some((_, after_link)) = after_label.split_once(')') else {
+            return rest_of;
+        };
+        rest_of = after_link;
+        stripped = true;
     }
 }
 

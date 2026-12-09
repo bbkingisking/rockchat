@@ -480,7 +480,12 @@ fn card(
 /// Another message, quoted: a bar in the accent colour, who, and a few
 /// lines of what they wrote.
 fn quote_block(quote: attachment::Quote, cx: &App) -> AnyElement {
-    quote_box(quote.author.map(Into::into), quote.text.into(), cx).into_any_element()
+    // A quote of a message that was only a quote itself: nothing to show.
+    let text = match quote.text.trim() {
+        "" => "A quote".to_owned(),
+        _ => quote.text,
+    };
+    quote_box(quote.author.map(Into::into), text.into(), cx).into_any_element()
 }
 
 /// A quote's look: a bar on the left, the author, a few lines of text.
