@@ -136,6 +136,12 @@ impl Filter {
     pub fn shows(self, room: &RoomEntry) -> bool {
         self == Filter::All || self == Filter::of(room.subscription.kind)
     }
+
+    /// Whether any room this filter shows has something unread: its tab
+    /// gets a dot.
+    pub fn has_news(self, rooms: &[RoomEntry]) -> bool {
+        rooms.iter().any(|room| self.shows(room) && room.has_news())
+    }
 }
 
 /// The filters worth offering, in the tabs' order: all, then each one
@@ -355,5 +361,17 @@ mod tests {
         assert!(ids("mg").iter().all(|id| id != "gracem"));
         // Nothing typed: everything, in activity order.
         assert_eq!(ids(" "), ["programming", "gracem", "general"]);
+    }
+
+    #[test]
+    fn tabs_know_where_news_is() {
+        let entry = |id, kind, unread: u32| RoomEntry {
+            subscription: subscription(id, kind, json!({ "unread": unread })),
+            last_message_at: None,
+        };
+        let rooms = [entry("dm", "d", 2), entry("general", "c", 0)];
+        assert!(Filter::All.has_news(&rooms));
+        assert!(Filter::Direct.has_news(&rooms));
+        assert!(!Filter::Channels.has_news(&rooms));
     }
 }

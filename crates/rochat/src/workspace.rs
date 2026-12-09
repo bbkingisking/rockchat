@@ -745,6 +745,10 @@ impl Workspace {
         current: Filter,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let rooms: &[RoomEntry] = match &self.rooms {
+            Rooms::Loaded(rooms) => rooms,
+            Rooms::Loading | Rooms::Failed(_) => &[],
+        };
         let theme = cx.theme();
         let tabs = filters.iter().map(|&filter| {
             let (icon, name) = match filter {
@@ -755,6 +759,8 @@ impl Workspace {
                 Filter::Other => (kind_icon(RoomKind::Unknown), "Other rooms"),
             };
             let selected = filter == current;
+            // The current tab's rows show their own dots.
+            let news = !selected && filter.has_news(rooms);
             div()
                 .id(SharedString::from(name))
                 .flex_1()
@@ -768,11 +774,28 @@ impl Workspace {
                 .when(!selected, |tab| {
                     tab.hover(|tab| tab.bg(theme.secondary_hover))
                 })
-                .child(Icon::new(icon).text_color(if selected {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                }))
+                .child(
+                    div()
+                        .relative()
+                        .child(Icon::new(icon).text_color(if selected {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        }))
+                        // On the icon's top-right corner, like an app badge.
+                        .when(news, |icon| {
+                            icon.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-3.))
+                                    .right(px(-4.))
+                                    // As big as the rows' dots.
+                                    .size(px(8.))
+                                    .rounded_full()
+                                    .bg(theme.primary),
+                            )
+                        }),
+                )
                 .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.filter = filter;
@@ -798,7 +821,6 @@ impl Workspace {
     fn room_item(&self, room: &RoomEntry, open: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
         let room_id = room.id().to_owned();
         let entry = room.clone();
-        let unread = room.subscription.unread as usize;
         let news = room.has_news();
 
         let kind = room.subscription.kind;
@@ -821,13 +843,7 @@ impl Workspace {
             .when(news, |item| {
                 item.label_style(StyleRefinement::default().font_weight(FontWeight::BOLD))
             })
-            // The server's count if it has one; otherwise just a dot.
-            .when(unread > 0, |item| {
-                item.suffix(move |_, cx| count_pill(unread, cx))
-            })
-            .when(news && unread == 0, |item| {
-                item.suffix(|_, cx| news_dot(cx))
-            })
+            .when(news, |item| item.suffix(|_, cx| news_dot(cx)))
             .on_click(cx.listener(move |this, _, window, cx| this.open(entry.clone(), window, cx)))
     }
 
@@ -926,32 +942,9 @@ fn kind_icon(kind: RoomKind) -> IconName {
     }
 }
 
-/// A small pill with a number, for unread counts. Adapted from Quill's
-/// `folder_badge_pill` (references/quill/src/ui/folder_tabs.rs, MIT).
-fn count_pill(count: usize, cx: &App) -> AnyElement {
-    let label = if count > 999 {
-        format!("{}K", count / 1000)
-    } else {
-        count.to_string()
-    };
-    div()
-        .flex_none()
-        .h(px(16.))
-        .min_w(px(16.))
-        .px(px(4.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(cx.theme().primary)
-        .text_color(cx.theme().primary_foreground)
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(label)
-        .into_any_element()
-}
-
-/// A dot: something new, but the server doesn't say how much.
+/// A dot: something unread. Never a count: the server counts some rooms
+/// and not others (on ours, DMs but not groups), and how many matters less
+/// than whether.
 fn news_dot(cx: &App) -> AnyElement {
     div()
         .flex_none()
