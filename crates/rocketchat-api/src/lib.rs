@@ -3,6 +3,7 @@
 //! Async, built on reqwest, so it needs a tokio runtime. Modules other than
 //! `client` hold plain types with no networking, usable with any transport.
 
+pub mod attachment;
 pub mod auth;
 pub mod avatar;
 pub mod client;

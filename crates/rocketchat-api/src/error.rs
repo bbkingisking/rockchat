@@ -52,6 +52,11 @@ pub enum Error {
     #[error("unexpected realtime message: {0}")]
     Protocol(String),
 
+    /// A URL that isn't on this server: downloading it would send the login
+    /// elsewhere, so it's refused.
+    #[error("not a URL on this server: {0}")]
+    ForeignUrl(String),
+
     /// This library can't do that for this kind of room, e.g. fetch the
     /// history of a livechat room, which uses a different API.
     #[error("not supported for {0:?} rooms")]

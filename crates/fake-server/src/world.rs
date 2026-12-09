@@ -317,8 +317,24 @@ impl World {
             json["tmid"] = json!(thread_id);
         }
         if message.attachments > 0 {
-            let attachment =
-                json!({ "title": "photo.png", "image_url": "/file-upload/fake/photo.png" });
+            // Something to quote, if it comes to that: the message before.
+            let before = self
+                .rooms
+                .iter()
+                .find(|room| room.id == message.room_id)
+                .and_then(|room| {
+                    room.messages.iter().rev().find(|m| {
+                        m.sent_at < message.sent_at && m.system.is_none() && !m.text.is_empty()
+                    })
+                });
+            let quoting = before.map_or(("someone", "an older message", "none"), |m| {
+                (
+                    self.users[m.author].username.as_str(),
+                    m.text.as_str(),
+                    m.id.as_str(),
+                )
+            });
+            let attachment = crate::files::attachment(&message.id, quoting);
             json["attachments"] = json!(vec![attachment; message.attachments]);
         }
         json

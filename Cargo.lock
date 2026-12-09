@@ -1850,6 +1850,7 @@ name = "fake-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "jiff 1.1.0",
  "png",
  "serde_json",
@@ -6206,6 +6207,7 @@ dependencies = [
 name = "rocketchat-api"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "jiff 1.1.0",
  "reqwest",

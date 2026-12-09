@@ -3,6 +3,7 @@
 //! the probe) at the address it prints.
 
 mod commands;
+mod files;
 mod rest;
 mod world;
 mod ws;

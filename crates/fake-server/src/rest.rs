@@ -40,6 +40,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/users.presence", get(presence))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
         .route("/websocket", get(crate::ws::websocket))
+        .route("/file-upload/{id}/{name}", get(file_upload))
         .route("/avatar/{username}", get(user_avatar))
         .route("/avatar/room/{room_id}", get(room_avatar))
         .fallback(not_found)
@@ -392,6 +393,38 @@ async fn mark_read(
 
 // Avatars: no login needed, as on the real server. A square of one colour,
 // picked from the name, so each user and room looks different but stable.
+
+/// An attachment's file. Like the real server, it takes the login as
+/// cookies (`rc_uid`, `rc_token`), not headers.
+async fn file_upload(
+    State(world): State<Shared>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let cookies: HashMap<&str, &str> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .collect();
+    {
+        let world = world.lock().unwrap();
+        let logged_in = cookies.get("rc_uid") == Some(&world.me().id.as_str())
+            && cookies
+                .get("rc_token")
+                .is_some_and(|token| world.token_works(token));
+        if !logged_in {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    match crate::files::file(&id, &name) {
+        Some((content_type, bytes)) => {
+            ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
 
 async fn user_avatar(Path(username): Path<String>, params: Params) -> Response {
     avatar(&username, params)

@@ -5,6 +5,7 @@ edition.workspace = true
 
 # Must never depend on GPUI or any UI crate: other clients should be able to use this.
 [dependencies]
+base64 = "0.22"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 jiff = { version = "1.1.0", features = ["serde"] }
 reqwest = { version = "0.13.5", features = ["json", "query"] }

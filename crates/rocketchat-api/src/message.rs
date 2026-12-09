@@ -1,5 +1,6 @@
 //! Messages in a room.
 
+use crate::attachment::Attachment;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,6 +60,14 @@ impl Message {
     /// How many attachments (files, images, quotes...) the message carries.
     pub fn attachment_count(&self) -> usize {
         self.attachments.len()
+    }
+
+    /// The attachments a client can show, in order: see [`Attachment`].
+    pub fn attachments(&self) -> Vec<Attachment> {
+        self.attachments
+            .iter()
+            .filter_map(Attachment::from_json)
+            .collect()
     }
 }
 

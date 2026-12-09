@@ -10,6 +10,7 @@ use reqwest::{RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
+use crate::attachment::Download;
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::avatar::{Avatar, AvatarOf};
 use crate::error::{ApiError, Error};
@@ -248,14 +249,36 @@ impl Session {
 
     /// Downloads an avatar, `size`×`size` pixels, logged in.
     pub async fn avatar(&self, of: AvatarOf<'_>, size: u32) -> Result<Avatar, Error> {
-        // Avatars ignore the auth headers; they take the credentials as cookies.
+        let Download {
+            content_type,
+            bytes,
+        } = self.fetch_file(&of.path(size)).await?;
+        Ok(Avatar {
+            content_type,
+            bytes,
+        })
+    }
+
+    /// Downloads a file the server holds, logged in: e.g. an attachment's
+    /// [`File::url`](crate::attachment::File::url). Takes a path on the
+    /// server (`/file-upload/...`) or a full URL on it. Another server's URL
+    /// is refused with [`Error::ForeignUrl`], so the login never leaves.
+    pub async fn download(&self, url: &str) -> Result<Download, Error> {
+        let path = path_on_server(self.client.server(), url)
+            .ok_or_else(|| Error::ForeignUrl(url.to_owned()))?;
+        self.fetch_file(path).await
+    }
+
+    /// Files (avatars, uploads) ignore the auth headers; they take the
+    /// credentials as cookies.
+    async fn fetch_file(&self, path: &str) -> Result<Download, Error> {
         let cookies = format!(
             "rc_uid={}; rc_token={}",
             self.credentials.user_id, self.credentials.auth_token
         );
         let request = self
             .client
-            .get(&of.path(size))
+            .get(path)
             .header(reqwest::header::COOKIE, cookies);
         let response = send_raw(request).await?;
         let content_type = response
@@ -264,7 +287,7 @@ impl Session {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let bytes = response.bytes().await?.to_vec();
-        Ok(Avatar {
+        Ok(Download {
             content_type,
             bytes,
         })
@@ -285,6 +308,17 @@ impl Session {
             .header("X-User-Id", &self.credentials.user_id)
             .header("X-Auth-Token", &self.credentials.auth_token)
     }
+}
+
+/// The path part of `url` if it's on `server`: a path as is (`/x`, but not
+/// `//host/x`, which is another host), or a full URL starting with the
+/// server's (and not just its name: `https://chat.example.com.evil/`).
+fn path_on_server<'a>(server: &str, url: &'a str) -> Option<&'a str> {
+    if url.starts_with('/') {
+        return (!url.starts_with("//")).then_some(url);
+    }
+    url.strip_prefix(server)
+        .filter(|path| path.starts_with('/'))
 }
 
 /// Sends a request and parses a successful answer as `T`.
@@ -311,4 +345,32 @@ async fn send_raw(request: RequestBuilder) -> Result<Response, Error> {
             source,
         })?;
     Err(api_error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_on_server;
+
+    #[test]
+    fn downloads_stay_on_the_server() {
+        let server = "https://chat.example.com";
+        assert_eq!(
+            path_on_server(server, "/file-upload/a/b.png"),
+            Some("/file-upload/a/b.png")
+        );
+        assert_eq!(
+            path_on_server(server, "https://chat.example.com/file-upload/a"),
+            Some("/file-upload/a")
+        );
+        assert_eq!(path_on_server(server, "//evil.com/a"), None);
+        assert_eq!(
+            path_on_server(server, "https://chat.example.com.evil.com/a"),
+            None
+        );
+        assert_eq!(
+            path_on_server(server, "https://evil.com/file-upload/a"),
+            None
+        );
+        assert_eq!(path_on_server(server, "http://chat.example.com/a"), None);
+    }
 }

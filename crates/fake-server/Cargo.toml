@@ -9,6 +9,7 @@ publish = false
 # rocketchat-api; the probe checks that the two agree.
 [dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.22"
 jiff = "1.1.0"
 png = "0.18.1"
 serde_json = "1.0.157"

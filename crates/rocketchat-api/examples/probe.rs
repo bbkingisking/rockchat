@@ -25,6 +25,7 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
+use rocketchat_api::attachment::Attachment;
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
@@ -531,7 +532,82 @@ async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
         Err(error) => println!("  older page → {}", describe(&error)),
     }
 
+    check_attachments(session, &messages).await;
     check_sync(session, room_id, &messages).await;
+}
+
+/// What the page's attachments are, and whether one picture downloads.
+/// Kinds, counts and sizes only: nothing anyone wrote or sent.
+async fn check_attachments(session: &Session, page: &[Message]) {
+    let raw: usize = page.iter().map(Message::attachment_count).sum();
+    if raw == 0 {
+        return;
+    }
+    let attachments: Vec<Attachment> = page.iter().flat_map(Message::attachments).collect();
+    let images: Vec<_> = attachments
+        .iter()
+        .filter_map(|a| match a {
+            Attachment::Image(image) => Some(image),
+            _ => None,
+        })
+        .collect();
+    let count = |kind: fn(&Attachment) -> bool| attachments.iter().filter(|a| kind(a)).count();
+    println!(
+        "  attachments → {raw}: {} images ({} with dimensions, {} with a preview), \
+         {} videos, {} audio, {} files, {} quotes; {} not understood",
+        images.len(),
+        images
+            .iter()
+            .filter(|i| i.width.is_some() && i.height.is_some())
+            .count(),
+        images.iter().filter(|i| i.preview.is_some()).count(),
+        count(|a| matches!(a, Attachment::Video(_))),
+        count(|a| matches!(a, Attachment::Audio(_))),
+        count(|a| matches!(a, Attachment::File(_))),
+        count(|a| matches!(a, Attachment::Quote(_))),
+        raw - attachments.len(),
+    );
+    let mut types: Vec<String> = attachments
+        .iter()
+        .filter_map(|a| match a {
+            Attachment::Image(i) => i.file.content_type.clone(),
+            Attachment::Video(f) | Attachment::Audio(f) => f.content_type.clone(),
+            Attachment::File(f) => f.format.as_ref().map(|format| format!("{format} (format)")),
+            Attachment::Quote(_) => None,
+        })
+        .collect();
+    types.sort();
+    types.dedup();
+    println!("  attachment types → {}", types.join(", "));
+
+    let Some(image) = images.first() else {
+        return;
+    };
+    let on_server = image.file.url.starts_with('/');
+    match session.download(&image.file.url).await {
+        Ok(download) => {
+            let magic = match download.bytes.get(..4) {
+                Some([0x89, b'P', b'N', b'G']) => "PNG",
+                Some([0xFF, 0xD8, 0xFF, _]) => "JPEG",
+                Some([b'G', b'I', b'F', _]) => "GIF",
+                Some([b'R', b'I', b'F', b'F']) => "RIFF/WebP",
+                _ => "unrecognised",
+            };
+            println!(
+                "  an image (URL a path on the server: {on_server}) → {} bytes, {}, data: {magic}; \
+                 said {:?} bytes, {:?}×{:?}",
+                download.bytes.len(),
+                download.content_type.as_deref().unwrap_or("no type"),
+                image.file.size,
+                image.width,
+                image.height,
+            );
+        }
+        Err(error) => println!(
+            "  an image (URL a path on the server: {on_server}) → {}",
+            describe(&error)
+        ),
+    }
 }
 
 /// Changes since three points in the page just fetched: since its newest
