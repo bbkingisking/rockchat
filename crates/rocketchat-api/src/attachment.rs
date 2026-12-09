@@ -7,6 +7,7 @@
 //! the whole attachment.
 
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One attachment, by what a client does with it.
@@ -122,6 +123,37 @@ pub struct Quote {
     pub text: String,
     /// A link to the quoted message, if it is one.
     pub message_link: Option<String>,
+}
+
+/// A file uploaded to a room ([`Session::upload`](crate::Session::upload))
+/// but not sent yet: [`Session::send_upload`](crate::Session::send_upload)
+/// sends it, within a day, after which the server forgets it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Uploaded {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub url: String,
+}
+
+/// The body of `POST /api/v1/rooms.media/{rid}`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct UploadResponse {
+    pub file: Uploaded,
+}
+
+/// What goes with a file when it's sent. All optional.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FileMessage {
+    /// The message's text, as with any message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    /// The file's own description, shown with it, per the docs. Servers
+    /// have been seen to ignore it (the probe): `msg` is safer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// To send it in a thread: the thread's first message.
+    #[serde(rename = "tmid", skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 /// A downloaded file.

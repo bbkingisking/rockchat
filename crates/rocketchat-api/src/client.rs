@@ -10,9 +10,9 @@ use reqwest::{RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use crate::attachment::Download;
+use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
-use crate::avatar::{Avatar, AvatarOf};
+use crate::avatar::{self, Avatar, AvatarOf};
 use crate::error::{ApiError, Error};
 use crate::message::{HistoryResponse, Message, MessageChanges, MessageResponse, SyncResponse};
 use crate::room::{
@@ -207,6 +207,59 @@ impl Session {
             .json(&json!({ "message": { "rid": room_id, "msg": text } }));
         let response: MessageResponse = send(self.authenticate(request)).await?;
         Ok(response.message)
+    }
+
+    /// Uploads a file to a room, the first of two steps: it isn't in the
+    /// room until [`Session::send_upload`] sends it, within a day.
+    /// [`Session::send_file`] does both. Needs Rocket.Chat 6.10 or later;
+    /// the server may refuse a file too big or of a type it doesn't allow.
+    pub async fn upload(
+        &self,
+        room_id: &str,
+        name: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Uploaded, Error> {
+        let file = reqwest::multipart::Part::bytes(bytes)
+            .file_name(name.to_owned())
+            .mime_str(content_type)?;
+        let form = reqwest::multipart::Form::new().part("file", file);
+        let path = format!("/api/v1/rooms.media/{}", avatar::encode(room_id));
+        let request = self.client.post(&path).multipart(form);
+        let response: UploadResponse = send(self.authenticate(request)).await?;
+        Ok(response.file)
+    }
+
+    /// Sends a file uploaded with [`Session::upload`] as a message, with
+    /// whatever goes with it. Returns the message as the server stored it.
+    pub async fn send_upload(
+        &self,
+        room_id: &str,
+        file_id: &str,
+        with: &FileMessage,
+    ) -> Result<Message, Error> {
+        let path = format!(
+            "/api/v1/rooms.mediaConfirm/{}/{}",
+            avatar::encode(room_id),
+            avatar::encode(file_id)
+        );
+        let request = self.client.post(&path).json(with);
+        let response: MessageResponse = send(self.authenticate(request)).await?;
+        Ok(response.message)
+    }
+
+    /// Uploads a file and sends it as a message: [`Session::upload`], then
+    /// [`Session::send_upload`].
+    pub async fn send_file(
+        &self,
+        room_id: &str,
+        name: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+        with: &FileMessage,
+    ) -> Result<Message, Error> {
+        let uploaded = self.upload(room_id, name, content_type, bytes).await?;
+        self.send_upload(room_id, &uploaded.id, with).await
     }
 
     /// Replaces a message's text. Returns the edited message.

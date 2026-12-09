@@ -39,6 +39,11 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
+        .route("/api/v1/rooms.media/{rid}", post(upload_media))
+        .route(
+            "/api/v1/rooms.mediaConfirm/{rid}/{file_id}",
+            post(confirm_media),
+        )
         .route("/websocket", get(crate::ws::websocket))
         .route("/file-upload/{id}/{name}", get(file_upload))
         .route("/avatar/{username}", get(user_avatar))
@@ -394,6 +399,85 @@ async fn mark_read(
 // Avatars: no login needed, as on the real server. A square of one colour,
 // picked from the name, so each user and room looks different but stable.
 
+/// Step one of sending a file: keeps it, unsent, and says where it is.
+async fn upload_media(
+    State(world): State<Shared>,
+    Path(room_id): Path<String>,
+    headers: HeaderMap,
+    mut form: axum::extract::Multipart,
+) -> Response {
+    // Read before taking the world: it's never held across an `await`.
+    let mut file = None;
+    while let Ok(Some(field)) = form.next_field().await {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let name = field.file_name().unwrap_or("file").to_owned();
+        let content_type = field
+            .content_type()
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let Ok(bytes) = field.bytes().await else {
+            return bad_request("The file didn't arrive whole.");
+        };
+        file = Some((name, content_type, bytes.to_vec()));
+    }
+    with_auth(&world, &headers, |world| {
+        let Some((name, content_type, bytes)) = file else {
+            return bad_request("No file.");
+        };
+        if !world.memberships.contains_key(&room_id) {
+            return error(StatusCode::BAD_REQUEST, "error-not-allowed", "Not allowed");
+        }
+        let id = world.new_id();
+        let upload = world::Upload {
+            room_id,
+            name,
+            content_type,
+            bytes,
+            sent: false,
+        };
+        let url = crate::files::uploaded(&id, &upload)["title_link"].clone();
+        world.uploads.insert(id.clone(), upload);
+        ok(json!({ "file": { "_id": id, "url": url } }))
+    })
+}
+
+/// Step two: sends an uploaded file as a message, with its text.
+async fn confirm_media(
+    State(world): State<Shared>,
+    Path((room_id, file_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let fits = world
+            .uploads
+            .get(&file_id)
+            .is_some_and(|upload| upload.room_id == room_id && !upload.sent);
+        if !fits {
+            return error(StatusCode::BAD_REQUEST, "invalid-file", "Invalid file");
+        }
+        let text = body["msg"].as_str().unwrap_or_default();
+        let Some(index) = world.send(&room_id, text) else {
+            return bad_request("No such room.");
+        };
+        // A description is ignored, as the real server was seen to.
+        if let Some(upload) = world.uploads.get_mut(&file_id) {
+            upload.sent = true;
+        }
+        let thread_id = body["tmid"].as_str().map(str::to_owned);
+        if let Some(room) = world.room_mut(&room_id) {
+            let message = &mut room.messages[index];
+            message.upload = Some(file_id);
+            message.thread_id = thread_id;
+        }
+        world.message_changed(&room_id, index);
+        let message = &world.room(&room_id).unwrap().messages[index];
+        ok(json!({ "message": world.message_json(message, Dates::Iso) }))
+    })
+}
+
 /// An attachment's file. Like the real server, it takes the login as
 /// cookies (`rc_uid`, `rc_token`), not headers.
 async fn file_upload(
@@ -417,6 +501,14 @@ async fn file_upload(
         if !logged_in {
             return StatusCode::FORBIDDEN.into_response();
         }
+    }
+    // Something the user sent, or something made up.
+    if let Some(upload) = world.lock().unwrap().uploads.get(&id) {
+        return (
+            [(header::CONTENT_TYPE, upload.content_type.clone())],
+            upload.bytes.clone(),
+        )
+            .into_response();
     }
     match crate::files::file(&id, &name) {
         Some((content_type, bytes)) => {

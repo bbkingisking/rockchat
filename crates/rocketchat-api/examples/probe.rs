@@ -25,7 +25,7 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
-use rocketchat_api::attachment::Attachment;
+use rocketchat_api::attachment::{Attachment, FileMessage};
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
@@ -408,6 +408,8 @@ async fn check_writes(session: &Session, username: &str) {
     }
     print_latest(session, &room, &sent.id, "history after delete").await;
 
+    check_upload(session, &room).await;
+
     let before = last_seen(session, &room.id).await;
     match session.mark_read(&room.id).await {
         Ok(()) => println!(
@@ -419,6 +421,79 @@ async fn check_writes(session: &Session, username: &str) {
 }
 
 /// Prints what the room's history says about the probe's message.
+/// The smallest PNG: one transparent pixel.
+const ONE_PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// Sends a one-pixel picture with a line of text, reads it back, and
+/// deletes the message.
+async fn check_upload(session: &Session, room: &Room) {
+    let with = FileMessage {
+        msg: Some("rochat probe file test".into()),
+        description: Some("a description".into()),
+        thread_id: None,
+    };
+    let uploaded = match session
+        .upload(&room.id, "probe.png", "image/png", ONE_PIXEL_PNG.to_vec())
+        .await
+    {
+        Ok(uploaded) => {
+            println!(
+                "upload → file {}, URL a path on the server: {}",
+                uploaded.id,
+                uploaded.url.starts_with('/')
+            );
+            uploaded
+        }
+        Err(error) => {
+            println!("upload → {}", describe(&error));
+            return;
+        }
+    };
+    let sent = match session.send_upload(&room.id, &uploaded.id, &with).await {
+        Ok(message) => message,
+        Err(error) => {
+            println!("send the upload → {}", describe(&error));
+            return;
+        }
+    };
+    let attachments = sent.attachments();
+    let image = attachments.iter().find_map(|a| match a {
+        Attachment::Image(image) => Some(image),
+        _ => None,
+    });
+    println!(
+        "send the upload → text {:?}, shown {:?}; {} attachments, image: {}, \
+         description {:?}, dimensions {:?}×{:?}",
+        sent.text,
+        sent.shown_text(),
+        sent.attachment_count(),
+        image.is_some(),
+        image.and_then(|i| i.file.description.as_deref()),
+        image.and_then(|i| i.width),
+        image.and_then(|i| i.height),
+    );
+    if let Some(image) = image {
+        match session.download(&image.file.url).await {
+            Ok(download) => println!(
+                "  download it back → {} bytes, same as sent: {}",
+                download.bytes.len(),
+                download.bytes == ONE_PIXEL_PNG
+            ),
+            Err(error) => println!("  download it back → {}", describe(&error)),
+        }
+    }
+    match session.delete(&room.id, &sent.id).await {
+        Ok(()) => println!("  delete it → ok"),
+        Err(error) => println!("  delete it → {}", describe(&error)),
+    }
+}
+
 async fn print_latest(session: &Session, room: &Room, message_id: &str, label: &str) {
     match session.history(&room.id, room.kind, 5, None).await {
         Ok(messages) => match messages.iter().find(|m| m.id == message_id) {

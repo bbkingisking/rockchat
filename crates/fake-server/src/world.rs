@@ -67,7 +67,18 @@ pub struct Message {
     pub system: Option<&'static str>,
     pub thread_id: Option<String>,
     pub attachments: usize,
+    /// A file the user sent: its ID in `World::uploads`.
+    pub upload: Option<String>,
     pub updated_at: Timestamp,
+}
+
+/// A file uploaded with `rooms.media`, sent or not yet.
+pub struct Upload {
+    pub room_id: String,
+    pub name: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub sent: bool,
 }
 
 /// The logged-in user's membership in a room.
@@ -98,6 +109,8 @@ pub struct World {
     pub rooms: Vec<Room>,
     /// By room ID.
     pub memberships: HashMap<String, Membership>,
+    /// Files uploaded by the user, by ID.
+    pub uploads: HashMap<String, Upload>,
     /// Auth tokens that currently work. Kept in [`tokens_file`] too, so a
     /// login survives restarting the fake server, as on a real one.
     tokens: HashSet<String>,
@@ -211,6 +224,7 @@ impl World {
             system: None,
             thread_id: None,
             attachments: 0,
+            upload: None,
             updated_at: now,
         });
         Some(room.messages.len() - 1)
@@ -315,6 +329,13 @@ impl World {
         }
         if let Some(thread_id) = &message.thread_id {
             json["tmid"] = json!(thread_id);
+        }
+        if let Some(upload) = message
+            .upload
+            .as_ref()
+            .and_then(|id| Some((id, self.uploads.get(id)?)))
+        {
+            json["attachments"] = json!([crate::files::uploaded(upload.0, upload.1)]);
         }
         if message.attachments > 0 {
             // Something to quote, if it comes to that: the message before.
@@ -506,6 +527,7 @@ pub fn generate() -> World {
         users: Vec::new(),
         rooms: Vec::new(),
         memberships: HashMap::new(),
+        uploads: HashMap::new(),
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,
         next_id: 0,
@@ -601,6 +623,7 @@ pub fn generate() -> World {
                 system: None,
                 thread_id: None,
                 attachments: 0,
+                upload: None,
                 updated_at: sent_at,
             };
             match dice.below(100) {

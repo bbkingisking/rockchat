@@ -8,7 +8,7 @@ publish = false
 # nothing real can be sent. Plays the server's side, so it doesn't use
 # rocketchat-api; the probe checks that the two agree.
 [dependencies]
-axum = { version = "0.8.9", features = ["ws"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 jiff = "1.1.0"
 png = "0.18.1"

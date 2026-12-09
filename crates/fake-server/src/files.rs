@@ -70,6 +70,56 @@ pub fn attachment(id: &str, quoting: (&str, &str, &str)) -> Value {
     }
 }
 
+/// The attachment of a file the user sent, from what was uploaded: a
+/// picture (PNGs get their size), video, sound, or any other file.
+pub fn uploaded(id: &str, upload: &crate::world::Upload) -> Value {
+    // Spaces and such, escaped as the real server does.
+    let name: String = upload
+        .name
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let url = format!("/file-upload/{id}/{name}");
+    let mut json = json!({
+        "type": "file",
+        "title": upload.name,
+        "title_link": url,
+        "title_link_download": true,
+    });
+    let kind = upload.content_type.split('/').next().unwrap_or_default();
+    match kind {
+        "image" => {
+            json["image_url"] = json!(url);
+            json["image_type"] = json!(upload.content_type);
+            json["image_size"] = json!(upload.bytes.len());
+            let decoder = png::Decoder::new(Cursor::new(&upload.bytes));
+            if let Ok(reader) = decoder.read_info() {
+                let info = reader.info();
+                json["image_dimensions"] = json!({ "width": info.width, "height": info.height });
+            }
+        }
+        "video" | "audio" => {
+            json[format!("{kind}_url")] = json!(url);
+            json[format!("{kind}_type")] = json!(upload.content_type);
+            json[format!("{kind}_size")] = json!(upload.bytes.len());
+        }
+        _ => {
+            let format = upload
+                .name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_uppercase());
+            json["format"] = json!(format.unwrap_or_default());
+            json["size"] = json!(upload.bytes.len());
+        }
+    }
+    json
+}
+
 const NOTES: &str = "Made-up notes from the fake server.\n";
 /// Not a playable video: enough to see a download open in the system's player.
 const NOT_A_VIDEO: &[u8] = b"not a real video, from the fake server\n";

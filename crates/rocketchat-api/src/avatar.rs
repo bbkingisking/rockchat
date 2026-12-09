@@ -37,7 +37,7 @@ pub struct Avatar {
 
 /// Makes a name safe to put in a URL path: anything but letters, digits and
 /// `-._~` becomes `%XX`. Usernames may contain e.g. `@` or spaces.
-fn encode(segment: &str) -> String {
+pub(crate) fn encode(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
     for byte in segment.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
