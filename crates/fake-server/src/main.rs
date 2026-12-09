@@ -4,6 +4,7 @@
 
 mod commands;
 mod files;
+mod markup;
 mod rest;
 mod world;
 mod ws;

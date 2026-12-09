@@ -29,6 +29,7 @@ use rocketchat_api::attachment::{Attachment, FileMessage};
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
+use rocketchat_api::markup;
 use rocketchat_api::message::Message;
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
@@ -125,6 +126,7 @@ async fn run_checks(session: &Session) {
     check_avatars(session, &me.username, group.as_ref()).await;
     check_presence(session).await;
     check_my_status(session).await;
+    check_custom_emojis(session).await;
     check_public_settings(session.client()).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
@@ -661,7 +663,7 @@ async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
     );
 
     // The page before it: all older than `oldest`, with no message repeated.
-    match session
+    let older = match session
         .history(room_id, kind, 50, Some(oldest.sent_at))
         .await
     {
@@ -679,12 +681,99 @@ async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
                     .map(|m| format!(", newest {}", m.sent_at))
                     .unwrap_or_default(),
             );
+            older
         }
-        Err(error) => println!("  older page → {}", describe(&error)),
-    }
+        Err(error) => {
+            println!("  older page → {}", describe(&error));
+            Vec::new()
+        }
+    };
 
+    check_formatting(&[messages.as_slice(), older.as_slice()].concat());
     check_attachments(session, &messages).await;
     check_sync(session, room_id, &messages).await;
+}
+
+/// What formatting the server parsed in these messages, and their link
+/// previews. Kinds and counts only: nothing anyone wrote.
+fn check_formatting(messages: &[Message]) {
+    let mut kinds: HashMap<String, usize> = HashMap::new();
+    let mut with_markup = 0;
+    for message in messages.iter().filter(|m| m.system.is_none()) {
+        if let Some(blocks) = message.markup() {
+            with_markup += 1;
+            for kind in markup::kinds(&blocks) {
+                *kinds.entry(kind).or_default() += 1;
+            }
+        }
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let ordinary = messages.iter().filter(|m| m.system.is_none()).count();
+    println!(
+        "  formatting → {with_markup} of {ordinary} with the server's tree; kinds: {}",
+        kinds
+            .iter()
+            .map(|(kind, n)| format!("{kind} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let links: Vec<_> = messages.iter().flat_map(Message::link_previews).collect();
+    println!(
+        "  links → {} in {} messages; {} with a preview: {} with a title, {} a description, \
+         {} a picture ({} on another server)",
+        links.len(),
+        messages
+            .iter()
+            .filter(|m| !m.link_previews().is_empty())
+            .count(),
+        links.iter().filter(|l| l.has_preview()).count(),
+        links.iter().filter(|l| l.title.is_some()).count(),
+        links.iter().filter(|l| l.description.is_some()).count(),
+        links.iter().filter(|l| l.image.is_some()).count(),
+        links
+            .iter()
+            .filter(|l| l.image.as_deref().is_some_and(|i| i.starts_with("http")))
+            .count(),
+    );
+}
+
+/// The server's custom emoji: how many, which picture formats, and whether
+/// one picture downloads. No names.
+async fn check_custom_emojis(session: &Session) {
+    let emojis = match session.custom_emojis().await {
+        Ok(emojis) => emojis,
+        Err(error) => {
+            println!("GET /api/v1/emoji-custom.list → {}", describe(&error));
+            return;
+        }
+    };
+    let mut formats: HashMap<&str, usize> = HashMap::new();
+    for emoji in &emojis {
+        *formats.entry(emoji.extension.as_str()).or_default() += 1;
+    }
+    let mut formats: Vec<_> = formats.into_iter().collect();
+    formats.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!(
+        "GET /api/v1/emoji-custom.list → {} custom emoji, {} with aliases; formats: {}",
+        emojis.len(),
+        emojis.iter().filter(|e| !e.aliases.is_empty()).count(),
+        formats
+            .iter()
+            .map(|(format, n)| format!("{format} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if let Some(emoji) = emojis.first() {
+        match session.download_path(&emoji.path()).await {
+            Ok(file) => println!(
+                "  one emoji's picture → {} bytes, {}",
+                file.bytes.len(),
+                file.content_type.as_deref().unwrap_or("no type")
+            ),
+            Err(error) => println!("  one emoji's picture → {}", describe(&error)),
+        }
+    }
 }
 
 /// What the page's attachments are, and whether one picture downloads.

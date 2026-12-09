@@ -15,6 +15,7 @@ use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::avatar::{self, Avatar, AvatarOf};
 use crate::error::{ApiError, Error};
+use crate::markup::{CustomEmoji, CustomEmojiResponse};
 use crate::message::{HistoryResponse, Message, MessageChanges, MessageResponse, SyncResponse};
 use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
@@ -157,6 +158,20 @@ impl Session {
         let response: PresenceResponse =
             send(self.authenticate(self.client.get("/api/v1/users.presence"))).await?;
         Ok(response.users)
+    }
+
+    /// The server's custom emoji: `:name:` (or an alias) in messages, with a
+    /// picture at [`CustomEmoji::path`].
+    pub async fn custom_emojis(&self) -> Result<Vec<CustomEmoji>, Error> {
+        let response: CustomEmojiResponse =
+            send(self.authenticate(self.client.get("/api/v1/emoji-custom.list"))).await?;
+        Ok(response.emojis.update)
+    }
+
+    /// Fetches something on the server by its path (a custom emoji's
+    /// picture), with the user's credentials.
+    pub async fn download_path(&self, path: &str) -> Result<Download, Error> {
+        self.fetch_file(path).await
     }
 
     /// Every room the user belongs to, hidden ones included (see

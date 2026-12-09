@@ -9,6 +9,7 @@ pub mod avatar;
 pub mod client;
 pub mod ddp;
 pub mod error;
+pub mod markup;
 pub mod message;
 pub mod realtime;
 pub mod room;

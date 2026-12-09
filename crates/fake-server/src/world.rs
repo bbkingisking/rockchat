@@ -320,6 +320,13 @@ impl World {
             "mentions": [],
             "channels": [],
         });
+        if message.system.is_none() && !message.text.is_empty() {
+            json["md"] = crate::markup::parse(&message.text);
+            let urls = crate::markup::urls(&message.text);
+            if urls.as_array().is_some_and(|urls| !urls.is_empty()) {
+                json["urls"] = urls;
+            }
+        }
         if let Some(system) = message.system {
             json["t"] = json!(system);
         }
@@ -504,6 +511,10 @@ const LINES: &[&str] = &[
     "Did anyone look at the build failures from last night?",
     "I'll take a look after lunch.",
     "Sounds good to me 👍",
+    ":partyparrot: :shipit:",
+    "Released! :rochat: Thanks @everyone, and see #announcements for the notes.",
+    "Use ~the old flag~ `--fast` instead, it's _much_ quicker.",
+    "```rust\nfn main() {\n    println!(\"hello\");\n}\n```",
     "Can we move the meeting to 3pm?",
     "Here's the link: https://example.com/docs/getting-started",
     "That's **really** helpful, thanks.",

@@ -57,6 +57,9 @@ type Reply = oneshot::Sender<Result<Value, Error>>;
 /// Something the server pushed, or news about the connection.
 #[derive(Debug)]
 #[non_exhaustive]
+// Messages are most of what arrives, so the size is theirs; boxing them would
+// only add an allocation to each.
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     /// A new message in a room from [`Realtime::subscribe_room`], or a change
     /// to one: an edit (`edited_at` set), or a deletion that left an `rm`

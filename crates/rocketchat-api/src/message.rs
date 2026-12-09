@@ -1,6 +1,7 @@
 //! Messages in a room.
 
 use crate::attachment::Attachment;
+use crate::markup::{self, Block, LinkPreview};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,6 +55,13 @@ pub struct Message {
     /// message keeps them; only counted for now.
     #[serde(default)]
     attachments: Vec<Value>,
+    /// The formatting, as the server parsed it: see [`Message::markup`].
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    md: Value,
+    /// Links in it, with what the server found about them: see
+    /// [`Message::link_previews`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    urls: Vec<Value>,
 }
 
 impl Message {
@@ -87,6 +95,22 @@ impl Message {
             text = after_link;
             stripped = true;
         }
+    }
+
+    /// The message's formatting, as the server parsed it (bold, links,
+    /// mentions, emoji…). `None` when the server sent none (older servers
+    /// and messages): show [`Message::shown_text`] as it is.
+    pub fn markup(&self) -> Option<Vec<Block>> {
+        let blocks = markup::parse(&self.md);
+        (!blocks.is_empty()).then_some(blocks)
+    }
+
+    /// Its links, each with the preview the server fetched, if any.
+    pub fn link_previews(&self) -> Vec<LinkPreview> {
+        self.urls
+            .iter()
+            .filter_map(LinkPreview::from_json)
+            .collect()
     }
 
     /// The attachments a client can show, in order: see [`Attachment`].

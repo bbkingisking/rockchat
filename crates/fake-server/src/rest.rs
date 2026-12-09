@@ -39,6 +39,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
         .route("/api/v1/settings.public", get(public_settings))
+        .route("/api/v1/emoji-custom.list", get(custom_emoji_list))
+        .route("/emoji-custom/{file}", get(custom_emoji_picture))
         .route("/api/v1/users.getStatus", get(my_status))
         .route("/api/v1/users.setStatus", post(set_my_status))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
@@ -575,6 +577,46 @@ async fn file_upload(
             ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
         }
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn custom_emoji_list() -> Response {
+    axum::Json(crate::markup::custom_emoji_json()).into_response()
+}
+
+/// A custom emoji's picture: a coloured circle, 64 px.
+async fn custom_emoji_picture(Path(file): Path<String>) -> Response {
+    let name = file.strip_suffix(".png").unwrap_or(&file);
+    let Some((_, _, colour)) = crate::markup::CUSTOM_EMOJI
+        .iter()
+        .find(|(n, ..)| *n == name)
+    else {
+        return not_found().await;
+    };
+    let size = 64u32;
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
+            let inside = dx * dx + dy * dy <= 30.0 * 30.0;
+            pixels.extend_from_slice(&[
+                colour[0],
+                colour[1],
+                colour[2],
+                if inside { 255 } else { 0 },
+            ]);
+        }
+    }
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(Cursor::new(&mut png), size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    match encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels))
+    {
+        Ok(()) => ([(header::CONTENT_TYPE, "image/png")], png).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
