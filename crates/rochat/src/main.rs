@@ -1,11 +1,13 @@
 mod attachments;
 mod avatars;
 mod cache;
+mod emoji;
 mod formatting;
 mod icons;
 mod login;
 mod overrides;
 mod presence;
+mod previews;
 mod room_list;
 mod room_view;
 mod saved_session;

@@ -6,25 +6,40 @@
 //! ([`flatten`]), which is plain data and tested on its own.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rocketchat_api::markup::{Block, Emoji, Inline};
+use rocketchat_api::markup::{Block, Emoji, Inline, LinkPreview};
 
-/// Colours for one bubble: mine and theirs differ.
+use crate::emoji::CustomEmojis;
+
+/// Stands in for a custom emoji in a flattened paragraph's text.
+const PLACEHOLDER: char = '\u{FFFC}';
+
+/// A custom emoji's picture: still, and moving if it does.
+#[derive(Clone)]
+pub struct EmojiPicture {
+    pub still: Arc<Image>,
+    pub animated: Option<Arc<Image>>,
+}
+
+/// Colours for one bubble (mine and theirs differ), and the custom emoji.
 #[derive(Clone, Copy)]
-pub struct Look {
+pub struct Look<'a> {
     pub muted: Hsla,
     pub link: Hsla,
     pub mention: Hsla,
     pub code_background: Hsla,
+    pub emoji: &'a CustomEmojis,
 }
 
-impl Look {
-    pub fn new(text: Hsla, mine: bool, cx: &App) -> Self {
+impl<'a> Look<'a> {
+    pub fn new(text: Hsla, mine: bool, emoji: &'a CustomEmojis, cx: &App) -> Self {
         let theme = cx.theme();
         Self {
+            emoji,
             muted: if mine {
                 text.opacity(0.7)
             } else {
@@ -46,6 +61,9 @@ pub struct Flat {
     pub styles: Vec<(Range<usize>, Style)>,
     /// Each link's stretch and where it goes.
     pub links: Vec<(Range<usize>, String)>,
+    /// Short codes not in the usual table (likely the server's own), each
+    /// a `PLACEHOLDER` in the text.
+    pub emoji: Vec<(Range<usize>, String)>,
 }
 
 /// How a stretch of text looks, before colours are known.
@@ -75,6 +93,7 @@ pub fn flatten(content: &[Inline]) -> Flat {
         };
         flat.styles.iter_mut().for_each(|(range, _)| shift(range));
         flat.links.iter_mut().for_each(|(range, _)| shift(range));
+        flat.emoji.iter_mut().for_each(|(range, _)| shift(range));
         flat.styles.retain(|(range, _)| !range.is_empty());
         flat.links.retain(|(range, _)| !range.is_empty());
     }
@@ -174,6 +193,11 @@ fn push(flat: &mut Flat, inline: &Inline, style: Style) {
                 ..style
             },
         ),
+        Inline::Emoji(Emoji::ShortCode(code)) if emojis::get_by_shortcode(code).is_none() => {
+            let start = flat.text.len();
+            flat.text.push(PLACEHOLDER);
+            flat.emoji.push((start..flat.text.len(), code.clone()));
+        }
         Inline::Emoji(emoji) => push_text(flat, &emoji_text(emoji), style),
         Inline::Unknown(_) => {}
     }
@@ -228,10 +252,14 @@ fn highlight(style: Style, look: &Look) -> HighlightStyle {
 /// A paragraph as text, links opening in the browser. `note` is added at
 /// the end in grey: "(edited)".
 fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyElement {
+    if !flat.emoji.is_empty() {
+        return paragraph_with_emoji(id, flat, note, look);
+    }
     let Flat {
         mut text,
         styles,
         links,
+        ..
     } = flat;
     let mut highlights: Vec<_> = styles
         .into_iter()
@@ -260,6 +288,226 @@ fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyE
                 log::debug!("opening a link from a message");
                 cx.open_url(url);
             }
+        })
+        .into_any_element()
+}
+
+/// A paragraph with custom emoji in it. Text can't hold pictures, so it's
+/// laid out word by word (each its own bit of styled text) with the
+/// pictures between, wrapping like text.
+fn paragraph_with_emoji(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyElement {
+    let mut pieces: Vec<AnyElement> = Vec::new();
+    let mut start = 0;
+    let text = flat.text.as_str();
+    // The words from `start` to `end`, as one piece.
+    let cut = |start: &mut usize, end: usize, pieces: &mut Vec<AnyElement>| {
+        if end > *start {
+            pieces.push(word(&id, pieces.len(), *start..end, &flat, look));
+        }
+        *start = end;
+    };
+    for (index, c) in text.char_indices() {
+        if index < start {
+            continue;
+        }
+        if let Some((range, code)) = flat.emoji.iter().find(|(range, _)| range.start == index) {
+            cut(&mut start, index, &mut pieces);
+            pieces.push(if look.emoji.is_custom(code) {
+                emoji_picture(
+                    format!("{id:?}-e{index}"),
+                    look.emoji.picture(code),
+                    rems(1.375),
+                )
+            } else {
+                div().child(format!(":{code}:")).into_any_element()
+            });
+            start = range.end;
+        } else if c.is_whitespace() {
+            // The space stays with the word before it.
+            cut(&mut start, index + c.len_utf8(), &mut pieces);
+        }
+    }
+    cut(&mut start, text.len(), &mut pieces);
+    if let Some(note) = note {
+        pieces.push(
+            div()
+                .pl_1()
+                .text_color(look.muted)
+                .child(note.to_owned())
+                .into_any_element(),
+        );
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .children(pieces)
+        .into_any_element()
+}
+
+/// One word of a paragraph, with its styles, clickable if it's in a link.
+fn word(id: &ElementId, index: usize, range: Range<usize>, flat: &Flat, look: &Look) -> AnyElement {
+    let text = flat.text[range.clone()].to_owned();
+    let highlights: Vec<_> = flat
+        .styles
+        .iter()
+        .filter_map(|(styled, style)| {
+            let start = styled.start.max(range.start);
+            let end = styled.end.min(range.end);
+            (start < end).then(|| {
+                (
+                    start - range.start..end - range.start,
+                    highlight(*style, look),
+                )
+            })
+        })
+        .collect();
+    let len = text.len();
+    let styled = StyledText::new(text).with_highlights(highlights);
+    match flat
+        .links
+        .iter()
+        .find(|(link, _)| link.start <= range.start && range.start < link.end)
+    {
+        Some((_, url)) => {
+            let url = url.clone();
+            // The whole word is one clickable stretch.
+            InteractiveText::new(ElementId::Name(format!("{id:?}-w{index}").into()), styled)
+                .on_click(std::iter::once(0..len).collect(), move |_, _, cx| {
+                    log::debug!("opening a link from a message");
+                    cx.open_url(&url);
+                })
+                .into_any_element()
+        }
+        None => styled.into_any_element(),
+    }
+}
+
+/// A custom emoji's picture, `size` each way; an empty space while it
+/// loads. One that moves loops.
+fn emoji_picture(id: String, picture: Option<EmojiPicture>, size: Rems) -> AnyElement {
+    let Some(picture) = picture else {
+        return div().flex_none().size(size).into_any_element();
+    };
+    match picture.animated {
+        // An animation remembers which frame it's on by its element's id:
+        // without one, every redraw starts it again at the first frame.
+        Some(animated) => img(animated)
+            .id(ElementId::Name(id.into()))
+            .flex_none()
+            .size(size)
+            .into_any_element(),
+        None => img(picture.still).flex_none().size(size).into_any_element(),
+    }
+}
+
+/// The short codes of the emoji in a message (custom ones among them), for
+/// fetching their pictures.
+pub fn emoji_codes(blocks: &[Block]) -> Vec<String> {
+    fn inlines(content: &[Inline], codes: &mut Vec<String>) {
+        for inline in content {
+            match inline {
+                Inline::Emoji(Emoji::ShortCode(code)) => codes.push(code.clone()),
+                Inline::Bold(inner)
+                | Inline::Italic(inner)
+                | Inline::Strike(inner)
+                | Inline::Spoiler(inner) => inlines(inner, codes),
+                Inline::Link { label, .. } | Inline::Image { label, .. } => inlines(label, codes),
+                _ => {}
+            }
+        }
+    }
+    fn blocks_of(blocks: &[Block], codes: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(content) | Block::Heading { content, .. } => {
+                    inlines(content, codes)
+                }
+                Block::Quote(inner) => blocks_of(inner, codes),
+                Block::List { items, .. } => {
+                    items.iter().for_each(|item| inlines(&item.content, codes))
+                }
+                Block::Tasks(tasks) => tasks.iter().for_each(|task| inlines(&task.content, codes)),
+                Block::BigEmoji(emoji) => {
+                    codes.extend(emoji.iter().filter_map(|emoji| match emoji {
+                        Emoji::ShortCode(code) => Some(code.clone()),
+                        Emoji::Unicode(_) => None,
+                    }))
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut codes = Vec::new();
+    blocks_of(blocks, &mut codes);
+    codes
+}
+
+/// A link's preview, under the message: the site, the title, a line or two
+/// of description, and the page's picture. Clicking it opens the link.
+pub fn preview_card(
+    id: String,
+    preview: &LinkPreview,
+    thumbnail: Option<Arc<Image>>,
+    look: &Look,
+    cx: &App,
+) -> AnyElement {
+    let url = preview.url.clone();
+    let text = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .when_some(preview.site.clone(), |text, site| {
+            text.child(
+                div()
+                    .text_xs()
+                    .text_color(look.muted)
+                    .truncate()
+                    .child(site),
+            )
+        })
+        .when_some(preview.title.clone(), |text, title| {
+            text.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(look.link)
+                    .line_clamp(2)
+                    .child(title),
+            )
+        })
+        .when_some(preview.description.clone(), |text, description| {
+            text.child(
+                div()
+                    .text_sm()
+                    .text_color(look.muted)
+                    .line_clamp(2)
+                    .child(description),
+            )
+        });
+    div()
+        .id(ElementId::Name(id.into()))
+        .mt_2()
+        .flex()
+        .gap_3()
+        .pl_3()
+        .py_1()
+        .border_l_2()
+        .border_color(look.link)
+        .cursor_pointer()
+        .child(text)
+        .when_some(thumbnail, |card, thumbnail| {
+            card.child(
+                img(thumbnail)
+                    .flex_none()
+                    .size(px(64.))
+                    .rounded(cx.theme().radius),
+            )
+        })
+        .on_click(move |_, _, cx| {
+            log::debug!("opening a link preview");
+            cx.open_url(&url);
         })
         .into_any_element()
 }
@@ -361,9 +609,19 @@ fn render_block(
             div().flex().flex_col().children(rows).into_any_element()
         }
         Block::BigEmoji(emoji) => div()
+            .flex()
+            .items_center()
+            .gap_1()
             .text_3xl()
             .line_height(rems(2.6))
-            .child(emoji.iter().map(emoji_text).collect::<Vec<_>>().join(" "))
+            .children(emoji.iter().enumerate().map(|(index, emoji)| match emoji {
+                Emoji::ShortCode(code) if look.emoji.is_custom(code) => emoji_picture(
+                    format!("{id}-big{index}"),
+                    look.emoji.picture(code),
+                    rems(2.6),
+                ),
+                emoji => div().child(emoji_text(emoji)).into_any_element(),
+            }))
             .into_any_element(),
         Block::Unknown(_) => div().into_any_element(),
     }
@@ -454,5 +712,16 @@ mod tests {
             ":partyparrot:"
         );
         assert_eq!(emoji_text(&Emoji::Unicode("👍".into())), "👍");
+    }
+
+    #[test]
+    fn custom_emoji_hold_a_place() {
+        let flat = flatten(&[
+            text("party "),
+            Inline::Emoji(Emoji::ShortCode("partyparrot".into())),
+            Inline::Emoji(Emoji::ShortCode("smile".into())),
+        ]);
+        assert_eq!(flat.text, "party \u{FFFC}😄");
+        assert_eq!(flat.emoji, [(6..9, "partyparrot".to_owned())]);
     }
 }

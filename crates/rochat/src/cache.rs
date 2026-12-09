@@ -23,13 +23,14 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use rocketchat_api::markup::CustomEmoji;
 use rocketchat_api::message::Message;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::room_list::RoomEntry;
 
 /// Bump when what's stored changes shape: an older file is then emptied.
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA: &str = "
     CREATE TABLE stored (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -51,6 +52,12 @@ const SCHEMA: &str = "
         bytes BLOB NOT NULL,
         fetched_at INTEGER NOT NULL
     );
+    CREATE TABLE emoji (
+        name TEXT PRIMARY KEY,
+        still_format TEXT NOT NULL,
+        still BLOB NOT NULL,
+        animated BLOB
+    );
     CREATE TABLE pictures (
         url TEXT PRIMARY KEY,
         content_type TEXT NOT NULL,
@@ -69,6 +76,15 @@ pub struct Cache(RefCell<Option<Opened>>);
 pub struct Opened {
     connection: Connection,
     path: PathBuf,
+}
+
+/// A custom emoji's picture, shrunk to emoji size: a still one (`png`, or
+/// `svg` as sent) and, if it moves, an animated GIF.
+#[derive(Clone)]
+pub struct StoredEmoji {
+    pub still_format: String,
+    pub still: Vec<u8>,
+    pub animated: Option<Vec<u8>>,
 }
 
 /// What's known about a room's stored stretch of messages.
@@ -150,7 +166,7 @@ fn connect(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
         connection.execute_batch(
             "DROP TABLE IF EXISTS stored; DROP TABLE IF EXISTS messages;
              DROP TABLE IF EXISTS rooms; DROP TABLE IF EXISTS avatars;
-             DROP TABLE IF EXISTS pictures;",
+             DROP TABLE IF EXISTS pictures; DROP TABLE IF EXISTS emoji;",
         )?;
         connection.execute_batch(SCHEMA)?;
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -277,6 +293,61 @@ impl Cache {
             db.execute(
                 "INSERT OR REPLACE INTO stored (key, value) VALUES ('site_name', ?1)",
                 [name],
+            )
+            .map(drop)
+        });
+    }
+
+    /// The server's custom emoji, as last fetched.
+    pub fn custom_emoji(&self) -> Option<Vec<CustomEmoji>> {
+        let json: Option<String> = self.with("read the custom emoji", |db| {
+            db.query_row(
+                "SELECT value FROM stored WHERE key = 'custom_emoji'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+        });
+        serde_json::from_str(&json?).ok()
+    }
+
+    pub fn save_custom_emoji(&self, emoji: &[CustomEmoji]) {
+        let Ok(json) = serde_json::to_string(emoji) else {
+            return;
+        };
+        self.with("save the custom emoji", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO stored (key, value) VALUES ('custom_emoji', ?1)",
+                [json],
+            )
+            .map(drop)
+        });
+    }
+
+    /// A custom emoji's picture, shrunk: see [`StoredEmoji`].
+    pub fn emoji_picture(&self, name: &str) -> Option<StoredEmoji> {
+        self.with("read an emoji", |db| {
+            db.query_row(
+                "SELECT still_format, still, animated FROM emoji WHERE name = ?1",
+                [name],
+                |row| {
+                    Ok(StoredEmoji {
+                        still_format: row.get(0)?,
+                        still: row.get(1)?,
+                        animated: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub fn save_emoji_picture(&self, name: &str, emoji: &StoredEmoji) {
+        self.with("save an emoji", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO emoji (name, still_format, still, animated)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![name, emoji.still_format, emoji.still, emoji.animated],
             )
             .map(drop)
         });

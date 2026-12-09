@@ -23,8 +23,10 @@ use rocketchat_api::{Realtime, Session};
 use crate::attachments::{self, Attachments};
 use crate::avatars::Avatars;
 use crate::cache::Cache;
+use crate::emoji::CustomEmojis;
 use crate::formatting;
 use crate::overrides::{Overrides, Subject};
+use crate::previews::Previews;
 use crate::room_list::RoomEntry;
 use crate::settings::Settings;
 use crate::theme;
@@ -149,6 +151,10 @@ pub struct RoomView {
     /// Your own names and pictures for people and group chats.
     overrides: Entity<Overrides>,
     _overrides_change: Subscription,
+    emoji: Entity<CustomEmojis>,
+    _emoji_change: Subscription,
+    previews: Entity<Previews>,
+    _previews_change: Subscription,
     /// While the room's dialog is open: saving the name as it's typed.
     _name_edit: Option<Subscription>,
     /// Why the last picture chosen in the room's dialog wasn't taken.
@@ -190,6 +196,8 @@ impl RoomView {
         avatars: Entity<Avatars>,
         attachments: Entity<Attachments>,
         overrides: Entity<Overrides>,
+        emoji: Entity<CustomEmojis>,
+        previews: Entity<Previews>,
         my_id: String,
         room: RoomEntry,
         window: &mut Window,
@@ -277,11 +285,24 @@ impl RoomView {
             this.list.remeasure();
             cx.notify();
         });
+        // An emoji's picture arrived: it takes the place `:name:` did.
+        let _emoji_change = cx.observe(&emoji, |this, _, cx| {
+            this.list.remeasure();
+            cx.notify();
+        });
+        let _previews_change = cx.observe(&previews, |this, _, cx| {
+            this.list.remeasure();
+            cx.notify();
+        });
 
         let mut this = Self {
             _settings_change,
             overrides,
             _overrides_change,
+            emoji,
+            _emoji_change,
+            previews,
+            _previews_change,
             _name_edit: None,
             picture_error: None,
             session,
@@ -750,6 +771,19 @@ impl RoomView {
         });
         self.attachments
             .update(cx, |attachments, cx| attachments.want(messages.iter(), cx));
+        let codes: Vec<String> = messages
+            .iter()
+            .filter_map(Message::markup)
+            .flat_map(|blocks| formatting::emoji_codes(&blocks))
+            .collect();
+        self.emoji.update(cx, |emoji, cx| emoji.want(codes, cx));
+        let pictures: Vec<String> = messages
+            .iter()
+            .flat_map(Message::link_previews)
+            .filter_map(|preview| preview.image)
+            .collect();
+        self.previews
+            .update(cx, |previews, cx| previews.want(pictures, cx));
     }
 
     /// A new message in this room, or a change to one we may have.
@@ -1117,6 +1151,8 @@ impl RoomView {
         let avatars = self.avatars.clone();
         let attachments = self.attachments.clone();
         let overrides = self.overrides.clone();
+        let emoji = self.emoji.clone();
+        let previews = self.previews.clone();
         let my_id = self.my_id.clone();
         // In a DM it's plain who wrote: no names on bubbles.
         let names = self.room.subscription.kind != RoomKind::Direct;
@@ -1142,6 +1178,8 @@ impl RoomView {
                         names,
                         avatars.read(cx),
                         overrides.read(cx),
+                        emoji.read(cx),
+                        previews.read(cx),
                         &attachments,
                         today,
                         cx,
@@ -1311,6 +1349,8 @@ fn bubble_row(
     names: bool,
     avatars: &Avatars,
     overrides: &Overrides,
+    emoji: &CustomEmojis,
+    previews: &Previews,
     attachments: &Entity<Attachments>,
     today: Date,
     cx: &App,
@@ -1380,7 +1420,7 @@ fn bubble_row(
                 &message.id,
                 &blocks,
                 edited,
-                formatting::Look::new(text, mine, cx),
+                formatting::Look::new(text, mine, emoji, cx),
                 cx,
             )
         }
@@ -1415,6 +1455,36 @@ fn bubble_row(
     // Only attachments: no empty line of text with them.
     let alone = message.shown_text().is_empty() && !(quotes.is_empty() && files.is_empty());
     let content = (!alone).then_some(content);
+    // Previews of its links, those the server found something for.
+    let look = formatting::Look::new(
+        if mine {
+            theme::bubble_mine_text(cx)
+        } else {
+            cx.theme().foreground
+        },
+        mine,
+        emoji,
+        cx,
+    );
+    let cards: Vec<AnyElement> = message
+        .link_previews()
+        .iter()
+        .filter(|preview| preview.has_preview())
+        .enumerate()
+        .map(|(index, preview)| {
+            let thumbnail = preview
+                .image
+                .as_deref()
+                .and_then(|url| previews.thumbnail(url));
+            formatting::preview_card(
+                format!("{}-preview{index}", message.id),
+                preview,
+                thumbnail,
+                &look,
+                cx,
+            )
+        })
+        .collect();
     let bubble = div()
         .relative()
         // Long messages wrap at three quarters of the width.
@@ -1447,6 +1517,7 @@ fn bubble_row(
         })
         .children(quotes)
         .children(content)
+        .children(cards)
         .children(files)
         // Any the library couldn't make sense of.
         .when(unknown > 0, |bubble| {

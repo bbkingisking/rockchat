@@ -80,6 +80,9 @@ pub fn urls(text: &str) -> Value {
                     "ogTitle": "Getting started",
                     "ogDescription": "Everything you need to set up, from installing to your first message.",
                     "ogSiteName": "Example Docs",
+                    // A picture somewhere: the real server's are on other
+                    // sites; this one is ours, which needs no login either.
+                    "ogImage": format!("http://localhost:{}/avatar/example.com?size=256", port()),
                 })
             } else {
                 json!({})
@@ -93,6 +96,14 @@ pub fn urls(text: &str) -> Value {
         })
         .collect();
     Value::Array(urls)
+}
+
+/// The port we're on, as main.rs picks it.
+fn port() -> u16 {
+    std::env::var("FAKE_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(3000)
 }
 
 fn plain(text: &str) -> Value {

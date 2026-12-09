@@ -384,6 +384,8 @@ fn picture(
     let (shown_width, _) = fit(width, height, SHOWN, SHOWN);
     let drawn = prepared.map(|p| p.image).or_else(|| preview(&image));
     let store = store.clone();
+    // An animated GIF keeps its place in the animation by this id.
+    let moving_id = ElementId::Name(format!("{id:?}-picture").into());
     div()
         .id(id)
         .my_1()
@@ -395,7 +397,12 @@ fn picture(
         .bg(black().opacity(0.15))
         .cursor_pointer()
         .when_some(drawn, |frame, drawn| {
-            frame.child(img(drawn).size_full().object_fit(ObjectFit::Cover))
+            frame.child(
+                img(drawn)
+                    .id(moving_id)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
         })
         .on_click(move |_, window, cx| show_full(image.clone(), store.clone(), window, cx))
         .into_any_element()
@@ -540,7 +547,10 @@ fn show_full(
                                 .bg(black().opacity(0.15))
                                 .when_some(drawn.clone(), |frame, drawn| {
                                     frame.child(
-                                        img(drawn).size_full().object_fit(ObjectFit::Contain),
+                                        img(drawn)
+                                            .id("full-picture")
+                                            .size_full()
+                                            .object_fit(ObjectFit::Contain),
                                     )
                                 }),
                         ),

@@ -25,8 +25,10 @@ use rocketchat_api::{Events, Realtime, Session};
 use crate::attachments::Attachments;
 use crate::avatars::Avatars;
 use crate::cache::{self, Cache};
+use crate::emoji::CustomEmojis;
 use crate::overrides::Overrides;
 use crate::presence::Online;
+use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
@@ -203,6 +205,10 @@ pub struct Workspace {
     /// Your own names and pictures for people and group chats.
     overrides: Entity<Overrides>,
     _overrides_change: Subscription,
+    /// The server's custom emoji.
+    emoji: Entity<CustomEmojis>,
+    /// Link previews' pictures.
+    previews: Entity<Previews>,
     _load_site_name: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
@@ -228,6 +234,8 @@ impl Workspace {
         let overrides = cx.new(|_| Overrides::load(&server));
         // The sidebar shows your names: redraw when they change.
         let _overrides_change = cx.observe(&overrides, |_, _, cx| cx.notify());
+        let emoji = cx.new(|_| CustomEmojis::new(session.clone(), cache.clone()));
+        let previews = cx.new(|_| Previews::new(cache.clone()));
         let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
         let mut this = Self {
             session,
@@ -254,6 +262,8 @@ impl Workspace {
             server_logo,
             overrides,
             _overrides_change,
+            emoji,
+            previews,
             _load_site_name: None,
             _load_rooms: None,
             _load_presence: None,
@@ -262,6 +272,7 @@ impl Workspace {
         this.load_rooms(cx);
         this._open_cache = Some(this.open_cache(cx));
         this.load_site_name(cx);
+        this.emoji.update(cx, |emoji, cx| emoji.load(cx));
         this
     }
 
@@ -306,6 +317,7 @@ impl Workspace {
             _ = this.update(cx, |this, cx| match opened {
                 Ok(opened) => {
                     this.cache.set(opened);
+                    this.emoji.update(cx, |emoji, cx| emoji.use_stored(cx));
                     // Fetched already: keep it for next time. If not, the
                     // stored one until it comes.
                     match &this.site_name {
@@ -619,6 +631,8 @@ impl Workspace {
                 self.avatars.clone(),
                 self.attachments.clone(),
                 self.overrides.clone(),
+                self.emoji.clone(),
+                self.previews.clone(),
                 self.user.id.clone(),
                 room,
                 window,

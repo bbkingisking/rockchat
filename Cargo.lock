@@ -6256,6 +6256,7 @@ dependencies = [
  "keyring",
  "log",
  "logo",
+ "reqwest",
  "rocketchat-api",
  "rusqlite",
  "serde",
