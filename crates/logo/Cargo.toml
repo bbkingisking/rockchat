@@ -1,0 +1,12 @@
+[package]
+name = "logo"
+version = "0.1.0"
+edition.workspace = true
+description = "rochat's logos: WebAssembly modules that draw themselves (docs/logo-spec.md), loaded, checked and run with wasmi. No GPUI: drawing is the app's."
+publish = false
+
+[dependencies]
+wasmi = "2"
+
+[dev-dependencies]
+wat = "1"

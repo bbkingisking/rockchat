@@ -11,6 +11,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jiff = { version = "1.1.0", features = ["serde"] }
 keyring = "4.2.0"
 log = "0.4.35"
+logo = { path = "../logo" }
 rocketchat-api = { version = "0.1.0", path = "../rocketchat-api" }
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 serde = { version = "1.0.229", features = ["derive"] }

@@ -27,6 +27,7 @@ use crate::presence::Online;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
+use crate::server_logo::ServerLogo;
 use crate::settings::{Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, Settings};
 use crate::tokio_bridge;
 
@@ -189,6 +190,8 @@ pub struct Workspace {
     _open_cache: Option<Task<()>>,
     /// The server's name as its admin set it, for the top bar.
     site_name: Option<String>,
+    /// The server's logo, if you've given it one (`server_logo.rs`).
+    server_logo: Entity<ServerLogo>,
     _load_site_name: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
@@ -209,6 +212,8 @@ impl Workspace {
         // Opens in the background; until then, everything comes from the network.
         let cache = Rc::new(Cache::default());
         let avatars = cx.new(|_| Avatars::new(session.clone(), cache.clone()));
+        let server = session.client().server().to_owned();
+        let server_logo = cx.new(|cx| ServerLogo::new(&server, cx));
         let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
         let mut this = Self {
             session,
@@ -230,6 +235,7 @@ impl Workspace {
             found: Vec::new(),
             _open_cache: None,
             site_name: None,
+            server_logo,
             _load_site_name: None,
             _load_rooms: None,
             _load_presence: None,
@@ -831,19 +837,29 @@ impl Workspace {
 
         // The server's name on top, in a bar as tall as the open room's.
         let server = top_bar_name(self.site_name.as_deref(), self.session.client().server());
+        let logo = self.server_logo.clone();
         let top_bar = div()
+            .id("top-bar")
             .w(SIDEBAR_WIDTH)
             .h(TOP_BAR_HEIGHT)
             .flex_none()
             .flex()
             .items_center()
+            .gap_2()
             .px_3()
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_b_1()
             .border_color(cx.theme().sidebar_border)
             .font_weight(FontWeight::SEMIBOLD)
-            .child(server);
+            // The logo plays while the bar is hovered.
+            .on_hover(move |hovered, _, cx| {
+                logo.update(cx, |logo, cx| logo.set_hovered(*hovered, cx));
+            })
+            .when(self.server_logo.read(cx).is_shown(), |bar| {
+                bar.child(self.server_logo.clone())
+            })
+            .child(div().min_w_0().truncate().child(server));
 
         div()
             .h_full()

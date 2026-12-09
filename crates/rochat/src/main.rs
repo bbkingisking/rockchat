@@ -7,6 +7,7 @@ mod presence;
 mod room_list;
 mod room_view;
 mod saved_session;
+mod server_logo;
 mod settings;
 mod theme;
 mod timeline;
