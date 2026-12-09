@@ -14,7 +14,6 @@ pub struct RoomEntry {
     pub last_message_at: Option<Timestamp>,
     /// A DM's members' user IDs, you included (from the room); empty for
     /// other kinds, and until the room is known.
-    #[serde(default)]
     pub members: Vec<String>,
 }
 

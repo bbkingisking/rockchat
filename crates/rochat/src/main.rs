@@ -1,6 +1,7 @@
 mod attachments;
 mod avatars;
 mod cache;
+mod formatting;
 mod icons;
 mod login;
 mod overrides;

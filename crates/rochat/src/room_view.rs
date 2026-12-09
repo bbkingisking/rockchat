@@ -23,6 +23,7 @@ use rocketchat_api::{Realtime, Session};
 use crate::attachments::{self, Attachments};
 use crate::avatars::Avatars;
 use crate::cache::Cache;
+use crate::formatting;
 use crate::overrides::{Overrides, Subject};
 use crate::room_list::RoomEntry;
 use crate::settings::Settings;
@@ -1368,6 +1369,21 @@ fn bubble_row(
             .text_color(muted)
             .child("Message removed")
             .into_any_element(),
+        // Formatted, as the server parsed it.
+        Body::Text { edited, .. } if let Some(blocks) = message.markup() => {
+            let text = if mine {
+                theme::bubble_mine_text(cx)
+            } else {
+                cx.theme().foreground
+            };
+            formatting::render(
+                &message.id,
+                &blocks,
+                edited,
+                formatting::Look::new(text, mine, cx),
+                cx,
+            )
+        }
         Body::Text {
             text,
             edited: false,

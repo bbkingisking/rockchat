@@ -29,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::room_list::RoomEntry;
 
 /// Bump when what's stored changes shape: an older file is then emptied.
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA: &str = "
     CREATE TABLE stored (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -143,29 +143,10 @@ fn connect(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
     }
     // Fails here if the key is wrong: everything is encrypted, even this.
     let version: i32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    // An older layout: step by step to this one, keeping what's stored.
-    if (1..SCHEMA_VERSION).contains(&version) {
-        if version < 2 {
-            // Avatars are shrunk since: forget the old ones.
-            log::debug!("cache: dropping pictures stored before they were shrunk");
-            connection.execute_batch("DELETE FROM avatars;")?;
-        }
-        if version < 3 {
-            log::debug!("cache: adding room for attachments' pictures");
-            connection.execute_batch(
-                "CREATE TABLE pictures (
-                    url TEXT PRIMARY KEY,
-                    content_type TEXT NOT NULL,
-                    bytes BLOB NOT NULL,
-                    width INTEGER NOT NULL,
-                    height INTEGER NOT NULL
-                );",
-            )?;
-        }
-        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if version != SCHEMA_VERSION {
-        // New, or from a newer rochat: start afresh.
-        log::debug!("cache: new file (or unknown layout {version}), setting it up");
+    // Any other layout (or a new file) starts afresh: the cache is only a
+    // copy of what the server has, so nothing is lost.
+    if version != SCHEMA_VERSION {
+        log::debug!("cache: new file (or layout {version}, not {SCHEMA_VERSION}), setting it up");
         connection.execute_batch(
             "DROP TABLE IF EXISTS stored; DROP TABLE IF EXISTS messages;
              DROP TABLE IF EXISTS rooms; DROP TABLE IF EXISTS avatars;
@@ -712,33 +693,6 @@ mod tests {
             ("image/png", vec![1, 2, 3], 320, 200)
         );
         assert!(cache.picture("/file-upload/b/x.png").is_none());
-    }
-
-    #[test]
-    fn older_layouts_keep_what_they_can() {
-        let path = tempfile_path::TempPath::new();
-        let key = "00".repeat(32);
-        // A version-2 file with a stored room list.
-        {
-            let connection = connect(&path.0, &Key::Raw(&key)).unwrap();
-            connection
-                .execute_batch(
-                    "DROP TABLE pictures; PRAGMA user_version = 2;
-                     INSERT INTO stored (key, value) VALUES ('kept', 'yes');",
-                )
-                .unwrap();
-        }
-        let connection = connect(&path.0, &Key::Raw(&key)).unwrap();
-        let kept: String = connection
-            .query_row("SELECT value FROM stored WHERE key = 'kept'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(kept, "yes");
-        let pictures: i64 = connection
-            .query_row("SELECT COUNT(*) FROM pictures", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(pictures, 0);
     }
 
     #[test]
