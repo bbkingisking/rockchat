@@ -24,6 +24,9 @@ icon_assets!(
         CornerDownRight,
         // The composer.
         SendHorizontal,
+        // The text size in the settings.
+        Minus,
+        Plus,
         // Attachments' cards, and files waiting to be sent.
         Image,
         Film,

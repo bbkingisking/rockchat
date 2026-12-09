@@ -7,13 +7,14 @@ mod presence;
 mod room_list;
 mod room_view;
 mod saved_session;
+mod settings;
 mod theme;
 mod timeline;
 mod tokio_bridge;
 mod uploads;
 mod workspace;
 
-use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
 use crate::login::{LoggedIn, Login};
@@ -37,13 +38,13 @@ struct Rochat {
 
 impl Rochat {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // `init` starts in light mode; switch to whatever the OS uses right now
-        // (this is also when our theme for that mode is applied)...
-        Theme::sync_system_appearance(Some(window), cx);
+        // `init` starts in light mode; switch to the chosen one (or the
+        // OS's), with the chosen text size...
+        settings::apply(window, cx);
 
-        // ...and follow it whenever the OS setting changes.
+        // ...and again whenever the OS's appearance changes.
         let _appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+            settings::apply(window, cx);
         });
 
         // On launch, try the saved session first.
@@ -142,6 +143,8 @@ fn main() {
             workspace::bind_keys(cx);
             // Our colours, for when the window picks light or dark.
             theme::install(cx);
+            // Light or dark, and the text size, as last chosen.
+            cx.set_global(settings::Settings::load());
 
             // Wraps our view in a `Root`, which hosts dialogs and notifications.
             open_window(WindowOptions::default(), cx, |window, cx| {

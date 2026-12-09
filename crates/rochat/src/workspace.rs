@@ -3,12 +3,13 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,7 +17,7 @@ use std::time::Duration;
 use gpui_kit::*;
 use rocketchat_api::realtime::{Event, MAX_RETRY_DELAY};
 use rocketchat_api::room::RoomKind;
-use rocketchat_api::user::User;
+use rocketchat_api::user::{User, UserStatus};
 use rocketchat_api::{Events, Realtime, Session};
 
 use crate::attachments::Attachments;
@@ -26,6 +27,7 @@ use crate::presence::Online;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
+use crate::settings::{Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, Settings};
 use crate::tokio_bridge;
 
 /// Emitted once the user has logged out; the workspace is done.
@@ -95,6 +97,8 @@ actions!(
         LeaveComposer,
         /// Puts the focus back in the composer.
         BackToComposer,
+        /// Opens the settings.
+        OpenSettings,
     ]
 );
 
@@ -112,6 +116,13 @@ const PASTE_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-v"
 };
 
+/// Cmd+, on macOS, as in every Mac app; Ctrl+, elsewhere.
+const SETTINGS_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-,"
+} else {
+    "ctrl-,"
+};
+
 /// Cmd+K on macOS, Ctrl+K elsewhere. (GPUI's `secondary-k` spelling only
 /// works in keymap files, not in code: it panics here.)
 const FIND_ROOM_KEY: &str = if cfg!(target_os = "macos") {
@@ -126,6 +137,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     vec![
         // Works even while typing.
         KeyBinding::new(FIND_ROOM_KEY, FindRoom, Some("Workspace")),
+        KeyBinding::new(SETTINGS_KEY, OpenSettings, Some("Workspace")),
         // Like vim: shortcuts when no text field has the focus...
         KeyBinding::new("/", FindRoom, Some("Workspace && !Input")),
         KeyBinding::new("i", BackToComposer, Some("Workspace && !Input")),
@@ -163,6 +175,9 @@ pub struct Workspace {
     logging_out: bool,
     /// Who's online, for the DM rows.
     online: Online,
+    /// Your own status, once known; set from your menu.
+    my_status: Option<UserStatus>,
+    _set_status: Option<Task<()>>,
     /// What's kept on disk between runs; shared with the avatars and rooms.
     cache: Rc<Cache>,
     /// Holds the focus when nothing inside does, so shortcuts still reach it.
@@ -204,6 +219,8 @@ impl Workspace {
             notice,
             logging_out: false,
             online: Online::default(),
+            my_status: None,
+            _set_status: None,
             cache,
             focus_handle: cx.focus_handle(),
             finder: None,
@@ -355,6 +372,11 @@ impl Workspace {
                 return;
             }
             Event::UserStatus(presence) => {
+                if presence.user_id == self.user.id {
+                    self.my_status = Some(presence.status);
+                    cx.notify();
+                    return;
+                }
                 // Many a minute on a big server; redraw only when someone
                 // came online or left it.
                 if self.online.apply(presence) {
@@ -410,15 +432,68 @@ impl Workspace {
     fn load_presence(&mut self, cx: &mut Context<Self>) {
         let session = self.session.clone();
         self._load_presence = Some(cx.spawn(async move |this, cx| {
-            let result = tokio_bridge::run(async move { session.presence().await }).await;
-            _ = this.update(cx, |this, cx| match result {
-                Ok(everyone) => {
-                    log::debug!("presence from the server: {} people around", everyone.len());
-                    this.online.replace(everyone);
-                    cx.notify();
+            // Everyone's, and your own (the list leaves you out when you're
+            // invisible).
+            let (everyone, mine) =
+                tokio_bridge::run(
+                    async move { tokio::join!(session.presence(), session.my_status()) },
+                )
+                .await;
+            _ = this.update(cx, |this, cx| {
+                match everyone {
+                    Ok(everyone) => {
+                        log::debug!("presence from the server: {} people around", everyone.len());
+                        this.online.replace(everyone);
+                    }
+                    Err(error) => log::warn!("couldn't fetch who's online: {error}"),
                 }
-                Err(error) => log::warn!("couldn't fetch who's online: {error}"),
+                match mine {
+                    Ok(status) => this.my_status = Some(status),
+                    Err(error) => log::warn!("couldn't fetch your status: {error}"),
+                }
+                cx.notify();
             });
+        }));
+    }
+
+    /// Asks before logging out: it also deletes what's cached, so coming
+    /// back means loading everything again.
+    fn confirm_log_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title("Log out?")
+                .description(
+                    "Your saved login and everything kept on this computer for \
+                     this account are removed. Logging in again loads it all afresh.",
+                )
+                .show_cancel(true)
+                .ok_text("Log out")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    _ = this.update(cx, |workspace, cx| workspace.log_out(cx));
+                    // Closes the dialog.
+                    true
+                })
+        });
+    }
+
+    /// Sets your status from your menu. Shown at once; put back, with a
+    /// note, if the server refuses.
+    fn set_status(&mut self, status: UserStatus, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.my_status.replace(status);
+        cx.notify();
+        let session = self.session.clone();
+        self._set_status = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = tokio_bridge::run(async move { session.set_status(status).await }).await;
+            if let Err(error) = result {
+                _ = this.update_in(cx, |this, window, cx| {
+                    this.my_status = before;
+                    window.push_notification(format!("Couldn't change your status: {error}"), cx);
+                    cx.notify();
+                });
+            }
         }));
     }
 
@@ -487,6 +562,22 @@ impl Workspace {
     /// Opens the room finder: GPUI Kit's command palette in a dialog,
     /// listing what `room_list::find` matches. Enter opens the room, Escape
     /// clears what's typed, then closes it.
+    /// The settings, in a dialog. Each change shows and is saved at once.
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        // Built again on every frame it shows, from the settings now.
+        window.open_dialog(cx, |dialog, _, cx| {
+            let settings = Settings::get(cx).clone();
+            dialog
+                .title("Settings")
+                .w(px(420.))
+                .min_h_0()
+                .child(settings_form(&settings, cx))
+        });
+    }
+
     fn find_room(&mut self, _: &FindRoom, window: &mut Window, cx: &mut Context<Self>) {
         let Rooms::Loaded(rooms) = &self.rooms else {
             return;
@@ -693,35 +784,7 @@ impl Workspace {
         let sidebar = Sidebar::new("rooms")
             .w(SIDEBAR_WIDTH)
             .header(self.tabs(&filters, filter, cx))
-            .child(SidebarMenu::new().children(items))
-            .footer(
-                SidebarFooter::new().child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(Label::new(format!("@{}", self.user.username)))
-                                .children(self.live_status().map(|status| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(status)
-                                })),
-                        )
-                        .child(
-                            Button::new("log-out")
-                                .ghost()
-                                .label("Log out")
-                                .loading(self.logging_out)
-                                .on_click(cx.listener(|this, _, _, cx| this.log_out(cx))),
-                        ),
-                ),
-            );
+            .child(SidebarMenu::new().children(items));
 
         // The server's name on top, in a bar as tall as the open room's.
         let server = self.session.client().server();
@@ -749,8 +812,93 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(top_bar)
-            // The sidebar takes the full height of its parent: this one, below the bar.
+            // The sidebar takes the full height of its parent: this one,
+            // between the bars.
             .child(div().flex_1().min_h_0().child(sidebar))
+            .child(self.me_bar(cx))
+    }
+
+    /// The bottom of the sidebar, mirroring the server's bar on top: you,
+    /// as a row like the rooms', your @ green while you're online. Clicking
+    /// it opens your menu.
+    fn me_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let online = self.my_status == Some(UserStatus::Online);
+        let name = self
+            .user
+            .name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.user.username.clone());
+        let this = cx.entity().downgrade();
+        let me = MeRow::new(
+            Icon::new(IconName::AtSign).when(online, |icon| icon.text_color(theme.green)),
+            name,
+        )
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+            let Some(workspace) = this.upgrade() else {
+                return menu;
+            };
+            let current = workspace.read(cx).my_status;
+            let mut menu = menu.label("Status");
+            for (status, name) in STATUSES {
+                let workspace = workspace.downgrade();
+                menu = menu.item(
+                    PopupMenuItem::new(name)
+                        .checked(current == Some(status))
+                        .on_click(move |_, window, cx| {
+                            _ = workspace.update(cx, |workspace, cx| {
+                                workspace.set_status(status, window, cx)
+                            });
+                        }),
+                );
+            }
+            let settings = workspace.downgrade();
+            let log_out = workspace.downgrade();
+            menu.separator()
+                .item(
+                    PopupMenuItem::new("Settings…").on_click(move |_, window, cx| {
+                        _ = settings.update(cx, |workspace, cx| {
+                            workspace.open_settings(&OpenSettings, window, cx)
+                        });
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("Log out")
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            _ = log_out
+                                .update(cx, |workspace, cx| workspace.confirm_log_out(window, cx));
+                        }),
+                )
+        });
+
+        // Further in, like the room rows below the tabs.
+        div()
+            .w(SIDEBAR_WIDTH)
+            .h(TOP_BAR_HEIGHT)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .px_3()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .child(me)
+            // "Reconnecting…", "Logging out…" and such, under you.
+            .children(
+                self.live_status()
+                    .or(self.logging_out.then(|| "Logging out…".into()))
+                    .map(|status| {
+                        div()
+                            .px_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(status)
+                    }),
+            )
     }
 
     /// The bar of tabs above the room list: all rooms, then one per sort
@@ -936,6 +1084,7 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::find_room))
+            .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::leave_composer))
             .on_action(cx.listener(Self::back_to_composer))
             .size_full()
@@ -968,6 +1117,176 @@ fn news_dot(cx: &App) -> AnyElement {
         .rounded_full()
         .bg(cx.theme().primary)
         .into_any_element()
+}
+
+/// The statuses you can choose, as Rocket.Chat names them.
+const STATUSES: [(UserStatus, &str); 4] = [
+    (UserStatus::Online, "Online"),
+    (UserStatus::Away, "Away"),
+    (UserStatus::Busy, "Busy"),
+    (UserStatus::Offline, "Invisible"),
+];
+
+/// You in the sidebar's bottom bar: a row drawn like the rooms' (GPUI Kit's
+/// sidebar rows: 28 px tall, 8 px in, the accent on hover and while your
+/// menu is open), that a menu can open from, which theirs can't.
+#[derive(IntoElement)]
+struct MeRow {
+    base: Stateful<Div>,
+    icon: Icon,
+    label: String,
+    open: bool,
+}
+
+impl MeRow {
+    fn new(icon: Icon, label: String) -> Self {
+        Self {
+            base: div().id("me"),
+            icon,
+            label,
+            open: false,
+        }
+    }
+}
+
+impl Styled for MeRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl InteractiveElement for MeRow {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl gpui_kit::component::Selectable for MeRow {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+/// So your menu can open from it, as from a button.
+impl DropdownMenu for MeRow {}
+
+impl RenderOnce for MeRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        self.base
+            .w_full()
+            .h_7()
+            .flex()
+            .items_center()
+            .gap_x_2()
+            .p_2()
+            .rounded(ITEM_RADIUS)
+            .text_sm()
+            .cursor_pointer()
+            .hover(|row| {
+                row.bg(theme.sidebar_accent.opacity(0.8))
+                    .text_color(theme.sidebar_accent_foreground)
+            })
+            .when(self.open, |row| {
+                row.bg(theme.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+            })
+            .child(self.icon)
+            .child(div().flex_1().min_w_0().truncate().child(self.label))
+    }
+}
+
+/// The rows of the settings dialog: a label on the left, its control on
+/// the right.
+fn settings_form(settings: &Settings, cx: &App) -> impl IntoElement {
+    let row = |label: &'static str, control: AnyElement| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .py_2()
+            .child(Label::new(label))
+            .child(control)
+    };
+
+    let appearances = [
+        (Appearance::System, "System"),
+        (Appearance::Light, "Light"),
+        (Appearance::Dark, "Dark"),
+    ];
+    let appearance = ButtonGroup::new("appearance")
+        .outline()
+        .small()
+        .children(appearances.iter().map(|(appearance, name)| {
+            Button::new(*name)
+                .label(*name)
+                .selected(settings.appearance == *appearance)
+        }))
+        .on_click(move |clicked, window, cx| {
+            if let Some((appearance, _)) = clicked.first().and_then(|&i| appearances.get(i)) {
+                let appearance = *appearance;
+                Settings::update(window, cx, |settings| settings.appearance = appearance);
+            }
+        });
+
+    let size = settings.font_size;
+    let text_size = div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            Button::new("smaller")
+                .ghost()
+                .small()
+                .icon(IconName::Minus)
+                .disabled(size <= *FONT_SIZES.start())
+                .on_click(|_, window, cx| {
+                    Settings::update(window, cx, |settings| settings.font_size -= 1)
+                }),
+        )
+        .child(div().w(px(48.)).text_center().child(format!("{size} px")))
+        .child(
+            Button::new("larger")
+                .ghost()
+                .small()
+                .icon(IconName::Plus)
+                .disabled(size >= *FONT_SIZES.end())
+                .on_click(|_, window, cx| {
+                    Settings::update(window, cx, |settings| settings.font_size += 1)
+                }),
+        )
+        .child(
+            Button::new("default-size")
+                .ghost()
+                .small()
+                .label("Default")
+                .disabled(size == DEFAULT_FONT_SIZE)
+                .on_click(|_, window, cx| {
+                    Settings::update(window, cx, |settings| {
+                        settings.font_size = DEFAULT_FONT_SIZE
+                    })
+                }),
+        );
+
+    div()
+        .flex()
+        .flex_col()
+        .pb_2()
+        .child(row("Appearance", appearance.into_any_element()))
+        .child(row("Text size", text_size.into_any_element()))
+        .child(
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Changes apply at once and are kept for next time."),
+        )
 }
 
 #[cfg(test)]

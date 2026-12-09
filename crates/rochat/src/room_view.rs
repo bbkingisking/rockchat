@@ -24,6 +24,7 @@ use crate::attachments::{self, Attachments};
 use crate::avatars::Avatars;
 use crate::cache::Cache;
 use crate::room_list::RoomEntry;
+use crate::settings::Settings;
 use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
@@ -141,6 +142,8 @@ pub struct RoomView {
     /// Pictures and files sent in rooms, shared likewise.
     attachments: Entity<Attachments>,
     _attachments_arrive: Subscription,
+    /// The text size changes every row's height.
+    _settings_change: Subscription,
     /// The signed-in user, whose own messages don't need reading.
     my_id: String,
     reading: Reading,
@@ -252,7 +255,13 @@ impl RoomView {
             cx.notify();
         });
 
+        let _settings_change = cx.observe_global::<Settings>(|this, cx| {
+            this.list.remeasure();
+            cx.notify();
+        });
+
         let mut this = Self {
+            _settings_change,
             session,
             cache,
             avatars,
