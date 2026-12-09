@@ -16,7 +16,6 @@ icon_assets!(
         // Room kinds, in the room list and its tabs; all of them, in the tabs.
         Asterisk,
         Hash,
-        Lock,
         AtSign,
         Headset,
         MessageCircle,

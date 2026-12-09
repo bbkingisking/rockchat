@@ -107,39 +107,49 @@ pub fn remove(entries: &mut Vec<RoomEntry>, room_id: &str) {
     entries.retain(|entry| entry.id() != room_id);
 }
 
-/// Which rooms the sidebar shows: all, or one kind.
+/// Which rooms the sidebar shows, picked in its tabs: all, or one sort.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
     All,
-    Kind(RoomKind),
+    /// Rooms of many people, public (channels) or private (groups): the
+    /// server tells them apart, but people mostly don't.
+    Channels,
+    Direct,
+    Livechat,
+    /// Kinds newer than the library.
+    Other,
 }
 
 impl Filter {
-    pub fn shows(self, room: &RoomEntry) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::Kind(kind) => room.subscription.kind == kind,
+    /// The tab a kind of room is under.
+    fn of(kind: RoomKind) -> Self {
+        match kind {
+            RoomKind::Channel | RoomKind::Group => Filter::Channels,
+            RoomKind::Direct => Filter::Direct,
+            RoomKind::Livechat => Filter::Livechat,
+            RoomKind::Unknown => Filter::Other,
         }
+    }
+
+    pub fn shows(self, room: &RoomEntry) -> bool {
+        self == Filter::All || self == Filter::of(room.subscription.kind)
     }
 }
 
-/// The order kinds' tabs come in.
-const KIND_ORDER: [RoomKind; 5] = [
-    RoomKind::Channel,
-    RoomKind::Group,
-    RoomKind::Direct,
-    RoomKind::Livechat,
-    RoomKind::Unknown,
-];
-
-/// The filters worth offering: all, then each kind there are rooms of.
+/// The filters worth offering, in the tabs' order: all, then each one
+/// there are rooms for.
 pub fn filters(rooms: &[RoomEntry]) -> Vec<Filter> {
-    let kinds = KIND_ORDER
-        .into_iter()
-        .filter(|&kind| rooms.iter().any(|room| room.subscription.kind == kind))
-        .map(Filter::Kind);
-    std::iter::once(Filter::All).chain(kinds).collect()
+    [
+        Filter::All,
+        Filter::Channels,
+        Filter::Direct,
+        Filter::Livechat,
+        Filter::Other,
+    ]
+    .into_iter()
+    .filter(|&filter| filter == Filter::All || rooms.iter().any(|room| filter.shows(room)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -181,26 +191,22 @@ mod tests {
     }
 
     #[test]
-    fn filters_only_for_kinds_there_are() {
+    fn filters_only_for_rooms_there_are() {
         let entry = |id, kind| RoomEntry {
             subscription: subscription(id, kind, json!({})),
             last_message_at: None,
         };
-        let rooms = [entry("dm", "d"), entry("general", "c"), entry("team", "c")];
+        let rooms = [entry("dm", "d"), entry("general", "c"), entry("team", "p")];
 
-        // In a fixed order, not the rooms' order; no tab for groups.
+        // In a fixed order, not the rooms'; no omnichannel tab.
         assert_eq!(
             filters(&rooms),
-            [
-                Filter::All,
-                Filter::Kind(RoomKind::Channel),
-                Filter::Kind(RoomKind::Direct)
-            ]
+            [Filter::All, Filter::Channels, Filter::Direct]
         );
         let shown = |filter: Filter| rooms.iter().filter(|r| filter.shows(r)).count();
         assert_eq!(shown(Filter::All), 3);
-        assert_eq!(shown(Filter::Kind(RoomKind::Channel)), 2);
-        assert_eq!(shown(Filter::Kind(RoomKind::Group)), 0);
+        assert_eq!(shown(Filter::Channels), 2, "public and private alike");
+        assert_eq!(shown(Filter::Direct), 1);
     }
 
     #[test]

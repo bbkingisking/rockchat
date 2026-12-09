@@ -480,8 +480,8 @@ impl Workspace {
             .child(div().flex_1().min_h_0().child(sidebar))
     }
 
-    /// The bar of tabs above the room list: all rooms, then one per kind,
-    /// as icons. A rounded box like the composer's, as wide as the rooms.
+    /// The bar of tabs above the room list: all rooms, then one per sort
+    /// there are rooms of, as icons. A rounded box like the composer's, as wide as the rooms.
     fn tabs(
         &self,
         filters: &[Filter],
@@ -492,7 +492,10 @@ impl Workspace {
         let tabs = filters.iter().map(|&filter| {
             let (icon, name) = match filter {
                 Filter::All => (IconName::Asterisk, "All rooms"),
-                Filter::Kind(kind) => (kind_icon(kind), kind_name(kind)),
+                Filter::Channels => (IconName::Hash, "Channels"),
+                Filter::Direct => (kind_icon(RoomKind::Direct), "Direct messages"),
+                Filter::Livechat => (kind_icon(RoomKind::Livechat), "Omnichannel"),
+                Filter::Other => (kind_icon(RoomKind::Unknown), "Other rooms"),
             };
             let selected = filter == current;
             div()
@@ -641,21 +644,10 @@ impl Render for Workspace {
 
 /// What kind of room it is, at a glance: `#` for a public channel, a
 /// padlock for a private group, `@` for a direct message.
-/// A kind of room's name, for its tab's tooltip.
-fn kind_name(kind: RoomKind) -> &'static str {
-    match kind {
-        RoomKind::Channel => "Channels",
-        RoomKind::Group => "Private groups",
-        RoomKind::Direct => "Direct messages",
-        RoomKind::Livechat => "Omnichannel",
-        RoomKind::Unknown => "Other rooms",
-    }
-}
-
 fn kind_icon(kind: RoomKind) -> IconName {
     match kind {
-        RoomKind::Channel => IconName::Hash,
-        RoomKind::Group => IconName::Lock,
+        // Public or private: told apart elsewhere, not in the sidebar.
+        RoomKind::Channel | RoomKind::Group => IconName::Hash,
         RoomKind::Direct => IconName::AtSign,
         RoomKind::Livechat => IconName::Headset,
         // A kind the library doesn't know.
