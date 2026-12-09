@@ -17,6 +17,10 @@ use rocketchat_api::{Realtime, Session};
 use crate::room_list::RoomEntry;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
+use crate::workspace::TOP_BAR_HEIGHT;
+
+/// Message text's line height: Cinny's, a little looser than the default.
+const LINE_HEIGHT: Pixels = px(22.);
 
 /// How many messages to fetch at a time.
 const PAGE: u32 = 50;
@@ -328,12 +332,13 @@ impl RoomView {
 impl Render for RoomView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = div()
+            .h(TOP_BAR_HEIGHT)
+            .flex_none()
             .px_4()
-            .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
             .flex()
-            .items_baseline()
+            .items_center()
             .gap_2()
             .child(
                 div()
@@ -454,16 +459,22 @@ fn message_row(message: &Message, previous: Option<&Message>, cx: &App) -> AnyEl
             .text_color(muted)
             .child("Message removed")
             .into_any_element(),
-        Body::Text { text, edited } => div()
-            .flex()
-            .flex_wrap()
-            .items_baseline()
-            .gap_x_1()
-            .child(text.to_owned())
-            .when(edited, |row| {
-                row.child(div().text_xs().text_color(muted).child("(edited)"))
-            })
-            .into_any_element(),
+        Body::Text {
+            text,
+            edited: false,
+        } => div().child(text.to_owned()).into_any_element(),
+        // "(edited)" follows the text, in grey, wrapping along with it.
+        Body::Text { text, edited: true } => {
+            let all = format!("{text} (edited)");
+            let note = text.len() + 1..all.len();
+            let grey = HighlightStyle {
+                color: Some(muted),
+                ..Default::default()
+            };
+            StyledText::new(all)
+                .with_highlights([(note, grey)])
+                .into_any_element()
+        }
     };
 
     let header = !previous.is_some_and(|previous| timeline::continues(previous, message));
@@ -471,6 +482,7 @@ fn message_row(message: &Message, previous: Option<&Message>, cx: &App) -> AnyEl
 
     div()
         .px_4()
+        .line_height(LINE_HEIGHT)
         .when(header, |row| {
             row.pt_2().child(
                 div()

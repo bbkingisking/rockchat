@@ -25,6 +25,13 @@ pub struct LoggedOut {
 
 impl EventEmitter<LoggedOut> for Workspace {}
 
+/// Width of the room list.
+const SIDEBAR_WIDTH: Pixels = px(256.);
+
+/// Height of the bars along the top of the room list and the open room,
+/// so their dividing lines meet.
+pub const TOP_BAR_HEIGHT: Pixels = px(54.);
+
 /// The room list, as far as we've got fetching it.
 enum Rooms {
     Loading,
@@ -264,7 +271,8 @@ impl Workspace {
             .map(|room| self.room_item(room, open_id.as_deref() == Some(room.id()), cx))
             .collect();
 
-        Sidebar::new("rooms")
+        let sidebar = Sidebar::new("rooms")
+            .w(SIDEBAR_WIDTH)
             .child(SidebarMenu::new().children(items))
             .footer(
                 SidebarFooter::new().child(
@@ -293,7 +301,36 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _, _, cx| this.log_out(cx))),
                         ),
                 ),
-            )
+            );
+
+        // The server's name on top, in a bar as tall as the open room's.
+        let server = self.session.client().server();
+        let server = server
+            .split_once("://")
+            .map_or(server, |(_, host)| host)
+            .trim_end_matches('/')
+            .to_owned();
+        let top_bar = div()
+            .w(SIDEBAR_WIDTH)
+            .h(TOP_BAR_HEIGHT)
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_3()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_b_1()
+            .border_color(cx.theme().sidebar_border)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(server);
+
+        div()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(top_bar)
+            // The sidebar takes the full height of its parent: this one, below the bar.
+            .child(div().flex_1().min_h_0().child(sidebar))
     }
 
     fn room_item(&self, room: &RoomEntry, open: bool, cx: &mut Context<Self>) -> SidebarMenuItem {

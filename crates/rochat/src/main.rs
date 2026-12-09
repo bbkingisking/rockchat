@@ -2,6 +2,7 @@ mod login;
 mod room_list;
 mod room_view;
 mod saved_session;
+mod theme;
 mod timeline;
 mod tokio_bridge;
 mod workspace;
@@ -30,7 +31,8 @@ struct Rochat {
 
 impl Rochat {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // `init` starts in light mode; switch to whatever the OS uses right now...
+        // `init` starts in light mode; switch to whatever the OS uses right now
+        // (this is also when our theme for that mode is applied)...
         Theme::sync_system_appearance(Some(window), cx);
 
         // ...and follow it whenever the OS setting changes.
@@ -126,6 +128,8 @@ fn main() {
         .run(|cx| {
             // Sets up themes and component state; must run before any window opens.
             init(cx);
+            // Our colours, for when the window picks light or dark.
+            theme::install(cx);
 
             // Wraps our view in a `Root`, which hosts dialogs and notifications.
             open_window(WindowOptions::default(), cx, |window, cx| {
