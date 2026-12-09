@@ -438,6 +438,7 @@ impl Workspace {
                 // Many a minute on a big server; redraw only when someone
                 // came online or left it.
                 if self.online.apply(presence) {
+                    self.show_presence_in_header(cx);
                     cx.notify();
                 }
                 return;
@@ -502,6 +503,7 @@ impl Workspace {
                     Ok(everyone) => {
                         log::debug!("presence from the server: {} people around", everyone.len());
                         this.online.replace(everyone);
+                        this.show_presence_in_header(cx);
                     }
                     Err(error) => log::warn!("couldn't fetch who's online: {error}"),
                 }
@@ -613,13 +615,10 @@ impl Workspace {
                 cx,
             )
         }));
+        self.show_presence_in_header(cx);
         cx.notify();
     }
 
-    /// The open room's view, if `room_id` is the open room.
-    /// Opens the room finder: GPUI Kit's command palette in a dialog,
-    /// listing what `room_list::find` matches. Enter opens the room, Escape
-    /// clears what's typed, then closes it.
     /// The settings, in a dialog. Each change shows and is saved at once.
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
@@ -693,6 +692,9 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the room finder: GPUI Kit's command palette in a dialog,
+    /// listing what `room_list::find` matches. Enter opens the room, Escape
+    /// clears what's typed, then closes it.
     fn find_room(&mut self, _: &FindRoom, window: &mut Window, cx: &mut Context<Self>) {
         let Rooms::Loaded(rooms) = &self.rooms else {
             return;
@@ -802,6 +804,23 @@ impl Workspace {
         }
     }
 
+    /// Whether a room's @ is green: a DM whose other person is online.
+    fn is_online(&self, room: &RoomEntry) -> bool {
+        room.subscription.kind == RoomKind::Direct
+            && self
+                .online
+                .in_direct(&room.subscription.name, &self.user.username)
+    }
+
+    /// Tells the open room's header whether its person is online.
+    fn show_presence_in_header(&self, cx: &mut Context<Self>) {
+        if let Some(view) = &self.open {
+            let online = self.is_online(view.read(cx).room());
+            view.update(cx, |view, cx| view.set_online(online, cx));
+        }
+    }
+
+    /// The open room's view, if `room_id` is the open room.
     fn open_view(&self, room_id: &str, cx: &App) -> Option<Entity<RoomView>> {
         self.open
             .clone()
@@ -1109,10 +1128,7 @@ impl Workspace {
 
         let kind = room.subscription.kind;
         // A DM's @ turns green while the other person is online.
-        let online = kind == RoomKind::Direct
-            && self
-                .online
-                .in_direct(&room.subscription.name, &self.user.username);
+        let online = self.is_online(room);
         let icon =
             Icon::new(kind_icon(kind)).when(online, |icon| icon.text_color(cx.theme().green));
 
@@ -1216,7 +1232,7 @@ impl Render for Workspace {
 
 /// What kind of room it is, at a glance: `#` for a public channel, a
 /// padlock for a private group, `@` for a direct message.
-fn kind_icon(kind: RoomKind) -> IconName {
+pub fn kind_icon(kind: RoomKind) -> IconName {
     match kind {
         // Public or private: told apart elsewhere, not in the sidebar.
         RoomKind::Channel | RoomKind::Group => IconName::Hash,

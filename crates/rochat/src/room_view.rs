@@ -29,7 +29,7 @@ use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
 use crate::uploads::{self, Pending};
-use crate::workspace::TOP_BAR_HEIGHT;
+use crate::workspace::{TOP_BAR_HEIGHT, kind_icon};
 
 actions!(
     room_view,
@@ -148,6 +148,9 @@ pub struct RoomView {
     my_id: String,
     reading: Reading,
     room: RoomEntry,
+    /// For a DM: whether the other person is online, which turns the
+    /// header's @ green. Kept up to date by the workspace.
+    online: bool,
     /// The connection the room is followed on, if any; see [`Drop`].
     realtime: Option<Realtime>,
     following: Following,
@@ -271,6 +274,7 @@ impl RoomView {
             my_id,
             reading: Reading::Idle,
             room,
+            online: false,
             realtime,
             following,
             messages,
@@ -796,6 +800,18 @@ impl RoomView {
         }
     }
 
+    /// The workspace says whether the DM's other person is online.
+    pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
+        if self.online != online {
+            self.online = online;
+            cx.notify();
+        }
+    }
+
+    pub fn room(&self) -> &RoomEntry {
+        &self.room
+    }
+
     pub fn room_id(&self) -> &str {
         self.room.id()
     }
@@ -1014,6 +1030,12 @@ impl Render for RoomView {
             .flex()
             .items_center()
             .gap_2()
+            // The room's kind, as in the sidebar: # or @, in the name's
+            // colour, or green while a DM's person is online.
+            .child(
+                Icon::new(kind_icon(self.room.subscription.kind))
+                    .when(self.online, |icon| icon.text_color(cx.theme().green)),
+            )
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
