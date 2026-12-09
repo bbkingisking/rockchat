@@ -19,7 +19,7 @@ pub fn install(cx: &mut App) {
         // Built in and tested, so this shouldn't happen; GPUI Kit's own
         // themes stay in use if it does.
         Err(error) => {
-            eprintln!("couldn't read the built-in themes: {error}");
+            log::warn!("couldn't read the built-in themes: {error}");
             return;
         }
     };

@@ -1,4 +1,5 @@
 mod avatars;
+mod cache;
 mod icons;
 mod login;
 mod presence;
@@ -125,6 +126,10 @@ impl Render for Rochat {
 }
 
 fn main() {
+    // Problems are printed by default; `RUST_LOG=rochat=debug` shows what
+    // the app is doing too (where rooms and pictures come from, syncs...).
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("rochat=info"))
+        .init();
     // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
     gpui_kit::application()
         .with_assets(icons::AppAssets)

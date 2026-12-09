@@ -20,6 +20,7 @@ use rocketchat_api::room::RoomKind;
 use rocketchat_api::{Realtime, Session};
 
 use crate::avatars::Avatars;
+use crate::cache::Cache;
 use crate::room_list::RoomEntry;
 use crate::theme;
 use crate::timeline::{self, Body, Place};
@@ -120,6 +121,8 @@ enum Reading {
 
 pub struct RoomView {
     session: Session,
+    /// The room's stored messages: shown at once, kept up to date.
+    cache: Rc<Cache>,
     /// Everyone's pictures, shared with the rest of the workspace.
     avatars: Entity<Avatars>,
     _avatars_arrive: Subscription,
@@ -141,14 +144,17 @@ pub struct RoomView {
     outbox: Outbox,
     _composer_events: Subscription,
     _window_activation: Subscription,
-    /// Fetching the latest messages again after a reconnect, quietly.
+    /// Bringing what's shown up to date (after opening from the cache, or
+    /// a reconnect), quietly.
     _catch_up: Option<Task<()>>,
 }
 
 impl RoomView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         session: Session,
         realtime: Option<Realtime>,
+        cache: Rc<Cache>,
         avatars: Entity<Avatars>,
         my_id: String,
         room: RoomEntry,
@@ -168,9 +174,24 @@ impl RoomView {
             }
         });
 
-        let messages = Messages::Loading {
-            _task: Self::fetch_latest(session.clone(), &room, cx),
-            early: Vec::new(),
+        // Stored: show them now, bring them up to date below. Else fetch.
+        let stored = cache.latest(room.id(), PAGE);
+        let from_cache = !stored.is_empty();
+        match stored.len() {
+            0 => log::debug!("room {}: nothing stored, fetching", room.name()),
+            n => log::debug!("room {}: showing {n} messages from the cache", room.name()),
+        }
+        let messages = if from_cache {
+            list.reset(stored.len() + 1);
+            Messages::Loaded {
+                messages: Rc::new(stored),
+                older: Older::More,
+            }
+        } else {
+            Messages::Loading {
+                _task: Self::fetch_latest(session.clone(), &room, cx),
+                early: Vec::new(),
+            }
         };
         let following = match &realtime {
             Some(realtime) => Following::Starting {
@@ -205,6 +226,7 @@ impl RoomView {
 
         let mut this = Self {
             session,
+            cache,
             avatars,
             _avatars_arrive,
             my_id,
@@ -220,6 +242,10 @@ impl RoomView {
             _window_activation,
             _catch_up: None,
         };
+        if from_cache {
+            this.want_avatars(cx);
+            this._catch_up = Some(this.sync(cx));
+        }
         // Opening a room is reading it.
         if this.room.has_news() {
             this.mark_read(cx);
@@ -245,7 +271,7 @@ impl RoomView {
                         match result {
                             // Not worth interrupting anyone for: the room
                             // just keeps its marker until next time.
-                            Err(error) => eprintln!("couldn't mark the room read: {error}"),
+                            Err(error) => log::warn!("couldn't mark the room read: {error}"),
                             Ok(()) if again => this.mark_read(cx),
                             Ok(()) => {}
                         }
@@ -383,10 +409,7 @@ impl RoomView {
         }
     }
 
-    /// After a reconnect: fetches the latest messages and merges them in,
-    /// to fill in what came while the connection was down. Nothing visible
-    /// changes but the new messages. (Should more than a page have come,
-    /// the older ones stay missing until the room is reopened.)
+    /// After a reconnect: fills in what came while the connection was down.
     pub fn catch_up(&mut self, cx: &mut Context<Self>) {
         match &self.messages {
             Messages::Loaded { .. } => {}
@@ -395,26 +418,96 @@ impl RoomView {
             // A good moment to try again.
             Messages::Failed(_) => return self.load(cx),
         }
+        self._catch_up = Some(self.sync(cx));
+    }
+
+    /// Brings what's shown (and stored) up to date: asks the server what
+    /// changed since the stored room's last sync. Nothing visible changes
+    /// but what's new. With nothing stored to sync from, merges in the
+    /// latest page instead (should more than a page have come, the older
+    /// ones stay missing until the room is reopened).
+    fn sync(&self, cx: &mut Context<Self>) -> Task<()> {
         let session = self.session.clone();
         let room_id = self.room.id().to_owned();
         let kind = self.room.subscription.kind;
-        self._catch_up = Some(cx.spawn(async move |this, cx| {
-            let result =
-                tokio_bridge::run(async move { session.history(&room_id, kind, PAGE, None).await })
+        let name = self.room.name().to_owned();
+        let Some(since) = self.cache.stored_room(&room_id).synced_at else {
+            log::debug!("room {name}: nothing to sync from, merging the latest page");
+            return cx.spawn(async move |this, cx| {
+                let result =
+                    tokio_bridge::run(
+                        async move { session.history(&room_id, kind, PAGE, None).await },
+                    )
                     .await;
+                _ = this.update(cx, |this, cx| match result {
+                    Ok(page) => {
+                        this.take_in(page);
+                        this.want_avatars(cx);
+                        cx.notify();
+                    }
+                    // What's shown stays; the next reconnect tries again.
+                    Err(error) => log::warn!("couldn't catch up on the room: {error}"),
+                });
+            });
+        };
+        log::debug!("room {name}: asking the server what changed since {since}");
+        cx.spawn(async move |this, cx| {
+            let id = room_id.clone();
+            let result =
+                tokio_bridge::run(async move { session.sync_messages(&id, since).await }).await;
             _ = this.update(cx, |this, cx| match result {
-                Ok(page) => {
-                    // Oldest first, so each lands after the one before.
-                    for message in page.into_iter().rev() {
-                        this.apply(message);
+                // Never seen on a real server; if it happens, start afresh
+                // rather than leave a gap.
+                Ok(changes) if changes.more => {
+                    log::warn!("room {name}: the server held changes back; starting afresh");
+                    this.cache.forget_room(&room_id);
+                    this.load(cx);
+                }
+                Ok(changes) => {
+                    log::debug!(
+                        "room {name}: {} updated, {} deleted since then",
+                        changes.updated.len(),
+                        changes.deleted.len()
+                    );
+                    let newest = changes
+                        .updated
+                        .iter()
+                        .filter_map(|m| m.updated_at)
+                        .chain(changes.deleted.iter().map(|d| d.deleted_at))
+                        .max();
+                    for deleted in &changes.deleted {
+                        this.on_message_deleted(&deleted.id, cx);
+                    }
+                    this.take_in(changes.updated);
+                    if let Some(newest) = newest {
+                        this.cache.synced(&room_id, newest);
                     }
                     this.want_avatars(cx);
                     cx.notify();
                 }
-                // What's shown stays; the next reconnect tries again.
-                Err(error) => eprintln!("couldn't catch up on the room: {error}"),
+                Err(error) => log::warn!("couldn't bring the room up to date: {error}"),
             });
-        }));
+        })
+    }
+
+    /// Messages that arrived or changed: stored, and shown if they belong in
+    /// what's loaded. Older than the oldest loaded: that's not on screen,
+    /// and the cache decides whether it keeps them.
+    fn take_in(&mut self, mut messages: Vec<Message>) {
+        self.cache.merge(self.room.id(), &messages);
+        let Messages::Loaded {
+            messages: loaded, ..
+        } = &self.messages
+        else {
+            return;
+        };
+        let oldest = loaded.first().map(|m| m.sent_at);
+        messages.retain(|m| oldest.is_none_or(|oldest| m.sent_at >= oldest));
+        // Oldest first, so each lands after the one before.
+        messages.sort_by_key(|m| m.sent_at);
+        for message in messages {
+            self.apply(message);
+        }
     }
 
     /// Asks for the pictures of everyone who wrote in what's loaded. Those
@@ -440,7 +533,7 @@ impl RoomView {
         match &mut self.messages {
             Messages::Loading { early, .. } => early.push(message),
             Messages::Loaded { .. } => {
-                self.apply(message);
+                self.take_in(vec![message]);
                 self.want_avatars(cx);
                 cx.notify();
             }
@@ -459,6 +552,7 @@ impl RoomView {
 
     /// A message was deleted outright (not just left as a placeholder).
     pub fn on_message_deleted(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        self.cache.remove_message(message_id);
         let Messages::Loaded { messages, .. } = &mut self.messages else {
             return;
         };
@@ -524,8 +618,15 @@ impl RoomView {
                 };
                 this.messages = match result {
                     Ok(mut messages) => {
+                        log::debug!(
+                            "room {}: fetched the latest {} from the server",
+                            this.room.name(),
+                            messages.len()
+                        );
                         // The server sends newest first; the list wants oldest first.
                         messages.reverse();
+                        // A fresh start for the stored copy too.
+                        this.cache.replace_room(this.room.id(), &messages);
                         this.list.reset(messages.len() + 1);
                         Messages::Loaded {
                             messages: Rc::new(messages),
@@ -537,9 +638,7 @@ impl RoomView {
                     }
                 };
                 // Those the history already had are simply replaced.
-                for message in early {
-                    this.apply(message);
-                }
+                this.take_in(early);
                 this.want_avatars(cx);
                 cx.notify();
             });
@@ -557,8 +656,31 @@ impl RoomView {
         };
 
         let before = oldest.sent_at;
-        let session = self.session.clone();
         let room_id = self.room.id().to_owned();
+        // From the disk if it has them: no waiting, no network.
+        let stored = self.cache.before(&room_id, before, PAGE);
+        if !stored.is_empty() {
+            log::debug!(
+                "room {}: {} older from the cache",
+                self.room.name(),
+                stored.len()
+            );
+            self.prepend(stored);
+            self.want_avatars(cx);
+            return cx.notify();
+        }
+        if self.cache.stored_room(&room_id).at_start {
+            log::debug!(
+                "room {}: the cache says this is the start",
+                self.room.name()
+            );
+            *older = Older::Start;
+            self.list.remeasure_items(0..1);
+            return cx.notify();
+        }
+
+        log::debug!("room {}: fetching older from the server", self.room.name());
+        let session = self.session.clone();
         let kind = self.room.subscription.kind;
         let task = cx.spawn(async move |this, cx| {
             let result = tokio_bridge::run(async move {
@@ -567,25 +689,26 @@ impl RoomView {
             .await;
 
             _ = this.update(cx, |this, cx| {
-                let Messages::Loaded { messages, older } = &mut this.messages else {
-                    return;
-                };
                 match result {
-                    // The library's promise: empty means nothing older.
-                    Ok(page) if page.is_empty() => *older = Older::Start,
                     Ok(mut page) => {
-                        let count = page.len();
+                        // The library's promise: empty means nothing older.
+                        // The cache notes that too.
                         page.reverse();
-                        page.extend(messages.iter().cloned());
-                        *messages = Rc::new(page);
-                        *older = Older::More;
-                        // New rows go in just below row 0. The list keeps
-                        // its place, so what you're reading doesn't move.
-                        this.list.splice(1..1, count);
+                        this.cache.add_older(this.room.id(), &page);
+                        if page.is_empty() {
+                            if let Messages::Loaded { older, .. } = &mut this.messages {
+                                *older = Older::Start;
+                            }
+                        } else {
+                            this.prepend(page);
+                        }
                     }
                     Err(error) => {
-                        *older =
-                            Older::Failed(format!("Couldn't load older messages: {error}").into())
+                        if let Messages::Loaded { older, .. } = &mut this.messages {
+                            *older = Older::Failed(
+                                format!("Couldn't load older messages: {error}").into(),
+                            );
+                        }
                     }
                 }
                 // Row 0 now says something else.
@@ -599,6 +722,22 @@ impl RoomView {
         };
         self.list.remeasure_items(0..1);
         cx.notify();
+    }
+
+    /// Puts a page of older messages (oldest first) above what's loaded.
+    fn prepend(&mut self, mut page: Vec<Message>) {
+        let Messages::Loaded { messages, older } = &mut self.messages else {
+            return;
+        };
+        let count = page.len();
+        page.extend(messages.iter().cloned());
+        *messages = Rc::new(page);
+        *older = Older::More;
+        // New rows go in just below row 0. The list keeps its place, so
+        // what you're reading doesn't move.
+        self.list.splice(1..1, count);
+        // Row 0 now says something else.
+        self.list.remeasure_items(0..1);
     }
 
     fn retry_older(&mut self, cx: &mut Context<Self>) {

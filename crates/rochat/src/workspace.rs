@@ -7,6 +7,7 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarM
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -16,6 +17,7 @@ use rocketchat_api::user::User;
 use rocketchat_api::{Events, Realtime, Session};
 
 use crate::avatars::Avatars;
+use crate::cache::{self, Cache};
 use crate::presence::Online;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::RoomView;
@@ -97,6 +99,9 @@ pub struct Workspace {
     logging_out: bool,
     /// Who's online, for the DM rows.
     online: Online,
+    /// What's kept on disk between runs; shared with the avatars and rooms.
+    cache: Rc<Cache>,
+    _open_cache: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
     _log_out: Option<Task<()>>,
@@ -113,7 +118,9 @@ impl Workspace {
         let live = Live::Connecting {
             _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
         };
-        let avatars = cx.new(|_| Avatars::new(session.clone()));
+        // Opens in the background; until then, everything comes from the network.
+        let cache = Rc::new(Cache::default());
+        let avatars = cx.new(|_| Avatars::new(session.clone(), cache.clone()));
         let mut this = Self {
             session,
             user,
@@ -125,12 +132,44 @@ impl Workspace {
             notice,
             logging_out: false,
             online: Online::default(),
+            cache,
+            _open_cache: None,
             _load_rooms: None,
             _load_presence: None,
             _log_out: None,
         };
         this.load_rooms(cx);
+        this._open_cache = Some(this.open_cache(cx));
         this
+    }
+
+    /// Opens the cache off the main thread (unlocking it takes a moment),
+    /// then shows the stored room list if the fresh one isn't in yet.
+    fn open_cache(&self, cx: &mut Context<Self>) -> Task<()> {
+        let server = self.session.client().server().to_owned();
+        let user_id = self.user.id.clone();
+        let token = self.session.credentials().auth_token.clone();
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move { cache::open(&server, &user_id, &token) })
+                .await;
+            _ = this.update(cx, |this, cx| match opened {
+                Ok(opened) => {
+                    this.cache.set(opened);
+                    if let Rooms::Loading = this.rooms
+                        && let Some(rooms) = this.cache.room_list()
+                    {
+                        log::debug!(
+                            "showing {} rooms from the cache until the fresh list",
+                            rooms.len()
+                        );
+                        this.rooms = Rooms::Loaded(rooms);
+                        cx.notify();
+                    }
+                }
+                Err(error) => log::warn!("no cache this time: {error}"),
+            });
+        })
     }
 
     /// Opens the realtime connection and follows the room list. If that
@@ -148,7 +187,7 @@ impl Workspace {
                 realtime.subscribe_room_list().await?;
                 // Without it the app still works, just with no green @s.
                 if let Err(error) = realtime.subscribe_presence().await {
-                    eprintln!("couldn't follow who's online: {error}");
+                    log::warn!("couldn't follow who's online: {error}");
                 }
                 Ok::<_, rocketchat_api::Error>((realtime, events))
             })
@@ -299,10 +338,11 @@ impl Workspace {
             let result = tokio_bridge::run(async move { session.presence().await }).await;
             _ = this.update(cx, |this, cx| match result {
                 Ok(everyone) => {
+                    log::debug!("presence from the server: {} people around", everyone.len());
                     this.online.replace(everyone);
                     cx.notify();
                 }
-                Err(error) => eprintln!("couldn't fetch who's online: {error}"),
+                Err(error) => log::warn!("couldn't fetch who's online: {error}"),
             });
         }));
     }
@@ -321,11 +361,14 @@ impl Workspace {
             _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((subscriptions, rooms)) => {
-                        this.rooms = Rooms::Loaded(room_list::build(subscriptions, &rooms));
+                        let rooms = room_list::build(subscriptions, &rooms);
+                        log::debug!("fresh room list from the server: {} rooms", rooms.len());
+                        this.cache.save_room_list(&rooms);
+                        this.rooms = Rooms::Loaded(rooms);
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
                     Err(error) => match this.rooms {
-                        Rooms::Loaded(_) => eprintln!("couldn't refresh the rooms: {error}"),
+                        Rooms::Loaded(_) => log::warn!("couldn't refresh the rooms: {error}"),
                         Rooms::Loading | Rooms::Failed(_) => {
                             this.rooms =
                                 Rooms::Failed(format!("Couldn't load rooms: {error}").into());
@@ -353,6 +396,7 @@ impl Workspace {
             RoomView::new(
                 session,
                 realtime,
+                self.cache.clone(),
                 self.avatars.clone(),
                 self.user.id.clone(),
                 room,
@@ -414,7 +458,12 @@ impl Workspace {
 
         let session = self.session.clone();
         let server = session.client().server().to_owned();
+        // Closed now, so nothing more is written; deleted below.
+        let cache = self.cache.take_for_deletion();
         self._log_out = Some(cx.spawn(async move |this, cx| {
+            if let Some(cache) = cache {
+                cx.background_spawn(async move { cache.run() }).await;
+            }
             let on_server = tokio_bridge::run(async move { session.logout().await }).await;
             let on_device = cx
                 .background_spawn(async move { SavedSession::delete(&server) })

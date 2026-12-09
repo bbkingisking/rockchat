@@ -6,12 +6,12 @@
 //! last message was sent. Join the two on the room ID.
 
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::timestamp;
 
 /// The kind of room, sent as `t`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum RoomKind {
     /// A public channel.
     #[serde(rename = "c")]
@@ -31,7 +31,7 @@ pub enum RoomKind {
 }
 
 /// The current user's membership in one room: what a sidebar entry shows.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Subscription {
     /// The room's ID (`rid`). Use it for everything about the room itself.
     #[serde(rename = "rid")]
@@ -69,7 +69,7 @@ impl Subscription {
 }
 
 /// A room itself, shared by everyone in it. Only what a subscription lacks.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Room {
     #[serde(rename = "_id")]
     pub id: String,
@@ -197,5 +197,24 @@ mod tests {
             serde_json::from_value(json!({ "rid": "x", "t": "v", "name": "call" })).unwrap();
 
         assert_eq!(room.kind, RoomKind::Unknown);
+    }
+
+    #[test]
+    fn survives_storing() {
+        let subscription: Subscription = serde_json::from_value(json!({
+            "rid": "r", "t": "d", "name": "bob", "fname": "Bob", "unread": 2,
+            "ls": "2026-01-01T00:00:00.000Z", "open": false, "f": true
+        }))
+        .unwrap();
+        let stored = serde_json::to_string(&subscription).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Subscription>(&stored).unwrap(),
+            subscription
+        );
+
+        let room: Room =
+            serde_json::from_value(json!({ "_id": "r", "t": "x", "lm": null })).unwrap();
+        let stored = serde_json::to_string(&room).unwrap();
+        assert_eq!(serde_json::from_str::<Room>(&stored).unwrap(), room);
     }
 }

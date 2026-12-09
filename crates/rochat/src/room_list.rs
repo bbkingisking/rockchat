@@ -7,7 +7,8 @@ use rocketchat_api::room::{Room, RoomKind, Subscription};
 
 /// One room as the sidebar sees it: the user's subscription to it, plus
 /// when its last message was sent (from the room itself).
-#[derive(Debug, Clone)]
+/// Stored as JSON in the cache, hence `Serialize`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RoomEntry {
     pub subscription: Subscription,
     pub last_message_at: Option<Timestamp>,

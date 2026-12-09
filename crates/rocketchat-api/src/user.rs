@@ -1,10 +1,10 @@
 //! Users, as Rocket.Chat returns them in many responses.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A Rocket.Chat user. Only the fields we use; serde ignores the rest of the JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct User {
     /// Server-assigned ID, sent as `_id` (a MongoDB convention).
     #[serde(rename = "_id")]

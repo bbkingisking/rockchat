@@ -1,18 +1,21 @@
 //! Messages in a room.
 
 use jiff::Timestamp;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::timestamp;
 use crate::user::User;
 
-/// One message, as `*.history` and (later) realtime send it.
+/// One message, as `*.history` and realtime send it.
+///
+/// Serializes back to the same shape (with ISO dates), so a stored copy
+/// reads in again like one from the server.
 ///
 /// Only the basics are parsed. Things this library doesn't handle yet
 /// (attachments, system events, threads) are kept as markers, so a client can
 /// at least show that something is there.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Message {
     #[serde(rename = "_id")]
     pub id: String,
@@ -46,9 +49,10 @@ pub struct Message {
     /// For a reply in a thread: the ID of the thread's first message.
     #[serde(rename = "tmid")]
     pub thread_id: Option<String>,
-    /// Files, images, link previews, quotes... Only counted for now.
+    /// Files, images, link previews, quotes... Kept as sent, so a stored
+    /// message keeps them; only counted for now.
     #[serde(default)]
-    attachments: Vec<IgnoredAny>,
+    attachments: Vec<Value>,
 }
 
 impl Message {
@@ -125,6 +129,24 @@ impl From<SyncResult> for MessageChanges {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn survives_storing() {
+        // Realtime's shape (EJSON dates), with everything optional set.
+        let message: Message = serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "msg": "hi", "t": "uj", "tmid": "t",
+            "ts": { "$date": 1481287851555_i64 },
+            "_updatedAt": { "$date": 1481287851999_i64 },
+            "editedAt": { "$date": 1481287851777_i64 },
+            "u": { "_id": "u", "username": "alice", "name": "Alice" },
+            "attachments": [{ "title": "photo.png" }]
+        }))
+        .unwrap();
+        let stored = serde_json::to_string(&message).unwrap();
+        let back: Message = serde_json::from_str(&stored).unwrap();
+        assert_eq!(back, message);
+        assert_eq!(back.attachment_count(), 1);
+    }
 
     #[test]
     fn parses_sync_example() {
