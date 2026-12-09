@@ -136,6 +136,8 @@ fn main() {
         .run(|cx| {
             // Sets up themes and component state; must run before any window opens.
             init(cx);
+            // Ours after GPUI Kit's, so ours win where both bind a key.
+            workspace::bind_keys(cx);
             // Our colours, for when the window picks light or dark.
             theme::install(cx);
 

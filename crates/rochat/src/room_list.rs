@@ -153,6 +153,72 @@ pub fn filters(rooms: &[RoomEntry]) -> Vec<Filter> {
     .collect()
 }
 
+/// The rooms that match what was typed in the room finder, best first. A
+/// room matches if the typed letters appear in its name in order, not
+/// necessarily together ("gm" finds "Grace Miller"); for a DM, its
+/// username counts too. Ties keep the given order (latest activity first),
+/// as does an empty query, which matches everything.
+pub fn find(rooms: &[RoomEntry], query: &str) -> Vec<RoomEntry> {
+    let query: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() {
+        return rooms.to_vec();
+    }
+    let mut found: Vec<(i32, &RoomEntry)> = rooms
+        .iter()
+        .filter_map(|room| {
+            let display = score(room.name(), &query);
+            let username = score(&room.subscription.name, &query);
+            display.max(username).map(|score| (score, room))
+        })
+        .collect();
+    // Stable: equal scores stay in activity order.
+    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    found.into_iter().map(|(_, room)| room.clone()).collect()
+}
+
+/// How well `query` (lowercase, no spaces) matches `text`: `None` if its
+/// letters don't all appear in order. Letters that start a word, or follow
+/// the one before, count for more, so "gm" ranks "Grace Miller" above
+/// "Programming".
+fn score(text: &str, query: &[char]) -> Option<i32> {
+    let text: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let starts_word = |i: usize| i == 0 || !text[i - 1].is_alphanumeric();
+    // Whether query[q..] appears in order in text[from..].
+    let rest_fits = |q: usize, from: usize| {
+        let mut letters = text[from..].iter();
+        query[q..].iter().all(|c| letters.any(|t| t == c))
+    };
+
+    let mut total = 0;
+    let mut at = 0;
+    let mut previous: Option<usize> = None;
+    for (q, &c) in query.iter().enumerate() {
+        let first = (at..text.len()).find(|&i| text[i] == c)?;
+        // A later start of a word beats the first match, if the rest of
+        // the query still fits after it.
+        let chosen = (first..text.len())
+            .find(|&i| text[i] == c && starts_word(i) && rest_fits(q + 1, i + 1))
+            .unwrap_or(first);
+        total += 1;
+        if starts_word(chosen) {
+            total += 8;
+        }
+        if previous.is_some_and(|p| p + 1 == chosen) {
+            total += 5;
+        }
+        if chosen == 0 {
+            total += 10;
+        }
+        previous = Some(chosen);
+        at = chosen + 1;
+    }
+    Some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +324,36 @@ mod tests {
         );
         remove(&mut entries, "a");
         assert_eq!(order(&entries), ["c"]);
+    }
+
+    #[test]
+    fn finds_by_letters_in_order_best_first() {
+        let entry = |id: &str, kind, fname: &str| RoomEntry {
+            subscription: subscription(id, kind, json!({ "fname": fname })),
+            last_message_at: None,
+        };
+        // In activity order.
+        let rooms = [
+            entry("programming", "p", "Programming"),
+            entry("gracem", "d", "Grace Miller"),
+            entry("general", "c", "General"),
+        ];
+        let ids = |query| -> Vec<String> {
+            find(&rooms, query)
+                .iter()
+                .map(|r| r.id().to_owned())
+                .collect()
+        };
+
+        // Starts of words beat letters in the middle.
+        assert_eq!(ids("gm"), ["gracem", "programming"]);
+        // Case and spaces don't matter.
+        assert_eq!(ids("Gra Mil"), ["gracem"]);
+        // A DM's username counts.
+        assert_eq!(ids("acem"), ["gracem"]);
+        // Letters out of order don't match.
+        assert!(ids("mg").iter().all(|id| id != "gracem"));
+        // Nothing typed: everything, in activity order.
+        assert_eq!(ids(" "), ["programming", "gracem", "general"]);
     }
 }

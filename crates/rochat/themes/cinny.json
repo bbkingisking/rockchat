@@ -12,6 +12,7 @@
       "colors": {
         "background": "#EAEAEA",
         "foreground": "#000000",
+        "overlay": "#00000040",
         "border": "#C7C7C7",
         "window_border": "#BBBBBB",
         "muted.background": "#DEDEDE",
@@ -66,6 +67,7 @@
       "colors": {
         "background": "#262626",
         "foreground": "#F2F2F2",
+        "overlay": "#00000080",
         "border": "#4D4D4D",
         "window_border": "#404040",
         "muted.background": "#333333",

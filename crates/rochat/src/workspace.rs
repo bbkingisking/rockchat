@@ -1,7 +1,10 @@
 //! The signed-in part of the app: the room list on the left, the open room on the right.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::actions::{SelectDown, SelectUp};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -82,6 +85,54 @@ enum Link {
     Reconnecting,
 }
 
+actions!(
+    workspace,
+    [
+        /// Opens the room finder.
+        FindRoom,
+        /// Takes the focus out of the composer, so keys like `/` are shortcuts.
+        LeaveComposer,
+        /// Puts the focus back in the composer.
+        BackToComposer,
+    ]
+);
+
+/// The workspace's shortcuts. Each applies where its context says: in the
+/// workspace, while typing in the composer, or in the room finder's palette
+/// (GPUI Kit's "Command"). Bound after GPUI Kit's own, so ours win ties.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+/// Cmd+K on macOS, Ctrl+K elsewhere. (GPUI's `secondary-k` spelling only
+/// works in keymap files, not in code: it panics here.)
+const FIND_ROOM_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-k"
+};
+
+/// Apart from `bind_keys` so a test can check they all parse: a bad one
+/// panics at start-up.
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        // Works even while typing.
+        KeyBinding::new(FIND_ROOM_KEY, FindRoom, Some("Workspace")),
+        // Like vim: shortcuts when no text field has the focus...
+        KeyBinding::new("/", FindRoom, Some("Workspace && !Input")),
+        KeyBinding::new("i", BackToComposer, Some("Workspace && !Input")),
+        // ...and Escape leaves the composer (once it has nothing of its own
+        // to close, like a menu).
+        KeyBinding::new("escape", LeaveComposer, Some("Composer")),
+        // Up and down in the finder, for vim and emacs hands too. Set on
+        // its search field, where these keys would otherwise edit the text.
+        KeyBinding::new("ctrl-j", SelectDown, Some("Command > Input")),
+        KeyBinding::new("ctrl-k", SelectUp, Some("Command > Input")),
+        KeyBinding::new("ctrl-n", SelectDown, Some("Command > Input")),
+        KeyBinding::new("ctrl-p", SelectUp, Some("Command > Input")),
+    ]
+}
+
 pub struct Workspace {
     session: Session,
     user: User,
@@ -101,6 +152,12 @@ pub struct Workspace {
     online: Online,
     /// What's kept on disk between runs; shared with the avatars and rooms.
     cache: Rc<Cache>,
+    /// Holds the focus when nothing inside does, so shortcuts still reach it.
+    focus_handle: FocusHandle,
+    /// The room finder's search field and selection; made the first time.
+    finder: Option<Entity<CommandState>>,
+    /// What the finder lists for what's typed, best first.
+    found: Vec<RoomEntry>,
     _open_cache: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
@@ -133,6 +190,9 @@ impl Workspace {
             logging_out: false,
             online: Online::default(),
             cache,
+            focus_handle: cx.focus_handle(),
+            finder: None,
+            found: Vec::new(),
             _open_cache: None,
             _load_rooms: None,
             _load_presence: None,
@@ -408,6 +468,118 @@ impl Workspace {
     }
 
     /// The open room's view, if `room_id` is the open room.
+    /// Opens the room finder: GPUI Kit's command palette in a dialog,
+    /// listing what `room_list::find` matches. Enter opens the room, Escape
+    /// clears what's typed, then closes it.
+    fn find_room(&mut self, _: &FindRoom, window: &mut Window, cx: &mut Context<Self>) {
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        self.found = rooms.clone();
+        let state = self
+            .finder
+            .get_or_insert_with(|| cx.new(|cx| CommandState::new(window, cx)))
+            .clone();
+        // Starts empty each time.
+        state.update(cx, |state, cx| state.set_query("", window, cx));
+        let this = cx.entity().downgrade();
+        // Built again on every frame the dialog shows, from what's found now.
+        window.open_dialog(cx, move |dialog, _, _| {
+            let state = state.clone();
+            let this = this.clone();
+            dialog
+                .close_button(false)
+                .p_0()
+                // Dialogs are at least 6 rem tall; the finder fits its rows,
+                // or one row leaves a gap below it.
+                .min_h_0()
+                .w(px(480.))
+                .content(move |content, _, cx| {
+                    let Some(workspace) = this.upgrade() else {
+                        return content;
+                    };
+                    let items: Vec<CommandItem> = workspace
+                        .read(cx)
+                        .found
+                        .iter()
+                        .map(|room| {
+                            CommandItem::new()
+                                .label(room.name().to_owned())
+                                .icon(Icon::new(kind_icon(room.subscription.kind)))
+                        })
+                        .collect();
+                    let on_query = this.clone();
+                    let on_confirm = this.clone();
+                    content.child(
+                        Command::new(&state)
+                            .bordered(false)
+                            // We match (and rank) ourselves.
+                            .filterable(false)
+                            .placeholder("Go to a room…")
+                            .items(items)
+                            .on_query(move |query, window, cx| {
+                                _ = on_query.update(cx, |this, cx| {
+                                    this.search(query);
+                                    cx.notify();
+                                });
+                                // The dialog belongs to the window's root.
+                                window.refresh();
+                            })
+                            .on_confirm(move |index, window, cx| {
+                                window.close_dialog(cx);
+                                _ = on_confirm
+                                    .update(cx, |this, cx| this.go_to_found(index.row, window, cx));
+                            })
+                            .empty(|_, _, cx| {
+                                div()
+                                    .p_4()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("No rooms match")
+                            }),
+                    )
+                })
+        });
+    }
+
+    fn search(&mut self, query: &str) {
+        if let Rooms::Loaded(rooms) = &self.rooms {
+            self.found = room_list::find(rooms, query);
+        }
+    }
+
+    /// Opens what the finder listed at `row`, showing all rooms if the
+    /// current tab would hide it, ready to type.
+    fn go_to_found(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.found.get(row).cloned() else {
+            return;
+        };
+        if !self.filter.shows(&room) {
+            self.filter = Filter::All;
+        }
+        self.open(room, window, cx);
+        self.back_to_composer(&BackToComposer, window, cx);
+        cx.notify();
+    }
+
+    fn leave_composer(&mut self, _: &LeaveComposer, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn back_to_composer(
+        &mut self,
+        _: &BackToComposer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = &self.open {
+            view.update(cx, |view, cx| view.focus_composer(window, cx));
+        }
+    }
+
     fn open_view(&self, room_id: &str, cx: &App) -> Option<Entity<RoomView>> {
         self.open
             .clone()
@@ -729,6 +901,11 @@ fn centered(content: impl IntoElement) -> AnyElement {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .key_context("Workspace")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::find_room))
+            .on_action(cx.listener(Self::leave_composer))
+            .on_action(cx.listener(Self::back_to_composer))
             .size_full()
             .flex()
             .child(self.sidebar(cx))
@@ -782,4 +959,12 @@ fn news_dot(cx: &App) -> AnyElement {
         .rounded_full()
         .bg(cx.theme().primary)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn key_bindings_parse() {
+        assert!(!super::key_bindings().is_empty());
+    }
 }

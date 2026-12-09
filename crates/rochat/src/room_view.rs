@@ -342,6 +342,8 @@ impl RoomView {
             Outbox::Idle | Outbox::Sending { .. } => None,
         };
         div()
+            // Where Escape means "leave the composer" (see `workspace::bind_keys`).
+            .key_context("Composer")
             .flex_none()
             // Clear of the last message above, and of the window's edges.
             .pt(px(14.))
@@ -407,6 +409,12 @@ impl RoomView {
                 _task: Self::follow(realtime.clone(), self.room.id().to_owned(), cx),
             };
         }
+    }
+
+    /// Puts the focus in the composer, ready to type.
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
     /// After a reconnect: fills in what came while the connection was down.
