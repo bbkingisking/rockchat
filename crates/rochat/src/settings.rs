@@ -11,6 +11,8 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Window, px};
 use serde::{Deserialize, Serialize};
 
+use crate::room_list::Filter;
+
 /// Light, dark, or whatever the OS uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -43,6 +45,8 @@ pub struct Settings {
     pub appearance: Appearance,
     pub font_size: u8,
     pub reduce_motion: ReduceMotion,
+    /// The sidebar's tab when the app was last used, to open on it again.
+    pub sidebar_tab: Filter,
 }
 
 impl Default for Settings {
@@ -51,6 +55,7 @@ impl Default for Settings {
             appearance: Appearance::System,
             font_size: DEFAULT_FONT_SIZE,
             reduce_motion: ReduceMotion::System,
+            sidebar_tab: Filter::All,
         }
     }
 }
@@ -102,6 +107,17 @@ impl Settings {
         cx.try_global::<Self>().unwrap_or(&DEFAULTS)
     }
 
+    /// Remembers something about how the app was left (nothing to redraw
+    /// for it, unlike [`Self::update`]), saving it if it changed.
+    pub fn remember(cx: &mut App, change: impl FnOnce(&mut Self)) {
+        let mut settings = Self::get(cx).clone();
+        change(&mut settings);
+        if &settings != Self::get(cx) {
+            settings.save();
+            cx.set_global(settings);
+        }
+    }
+
     /// Changes the settings, saves them and shows the change.
     pub fn update(window: &mut Window, cx: &mut App, change: impl FnOnce(&mut Self)) {
         let mut settings = Self::get(cx).clone();
@@ -120,6 +136,7 @@ static DEFAULTS: Settings = Settings {
     appearance: Appearance::System,
     font_size: DEFAULT_FONT_SIZE,
     reduce_motion: ReduceMotion::System,
+    sidebar_tab: Filter::All,
 };
 
 fn path() -> Option<PathBuf> {

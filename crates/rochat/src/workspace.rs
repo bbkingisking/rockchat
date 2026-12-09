@@ -263,7 +263,8 @@ impl Workspace {
             session,
             user,
             rooms: Rooms::Loading,
-            filter: Filter::All,
+            // The tab it was left on.
+            filter: Settings::get(cx).sidebar_tab,
             live,
             avatars,
             attachments,
@@ -905,7 +906,7 @@ impl Workspace {
             return;
         };
         if !self.filter.shows(&room) {
-            self.filter = Filter::All;
+            self.set_filter(Filter::All, cx);
         }
         self.open(room, window, cx);
         self.back_to_composer(&BackToComposer, window, cx);
@@ -932,6 +933,16 @@ impl Workspace {
         if let Some(view) = &self.open {
             view.update(cx, |view, cx| view.focus_composer(window, cx));
         }
+    }
+
+    /// Shows the rooms of one tab, remembering it for the next launch.
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if self.filter != filter {
+            log::debug!("sidebar: the {filter:?} tab");
+        }
+        self.filter = filter;
+        Settings::remember(cx, |settings| settings.sidebar_tab = filter);
+        cx.notify();
     }
 
     /// A room's name as shown: yours for it (or its person) if you gave one.
@@ -1239,10 +1250,7 @@ impl Workspace {
                         }),
                 )
                 .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.filter = filter;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
         });
         div()
             .w_full()

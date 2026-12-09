@@ -114,7 +114,9 @@ pub fn remove(entries: &mut Vec<RoomEntry>, room_id: &str) {
 }
 
 /// Which rooms the sidebar shows, picked in its tabs: all, or one sort.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Remembered between launches (see `Settings::sidebar_tab`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Filter {
     #[default]
     All,
