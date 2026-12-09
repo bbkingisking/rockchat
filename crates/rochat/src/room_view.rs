@@ -246,6 +246,11 @@ impl RoomView {
         cx: &mut Context<Self>,
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Bottom, px(500.));
+        // At the bottom, stay there: as messages come, pictures load, or the
+        // composer grows (a reply's quote, files, more lines) and takes room
+        // from the list, which pushes the last bubbles up rather than
+        // hiding them. Scrolling up stops it; back at the bottom, it resumes.
+        list.set_follow_mode(FollowMode::Tail);
         let this = cx.entity().downgrade();
         list.set_scroll_handler(move |event, _, cx| {
             if event.visible_range.start < NEAR_TOP {
