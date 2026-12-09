@@ -5,11 +5,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -23,6 +23,7 @@ use rocketchat_api::{Realtime, Session};
 use crate::attachments::{self, Attachments};
 use crate::avatars::Avatars;
 use crate::cache::Cache;
+use crate::overrides::{Overrides, Subject};
 use crate::room_list::RoomEntry;
 use crate::settings::Settings;
 use crate::theme;
@@ -144,6 +145,13 @@ pub struct RoomView {
     _attachments_arrive: Subscription,
     /// The text size changes every row's height.
     _settings_change: Subscription,
+    /// Your own names and pictures for people and group chats.
+    overrides: Entity<Overrides>,
+    _overrides_change: Subscription,
+    /// While the room's dialog is open: saving the name as it's typed.
+    _name_edit: Option<Subscription>,
+    /// Why the last picture chosen in the room's dialog wasn't taken.
+    picture_error: Option<String>,
     /// The signed-in user, whose own messages don't need reading.
     my_id: String,
     reading: Reading,
@@ -180,6 +188,7 @@ impl RoomView {
         cache: Rc<Cache>,
         avatars: Entity<Avatars>,
         attachments: Entity<Attachments>,
+        overrides: Entity<Overrides>,
         my_id: String,
         room: RoomEntry,
         window: &mut Window,
@@ -262,9 +271,18 @@ impl RoomView {
             this.list.remeasure();
             cx.notify();
         });
+        // Your names are on the messages: a longer one can wrap.
+        let _overrides_change = cx.observe(&overrides, |this, _, cx| {
+            this.list.remeasure();
+            cx.notify();
+        });
 
         let mut this = Self {
             _settings_change,
+            overrides,
+            _overrides_change,
+            _name_edit: None,
+            picture_error: None,
             session,
             cache,
             avatars,
@@ -800,6 +818,121 @@ impl RoomView {
         }
     }
 
+    /// The room's name as shown: yours for it (or its person), if any.
+    fn shown_name(&self, cx: &App) -> String {
+        self.overrides
+            .read(cx)
+            .room_name(&self.room, &self.my_id)
+            .unwrap_or(self.room.name())
+            .to_owned()
+    }
+
+    /// The room's dialog: your own name and picture for its person (a DM)
+    /// or for the group, on this computer only.
+    fn edit_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(subject) = Subject::of(&self.room, &self.my_id) else {
+            return;
+        };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        log::debug!(
+            "room {}: opening its dialog for {subject:?}",
+            self.room.name()
+        );
+        let server_name = self.room.name().to_owned();
+        let yours = self
+            .overrides
+            .read(cx)
+            .name(&subject)
+            .unwrap_or_default()
+            .to_owned();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(server_name.clone())
+                .default_value(yours)
+        });
+        // Saved as it's typed; a blank name goes back to the server's.
+        let overrides = self.overrides.clone();
+        let edited = subject.clone();
+        self._name_edit = Some(cx.subscribe(&input, move |_, input, event, cx| {
+            if let InputEvent::Change = event {
+                let name = input.read(cx).value();
+                let saved = overrides.update(cx, |overrides, cx| {
+                    overrides.set_name(&edited, Some(&name), cx)
+                });
+                if let Err(error) = saved {
+                    log::warn!("couldn't save your name for them: {error}");
+                }
+            }
+        }));
+        self.picture_error = None;
+
+        let view = cx.entity().downgrade();
+        let overrides = self.overrides.clone();
+        let avatars = self.avatars.clone();
+        let focus = input.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let Some(view) = view.upgrade() else {
+                return dialog;
+            };
+            let form = RoomForm {
+                subject: &subject,
+                server_name: &server_name,
+                input: &input,
+                overrides: overrides.read(cx),
+                avatars: avatars.read(cx),
+                picture_error: view.read(cx).picture_error.clone(),
+                view: view.downgrade(),
+                edits: overrides.clone(),
+            };
+            dialog
+                .title(server_name.clone())
+                .w(px(420.))
+                .min_h_0()
+                .child(form.render(cx))
+        });
+        cx.defer_in(window, move |_, window, cx| {
+            focus.focus_handle(cx).focus(window, cx)
+        });
+    }
+
+    /// The dialog's Choose…: a file picker; the picture is shrunk and kept
+    /// (`Overrides::set_picture`), or the dialog says why not.
+    fn choose_picture(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as picture".into()),
+        });
+        let overrides = self.overrides.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(saving) = cx.update(|_, cx| {
+                overrides.update(cx, |overrides, cx| {
+                    overrides.set_picture(&subject, path, cx)
+                })
+            }) else {
+                return;
+            };
+            let result = saving.await;
+            if let Err(why) = &result {
+                log::debug!("picture refused: {why}");
+            }
+            _ = this.update(cx, |this, cx| {
+                this.picture_error = result.err();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The workspace says whether the DM's other person is online.
     pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
         if self.online != online {
@@ -982,6 +1115,7 @@ impl RoomView {
         let this = cx.entity().downgrade();
         let avatars = self.avatars.clone();
         let attachments = self.attachments.clone();
+        let overrides = self.overrides.clone();
         let my_id = self.my_id.clone();
         // In a DM it's plain who wrote: no names on bubbles.
         let names = self.room.subscription.kind != RoomKind::Direct;
@@ -1006,6 +1140,7 @@ impl RoomView {
                         mine,
                         names,
                         avatars.read(cx),
+                        overrides.read(cx),
                         &attachments,
                         today,
                         cx,
@@ -1033,13 +1168,34 @@ impl Render for RoomView {
             // The room's kind, as in the sidebar: # or @, in the name's
             // colour, or green while a DM's person is online.
             .child(
-                Icon::new(kind_icon(self.room.subscription.kind))
-                    .when(self.online, |icon| icon.text_color(cx.theme().green)),
-            )
-            .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.room.name().to_owned()),
+                    .id("room-title")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    // Padded for its hover, and moved back as far, so the
+                    // icon stays where it was.
+                    .ml(px(-8.))
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .child(
+                        Icon::new(kind_icon(self.room.subscription.kind))
+                            .when(self.online, |icon| icon.text_color(cx.theme().green)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.shown_name(cx)),
+                    )
+                    // People and group chats can have your own name and
+                    // picture; not your note to self or group DMs.
+                    .when(Subject::of(&self.room, &self.my_id).is_some(), |title| {
+                        title
+                            .cursor_pointer()
+                            .hover(|title| title.bg(cx.theme().secondary))
+                            .on_click(cx.listener(|this, _, window, cx| this.edit_room(window, cx)))
+                    }),
             )
             .children(match &self.following {
                 Following::Failed(error) => Some(
@@ -1153,10 +1309,16 @@ fn bubble_row(
     mine: bool,
     names: bool,
     avatars: &Avatars,
+    overrides: &Overrides,
     attachments: &Entity<Attachments>,
     today: Date,
     cx: &App,
 ) -> AnyElement {
+    // Your name and picture for them, if you gave them one.
+    let author = overrides
+        .person_name(&message.author.id)
+        .unwrap_or(timeline::author_name(message))
+        .to_owned();
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let local = |m: &Message| m.sent_at.to_zoned_datetime(TimeZone::system());
@@ -1264,7 +1426,7 @@ fn bubble_row(
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.primary)
-                    .child(timeline::author_name(message).to_owned()),
+                    .child(author.clone()),
             )
         })
         .children(quotes)
@@ -1303,7 +1465,13 @@ fn bubble_row(
                 // A column for avatars, so a group's bubbles line up; the
                 // extra gap leaves room for the tail.
                 let gutter = if last {
-                    avatar(message, avatars.image(&message.author.username))
+                    avatar(
+                        message,
+                        &author,
+                        overrides
+                            .person_picture(&message.author.id)
+                            .or_else(|| avatars.image(&message.author.username)),
+                    )
                 } else {
                     div().w(AVATAR_SIZE).flex_none().into_any_element()
                 };
@@ -1381,21 +1549,25 @@ fn day_separator(label: String, cx: &App) -> impl IntoElement {
 
 /// The author's picture, or until there is one, their initials on a colour
 /// of their own.
-fn avatar(message: &Message, image: Option<Arc<Image>>) -> AnyElement {
+fn avatar(message: &Message, name: &str, image: Option<Arc<Image>>) -> AnyElement {
+    picture(&message.author.username, name, image, AVATAR_SIZE)
+}
+
+/// A round picture `size` wide; without one, `name`'s initials on a colour
+/// from `seed`, so the same person (or room) always gets the same colour.
+fn picture(seed: &str, name: &str, image: Option<Arc<Image>>, size: Pixels) -> AnyElement {
     if let Some(image) = image {
         return img(image)
-            .size(AVATAR_SIZE)
+            .size(size)
             .flex_none()
             .rounded_full()
             .into_any_element();
     }
-    let name = timeline::author_name(message);
-    // The same person always gets the same colour: a hue from their username.
-    let hue = message.author.username.bytes().fold(0u32, |hash, byte| {
+    let hue = seed.bytes().fold(0u32, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(byte as u32)
     }) % 360;
     div()
-        .size(AVATAR_SIZE)
+        .size(size)
         .flex_none()
         .rounded_full()
         .flex()
@@ -1403,7 +1575,7 @@ fn avatar(message: &Message, image: Option<Arc<Image>>) -> AnyElement {
         .justify_center()
         .bg(hsla(hue as f32 / 360., 0.45, 0.42, 1.))
         .text_color(white())
-        .text_sm()
+        .text_size(size * 0.4)
         .font_weight(FontWeight::SEMIBOLD)
         .child(timeline::initials(name))
         .into_any_element()
@@ -1430,4 +1602,153 @@ fn centered(content: impl IntoElement) -> AnyElement {
         .justify_center()
         .child(content)
         .into_any_element()
+}
+
+/// What the room's dialog shows: who or what it's about, and your own name
+/// and picture for them.
+struct RoomForm<'a> {
+    subject: &'a Subject,
+    /// The name the server gives, shown when you haven't given one.
+    server_name: &'a str,
+    input: &'a Entity<InputState>,
+    overrides: &'a Overrides,
+    avatars: &'a Avatars,
+    picture_error: Option<String>,
+    view: WeakEntity<RoomView>,
+    edits: Entity<Overrides>,
+}
+
+impl RoomForm<'_> {
+    fn render(self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let (seed, server_picture, about, whose) = match self.subject {
+            Subject::Person { username, .. } => (
+                username.clone(),
+                self.avatars.image(username),
+                format!("@{username}"),
+                "them",
+            ),
+            Subject::Room { id, .. } => (id.clone(), None, "Group chat".to_owned(), "it"),
+        };
+        let yours = self.overrides.name(self.subject).map(str::to_owned);
+        let shown = yours.clone().unwrap_or_else(|| self.server_name.to_owned());
+        let own_picture = self.overrides.picture(self.subject);
+        let has_own_picture = own_picture.is_some();
+
+        let who = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(picture(
+                &seed,
+                &shown,
+                own_picture.or(server_picture),
+                px(56.),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(shown),
+                    )
+                    .child(div().text_sm().text_color(muted).child(about)),
+            );
+
+        let input = self.input.clone();
+        let edits = self.edits.clone();
+        let subject = self.subject.clone();
+        let name = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(Label::new(format!("Your name for {whose}")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(self.input)))
+                    .child(
+                        Button::new("reset-name")
+                            .ghost()
+                            .small()
+                            .label("Reset")
+                            .disabled(yours.is_none())
+                            .on_click(move |_, window, cx| {
+                                input.update(cx, |input, cx| input.set_value("", window, cx));
+                                _ = edits.update(cx, |overrides, cx| {
+                                    overrides.set_name(&subject, None, cx)
+                                });
+                            }),
+                    ),
+            );
+
+        let view = self.view.clone();
+        let subject = self.subject.clone();
+        let choose = Button::new("choose-picture")
+            .outline()
+            .small()
+            .label("Choose…")
+            .on_click(move |_, window, cx| {
+                let subject = subject.clone();
+                _ = view.update(cx, |view, cx| view.choose_picture(subject, window, cx));
+            });
+        let view = self.view.clone();
+        let edits = self.edits.clone();
+        let subject = self.subject.clone();
+        let remove = Button::new("remove-picture")
+            .ghost()
+            .small()
+            .label("Remove")
+            .disabled(!has_own_picture)
+            .on_click(move |_, _, cx| {
+                let removed =
+                    edits.update(cx, |overrides, cx| overrides.remove_picture(&subject, cx));
+                _ = view.update(cx, |view, cx| {
+                    view.picture_error = removed
+                        .err()
+                        .map(|why| format!("Couldn't remove it: {why}"));
+                    cx.notify();
+                });
+            });
+        let pictures = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(Label::new(format!("Your picture for {whose}")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(choose)
+                    .child(remove),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .pb_2()
+            .child(who)
+            .child(name)
+            .child(div().flex().flex_col().child(pictures).when_some(
+                self.picture_error,
+                |section, why| {
+                    section.child(div().pt_1().text_sm().text_color(theme.danger).child(why))
+                },
+            ))
+            .child(
+                div().text_xs().text_color(muted).child(
+                    "On this computer only: nobody else sees these, and the server isn't told.",
+                ),
+            )
+    }
 }

@@ -25,6 +25,7 @@ use rocketchat_api::{Events, Realtime, Session};
 use crate::attachments::Attachments;
 use crate::avatars::Avatars;
 use crate::cache::{self, Cache};
+use crate::overrides::Overrides;
 use crate::presence::Online;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{PasteFiles, RoomView};
@@ -199,6 +200,9 @@ pub struct Workspace {
     logo_error: Option<String>,
     /// The server's logo, if you've given it one (`server_logo.rs`).
     server_logo: Entity<ServerLogo>,
+    /// Your own names and pictures for people and group chats.
+    overrides: Entity<Overrides>,
+    _overrides_change: Subscription,
     _load_site_name: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
@@ -221,6 +225,9 @@ impl Workspace {
         let avatars = cx.new(|_| Avatars::new(session.clone(), cache.clone()));
         let server = session.client().server().to_owned();
         let server_logo = cx.new(|cx| ServerLogo::new(&server, cx));
+        let overrides = cx.new(|_| Overrides::load(&server));
+        // The sidebar shows your names: redraw when they change.
+        let _overrides_change = cx.observe(&overrides, |_, _, cx| cx.notify());
         let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
         let mut this = Self {
             session,
@@ -245,6 +252,8 @@ impl Workspace {
             settings_open: Rc::new(RefCell::new(vec![0])),
             logo_error: None,
             server_logo,
+            overrides,
+            _overrides_change,
             _load_site_name: None,
             _load_rooms: None,
             _load_presence: None,
@@ -609,6 +618,7 @@ impl Workspace {
                 self.cache.clone(),
                 self.avatars.clone(),
                 self.attachments.clone(),
+                self.overrides.clone(),
                 self.user.id.clone(),
                 room,
                 window,
@@ -725,13 +735,13 @@ impl Workspace {
                     let Some(workspace) = this.upgrade() else {
                         return content;
                     };
+                    let workspace = workspace.read(cx);
                     let items: Vec<CommandItem> = workspace
-                        .read(cx)
                         .found
                         .iter()
                         .map(|room| {
                             CommandItem::new()
-                                .label(room.name().to_owned())
+                                .label(workspace.room_name(room, cx))
                                 .icon(Icon::new(kind_icon(room.subscription.kind)))
                         })
                         .collect();
@@ -746,7 +756,7 @@ impl Workspace {
                             .items(items)
                             .on_query(move |query, window, cx| {
                                 _ = on_query.update(cx, |this, cx| {
-                                    this.search(query);
+                                    this.search(query, cx);
                                     cx.notify();
                                 });
                                 // The dialog belongs to the window's root.
@@ -768,9 +778,13 @@ impl Workspace {
         });
     }
 
-    fn search(&mut self, query: &str) {
+    fn search(&mut self, query: &str, cx: &App) {
         if let Rooms::Loaded(rooms) = &self.rooms {
-            self.found = room_list::find(rooms, query);
+            let overrides = self.overrides.read(cx);
+            let me = &self.user.id;
+            self.found = room_list::find(rooms, query, |room| {
+                overrides.room_name(room, me).map(str::to_owned)
+            });
         }
     }
 
@@ -802,6 +816,15 @@ impl Workspace {
         if let Some(view) = &self.open {
             view.update(cx, |view, cx| view.focus_composer(window, cx));
         }
+    }
+
+    /// A room's name as shown: yours for it (or its person) if you gave one.
+    fn room_name(&self, room: &RoomEntry, cx: &App) -> String {
+        self.overrides
+            .read(cx)
+            .room_name(room, &self.user.id)
+            .unwrap_or(room.name())
+            .to_owned()
     }
 
     /// Whether a room's @ is green: a DM whose other person is online.
@@ -1132,7 +1155,7 @@ impl Workspace {
         let icon =
             Icon::new(kind_icon(kind)).when(online, |icon| icon.text_color(cx.theme().green));
 
-        SidebarMenuItem::new(room.name().to_owned())
+        SidebarMenuItem::new(self.room_name(room, cx))
             .icon(icon)
             // As round as the tabs above: the default 8 px looks rounder on
             // a short row than on the composer's tall box.

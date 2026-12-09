@@ -20,7 +20,7 @@ use crate::tokio_bridge;
 /// The most pixels a picture keeps each way. The server is asked for this
 /// size but sometimes sends an upload as it is; anything bigger is shrunk
 /// before it's shown or stored, so each person costs about 20 KB at most.
-const MAX_PIXELS: u32 = FETCH_SIZE;
+pub const MAX_PIXELS: u32 = FETCH_SIZE;
 
 /// How long a stored picture is good for before it's fetched again.
 const MAX_AGE: SignedDuration = SignedDuration::from_hours(24 * 7);

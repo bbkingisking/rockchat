@@ -12,6 +12,10 @@ use rocketchat_api::room::{Room, RoomKind, Subscription};
 pub struct RoomEntry {
     pub subscription: Subscription,
     pub last_message_at: Option<Timestamp>,
+    /// A DM's members' user IDs, you included (from the room); empty for
+    /// other kinds, and until the room is known.
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 impl RoomEntry {
@@ -47,13 +51,11 @@ pub fn build(subscriptions: Vec<Subscription>, rooms: &[Room]) -> Vec<RoomEntry>
         // Hidden rooms stay hidden, as in Rocket.Chat itself.
         .filter(|subscription| subscription.open)
         .map(|subscription| {
-            let last_message_at = rooms
-                .iter()
-                .find(|room| room.id == subscription.room_id)
-                .and_then(|room| room.last_message_at);
+            let room = rooms.iter().find(|room| room.id == subscription.room_id);
             RoomEntry {
+                last_message_at: room.and_then(|room| room.last_message_at),
+                members: room.map(|room| room.user_ids.clone()).unwrap_or_default(),
                 subscription,
-                last_message_at,
             }
         })
         .collect();
@@ -88,6 +90,7 @@ pub fn apply_subscription(entries: &mut Vec<RoomEntry>, subscription: Subscripti
         (None, true) => entries.push(RoomEntry {
             subscription,
             last_message_at: None,
+            members: Vec::new(),
         }),
         (None, false) => {}
     }
@@ -99,6 +102,9 @@ pub fn apply_subscription(entries: &mut Vec<RoomEntry>, subscription: Subscripti
 pub fn apply_room(entries: &mut [RoomEntry], room: &Room) {
     if let Some(entry) = entries.iter_mut().find(|entry| entry.id() == room.id) {
         entry.last_message_at = room.last_message_at;
+        if !room.user_ids.is_empty() {
+            entry.members = room.user_ids.clone();
+        }
         sort(entries);
     }
 }
@@ -164,7 +170,12 @@ pub fn filters(rooms: &[RoomEntry]) -> Vec<Filter> {
 /// necessarily together ("gm" finds "Grace Miller"); for a DM, its
 /// username counts too. Ties keep the given order (latest activity first),
 /// as does an empty query, which matches everything.
-pub fn find(rooms: &[RoomEntry], query: &str) -> Vec<RoomEntry> {
+/// `yours` gives your own name for a room (`overrides.rs`), matched too.
+pub fn find(
+    rooms: &[RoomEntry],
+    query: &str,
+    yours: impl Fn(&RoomEntry) -> Option<String>,
+) -> Vec<RoomEntry> {
     let query: Vec<char> = query
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -178,7 +189,8 @@ pub fn find(rooms: &[RoomEntry], query: &str) -> Vec<RoomEntry> {
         .filter_map(|room| {
             let display = score(room.name(), &query);
             let username = score(&room.subscription.name, &query);
-            display.max(username).map(|score| (score, room))
+            let yours = yours(room).and_then(|name| score(&name, &query));
+            display.max(username).max(yours).map(|score| (score, room))
         })
         .collect();
     // Stable: equal scores stay in activity order.
@@ -268,6 +280,7 @@ mod tests {
         let entry = |id, kind| RoomEntry {
             subscription: subscription(id, kind, json!({})),
             last_message_at: None,
+            members: Vec::new(),
         };
         let rooms = [entry("dm", "d"), entry("general", "c"), entry("team", "p")];
 
@@ -287,6 +300,7 @@ mod tests {
         let entry = |extra, last_message: Option<&str>| RoomEntry {
             subscription: subscription("r", "p", extra),
             last_message_at: last_message.map(|t| t.parse().unwrap()),
+            members: Vec::new(),
         };
         let at = Some("2026-06-01T00:00:00Z");
 
@@ -337,6 +351,7 @@ mod tests {
         let entry = |id: &str, kind, fname: &str| RoomEntry {
             subscription: subscription(id, kind, json!({ "fname": fname })),
             last_message_at: None,
+            members: Vec::new(),
         };
         // In activity order.
         let rooms = [
@@ -345,7 +360,7 @@ mod tests {
             entry("general", "c", "General"),
         ];
         let ids = |query| -> Vec<String> {
-            find(&rooms, query)
+            find(&rooms, query, |_| None)
                 .iter()
                 .map(|r| r.id().to_owned())
                 .collect()
@@ -353,6 +368,15 @@ mod tests {
 
         // Starts of words beat letters in the middle.
         assert_eq!(ids("gm"), ["gracem", "programming"]);
+        // Your own name for a room counts too.
+        let yours = |room: &RoomEntry| (room.id() == "general").then(|| "Watercooler".to_owned());
+        assert_eq!(
+            find(&rooms, "water", yours)
+                .iter()
+                .map(|r| r.id())
+                .collect::<Vec<_>>(),
+            ["general"]
+        );
         // Case and spaces don't matter.
         assert_eq!(ids("Gra Mil"), ["gracem"]);
         // A DM's username counts.
@@ -368,6 +392,7 @@ mod tests {
         let entry = |id, kind, unread: u32| RoomEntry {
             subscription: subscription(id, kind, json!({ "unread": unread })),
             last_message_at: None,
+            members: Vec::new(),
         };
         let rooms = [entry("dm", "d", 2), entry("general", "c", 0)];
         assert!(Filter::All.has_news(&rooms));

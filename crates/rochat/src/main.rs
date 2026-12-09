@@ -3,6 +3,7 @@ mod avatars;
 mod cache;
 mod icons;
 mod login;
+mod overrides;
 mod presence;
 mod room_list;
 mod room_view;
