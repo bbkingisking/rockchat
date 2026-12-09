@@ -66,6 +66,9 @@ pub struct Message {
     /// A system message's kind, e.g. `uj`; `rm` once deleted.
     pub system: Option<&'static str>,
     pub thread_id: Option<String>,
+    /// A thread reply that was also sent to the room ("Also send to
+    /// channel"); others are left out of the room's history.
+    pub also_in_room: bool,
     pub attachments: usize,
     /// A file the user sent: its ID in `World::uploads`.
     pub upload: Option<String>,
@@ -223,6 +226,7 @@ impl World {
             edited_at: None,
             system: None,
             thread_id: None,
+            also_in_room: false,
             attachments: 0,
             upload: None,
             updated_at: now,
@@ -336,6 +340,23 @@ impl World {
         }
         if let Some(thread_id) = &message.thread_id {
             json["tmid"] = json!(thread_id);
+            if message.also_in_room {
+                json["tshow"] = json!(true);
+            }
+        }
+        // A thread's first message: how many replies, and the last one's time.
+        let replies: Vec<&Message> = self
+            .room(&message.room_id)
+            .map(|room| {
+                room.messages
+                    .iter()
+                    .filter(|m| m.thread_id.as_deref() == Some(message.id.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(last) = replies.last() {
+            json["tcount"] = json!(replies.len());
+            json["tlm"] = dates.of(last.sent_at);
         }
         if let Some(upload) = message
             .upload
@@ -635,6 +656,7 @@ pub fn generate() -> World {
                 edited_at: None,
                 system: None,
                 thread_id: None,
+                also_in_room: false,
                 attachments: 0,
                 upload: None,
                 updated_at: sent_at,
@@ -658,8 +680,14 @@ pub fn generate() -> World {
                 }
                 9..=12 => message.edited_at = Some(sent_at + SignedDuration::from_mins(1)),
                 13..=16 if !messages.is_empty() => {
-                    let parent = &messages[dice.below(messages.len())];
-                    message.thread_id = Some(parent.id.clone());
+                    // A reply to a message that isn't itself one.
+                    let parents: Vec<&Message> =
+                        messages.iter().filter(|m| m.thread_id.is_none()).collect();
+                    if !parents.is_empty() {
+                        let parent = parents[dice.below(parents.len())];
+                        message.thread_id = Some(parent.id.clone());
+                        message.also_in_room = dice.chance(25);
+                    }
                 }
                 _ => {}
             }

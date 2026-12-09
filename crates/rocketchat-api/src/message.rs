@@ -51,6 +51,22 @@ pub struct Message {
     /// For a reply in a thread: the ID of the thread's first message.
     #[serde(rename = "tmid")]
     pub thread_id: Option<String>,
+    /// For a reply in a thread: whether it was also sent to the room
+    /// ("Also send to channel"). Others are only in the thread: see
+    /// [`crate::Session::thread_replies`].
+    #[serde(rename = "tshow", default, skip_serializing_if = "std::ops::Not::not")]
+    pub also_in_room: bool,
+    /// For a thread's first message: how many replies it has.
+    #[serde(rename = "tcount", default, skip_serializing_if = "Option::is_none")]
+    pub reply_count: Option<u32>,
+    /// For a thread's first message: when the last reply came.
+    #[serde(
+        rename = "tlm",
+        default,
+        deserialize_with = "timestamp::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_reply_at: Option<Timestamp>,
     /// Files, images, link previews, quotes... Kept as sent, so a stored
     /// message keeps them; only counted for now.
     #[serde(default)]
@@ -132,6 +148,23 @@ pub(crate) struct MessageResponse {
 #[derive(Debug, Deserialize)]
 pub(crate) struct HistoryResponse {
     pub messages: Vec<Message>,
+}
+
+/// One page of a thread's replies, from [`crate::Session::thread_replies`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadPage {
+    /// Oldest first.
+    pub replies: Vec<Message>,
+    /// How many replies the thread has in all.
+    pub total: usize,
+}
+
+/// The body of `chat.getThreadMessages`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ThreadResponse {
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub total: usize,
 }
 
 /// What changed in a room since a time, from [`crate::Client::sync_messages`].

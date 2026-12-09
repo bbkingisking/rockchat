@@ -44,6 +44,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/users.getStatus", get(my_status))
         .route("/api/v1/users.setStatus", post(set_my_status))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
+        .route("/api/v1/chat.getThreadMessages", get(thread_messages))
         .route("/api/v1/rooms.media/{rid}", post(upload_media))
         .route(
             "/api/v1/rooms.mediaConfirm/{rid}/{file_id}",
@@ -290,6 +291,8 @@ fn history(
             .messages
             .iter()
             .rev()
+            // Thread replies only if they were also sent to the room.
+            .filter(|m| m.thread_id.is_none() || m.also_in_room)
             // In milliseconds, as the real server keeps and sends times.
             .filter(|m| latest.is_none_or(|l| m.sent_at.as_millisecond() < l.as_millisecond()))
             .take(count)
@@ -301,6 +304,52 @@ fn history(
 
 /// Messages changed after `lastUpdate`. Deleting leaves an `rm`
 /// placeholder here, so those come as updates and `deleted` stays empty.
+/// A thread's replies, oldest first, without its first message: `count`
+/// of them after skipping `offset`, and how many there are in all.
+async fn thread_messages(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Query(params): Params,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let Some(thread_id) = params.get("tmid") else {
+            return bad_request("The required \"tmid\" query param is missing.");
+        };
+        let Some(room) = world
+            .rooms
+            .iter()
+            .find(|room| room.messages.iter().any(|m| &m.id == thread_id))
+        else {
+            return bad_request("No such thread");
+        };
+        let count: usize = params
+            .get("count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(50);
+        let offset: usize = params
+            .get("offset")
+            .and_then(|o| o.parse().ok())
+            .unwrap_or(0);
+        let replies: Vec<_> = room
+            .messages
+            .iter()
+            .filter(|m| m.thread_id.as_ref() == Some(thread_id))
+            .collect();
+        let messages: Vec<Value> = replies
+            .iter()
+            .skip(offset)
+            .take(count)
+            .map(|m| world.message_json(m, Dates::Iso))
+            .collect();
+        ok(json!({
+            "messages": messages,
+            "count": messages.len(),
+            "offset": offset,
+            "total": replies.len(),
+        }))
+    })
+}
+
 async fn sync_messages(
     State(world): State<Shared>,
     headers: HeaderMap,

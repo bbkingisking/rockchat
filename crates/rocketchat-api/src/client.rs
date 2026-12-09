@@ -16,7 +16,10 @@ use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::avatar::{self, Avatar, AvatarOf};
 use crate::error::{ApiError, Error};
 use crate::markup::{CustomEmoji, CustomEmojiResponse};
-use crate::message::{HistoryResponse, Message, MessageChanges, MessageResponse, SyncResponse};
+use crate::message::{
+    HistoryResponse, Message, MessageChanges, MessageResponse, SyncResponse, ThreadPage,
+    ThreadResponse,
+};
 use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
 };
@@ -240,6 +243,29 @@ impl Session {
         let request = self.client.get("/api/v1/chat.syncMessages").query(&query);
         let response: SyncResponse = send(self.authenticate(request)).await?;
         Ok(response.result.into())
+    }
+
+    /// The replies in the thread started by `thread_id`, oldest first: up to
+    /// `count`, skipping the first `offset`. The thread's first message
+    /// isn't among them. Most replies are only here, not in the room's
+    /// history (see [`Message::also_in_room`]).
+    pub async fn thread_replies(
+        &self,
+        thread_id: &str,
+        count: usize,
+        offset: usize,
+    ) -> Result<ThreadPage, Error> {
+        let request = self.client.get("/api/v1/chat.getThreadMessages").query(&[
+            ("tmid", thread_id.to_owned()),
+            ("count", count.to_string()),
+            ("offset", offset.to_string()),
+            ("sort", r#"{"ts":1}"#.to_owned()),
+        ]);
+        let response: ThreadResponse = send(self.authenticate(request)).await?;
+        Ok(ThreadPage {
+            replies: response.messages,
+            total: response.total,
+        })
     }
 
     /// The direct-message room with `username`, created if there isn't one yet.

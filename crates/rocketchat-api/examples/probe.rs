@@ -689,9 +689,79 @@ async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
         }
     };
 
-    check_formatting(&[messages.as_slice(), older.as_slice()].concat());
+    let both = [messages.as_slice(), older.as_slice()].concat();
+    check_formatting(&both);
+    check_threads(session, room_id, &both).await;
     check_attachments(session, &messages).await;
     check_sync(session, room_id, &messages).await;
+}
+
+/// Threads in two pages of history: parents and their counts, replies
+/// and whether they were also sent to the room; then one thread's replies,
+/// to see which of them the history left out, and whether syncing brings
+/// them. Counts only.
+async fn check_threads(session: &Session, room_id: &str, messages: &[Message]) {
+    let parents: Vec<&Message> = messages
+        .iter()
+        .filter(|m| m.reply_count.is_some_and(|n| n > 0))
+        .collect();
+    let replies: Vec<&Message> = messages.iter().filter(|m| m.thread_id.is_some()).collect();
+    println!(
+        "  threads → {} parents ({} with the last reply's time, {} replies counted); \
+         {} replies in the history, {} of them also sent to the room",
+        parents.len(),
+        parents.iter().filter(|m| m.last_reply_at.is_some()).count(),
+        parents.iter().filter_map(|m| m.reply_count).sum::<u32>(),
+        replies.len(),
+        replies.iter().filter(|m| m.also_in_room).count(),
+    );
+    let Some(parent) = parents.first() else {
+        return;
+    };
+    let page = match session.thread_replies(&parent.id, 100, 0).await {
+        Ok(page) => page,
+        Err(error) => {
+            println!("  one thread's replies → {}", describe(&error));
+            return;
+        }
+    };
+    let in_history = |reply: &Message| messages.iter().any(|m| m.id == reply.id);
+    println!(
+        "  one thread's replies → {} of {} (parent said {}); all of this thread: {}, \
+         oldest first: {}, parent among them: {}; also sent to the room: {}, \
+         in the history: {} (of those not sent to the room: {})",
+        page.replies.len(),
+        page.total,
+        parent.reply_count.unwrap_or(0),
+        page.replies
+            .iter()
+            .all(|r| r.thread_id.as_deref() == Some(parent.id.as_str())),
+        page.replies
+            .windows(2)
+            .all(|w| w[0].sent_at <= w[1].sent_at),
+        page.replies.iter().any(|r| r.id == parent.id),
+        page.replies.iter().filter(|r| r.also_in_room).count(),
+        page.replies.iter().filter(|r| in_history(r)).count(),
+        page.replies
+            .iter()
+            .filter(|r| !r.also_in_room && in_history(r))
+            .count(),
+    );
+    // Whether keeping a room current through sync also brings the replies
+    // the history leaves out.
+    let since = parent.sent_at - SignedDuration::from_millis(1);
+    match session.sync_messages(room_id, since).await {
+        Ok(changes) => println!(
+            "  sync since that parent → {} updated, {} of them thread replies not sent to the room",
+            changes.updated.len(),
+            changes
+                .updated
+                .iter()
+                .filter(|m| m.thread_id.is_some() && !m.also_in_room)
+                .count(),
+        ),
+        Err(error) => println!("  sync since that parent → {}", describe(&error)),
+    }
 }
 
 /// What formatting the server parsed in these messages, and their link
