@@ -54,10 +54,10 @@ pub fn bubble_mine_text(cx: &App) -> Hsla {
     }
 }
 
-/// The bubble behind others' messages: a step off the room's background.
+/// The bubble behind others' messages: a grey a step lighter than the room.
 pub fn bubble_theirs(cx: &App) -> Hsla {
     if cx.theme().mode.is_dark() {
-        rgb(0x2D2D2D).into()
+        rgb(0x363636).into()
     } else {
         rgb(0xDEDEDE).into()
     }
