@@ -13,7 +13,8 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     OurIcons,
     [
-        // Room kinds, in the room list.
+        // Room kinds, in the room list and its tabs; all of them, in the tabs.
+        Asterisk,
         Hash,
         Lock,
         AtSign,

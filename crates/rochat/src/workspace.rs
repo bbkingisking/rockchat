@@ -1,10 +1,11 @@
 //! The signed-in part of the app: the room list on the left, the open room on the right.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use rocketchat_api::user::User;
 use rocketchat_api::{Events, Realtime, Session};
 
 use crate::avatars::Avatars;
-use crate::room_list::{self, RoomEntry};
+use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::RoomView;
 use crate::saved_session::SavedSession;
 use crate::tokio_bridge;
@@ -44,6 +45,9 @@ enum Rooms {
 }
 
 /// The first wait before trying to connect again; it doubles each time.
+/// The corners of the sidebar's rows and tabs.
+const ITEM_RADIUS: Pixels = px(6.);
+
 const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// The realtime connection, as far as we've got opening it.
@@ -79,6 +83,8 @@ pub struct Workspace {
     session: Session,
     user: User,
     rooms: Rooms,
+    /// Which rooms the sidebar shows, picked in its tabs.
+    filter: Filter,
     live: Live,
     /// Everyone's pictures, fetched once for every room that shows them.
     avatars: Entity<Avatars>,
@@ -108,6 +114,7 @@ impl Workspace {
             session,
             user,
             rooms: Rooms::Loading,
+            filter: Filter::All,
             live,
             avatars,
             open: None,
@@ -397,13 +404,22 @@ impl Workspace {
             Rooms::Loading | Rooms::Failed(_) => &[],
         };
         let open_id = self.open_id(cx);
+        let filters = room_list::filters(rooms);
+        // A kind whose last room went shows all again.
+        let filter = if filters.contains(&self.filter) {
+            self.filter
+        } else {
+            Filter::All
+        };
         let items: Vec<SidebarMenuItem> = rooms
             .iter()
+            .filter(|room| filter.shows(room))
             .map(|room| self.room_item(room, open_id.as_deref() == Some(room.id()), cx))
             .collect();
 
         let sidebar = Sidebar::new("rooms")
             .w(SIDEBAR_WIDTH)
+            .header(self.tabs(&filters, filter, cx))
             .child(SidebarMenu::new().children(items))
             .footer(
                 SidebarFooter::new().child(
@@ -464,6 +480,61 @@ impl Workspace {
             .child(div().flex_1().min_h_0().child(sidebar))
     }
 
+    /// The bar of tabs above the room list: all rooms, then one per kind,
+    /// as icons. A rounded box like the composer's, as wide as the rooms.
+    fn tabs(
+        &self,
+        filters: &[Filter],
+        current: Filter,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let tabs = filters.iter().map(|&filter| {
+            let (icon, name) = match filter {
+                Filter::All => (IconName::Asterisk, "All rooms"),
+                Filter::Kind(kind) => (kind_icon(kind), kind_name(kind)),
+            };
+            let selected = filter == current;
+            div()
+                .id(SharedString::from(name))
+                .flex_1()
+                .h_7()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(ITEM_RADIUS)
+                .cursor_pointer()
+                .when(selected, |tab| tab.bg(theme.secondary_active))
+                .when(!selected, |tab| {
+                    tab.hover(|tab| tab.bg(theme.secondary_hover))
+                })
+                .child(Icon::new(icon).text_color(if selected {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                }))
+                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter = filter;
+                    cx.notify();
+                }))
+        });
+        div()
+            .w_full()
+            // 16 px from the top bar, as the composer is from the window's
+            // bottom, and from the first room, as the last message is from
+            // the composer: with the sidebar's own 12 px above and below.
+            .my_1()
+            .p(px(2.))
+            .flex()
+            .gap(px(2.))
+            .bg(theme.secondary)
+            .border_1()
+            .border_color(theme.input)
+            .rounded(px(8.))
+            .children(tabs)
+    }
+
     fn room_item(&self, room: &RoomEntry, open: bool, cx: &mut Context<Self>) -> SidebarMenuItem {
         let room_id = room.id().to_owned();
         let entry = room.clone();
@@ -472,6 +543,9 @@ impl Workspace {
 
         SidebarMenuItem::new(room.name().to_owned())
             .icon(kind_icon(room.subscription.kind))
+            // As round as the tabs above: the default 8 px looks rounder on
+            // a short row than on the composer's tall box.
+            .rounded(ITEM_RADIUS)
             // A stable ID keeps keyboard focus on the right room when the list changes.
             .id(SharedString::from(room_id.clone()))
             .active(open)
@@ -567,6 +641,17 @@ impl Render for Workspace {
 
 /// What kind of room it is, at a glance: `#` for a public channel, a
 /// padlock for a private group, `@` for a direct message.
+/// A kind of room's name, for its tab's tooltip.
+fn kind_name(kind: RoomKind) -> &'static str {
+    match kind {
+        RoomKind::Channel => "Channels",
+        RoomKind::Group => "Private groups",
+        RoomKind::Direct => "Direct messages",
+        RoomKind::Livechat => "Omnichannel",
+        RoomKind::Unknown => "Other rooms",
+    }
+}
+
 fn kind_icon(kind: RoomKind) -> IconName {
     match kind {
         RoomKind::Channel => IconName::Hash,

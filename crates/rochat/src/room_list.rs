@@ -3,7 +3,7 @@
 //! tested on its own.
 
 use jiff::Timestamp;
-use rocketchat_api::room::{Room, Subscription};
+use rocketchat_api::room::{Room, RoomKind, Subscription};
 
 /// One room as the sidebar sees it: the user's subscription to it, plus
 /// when its last message was sent (from the room itself).
@@ -107,6 +107,41 @@ pub fn remove(entries: &mut Vec<RoomEntry>, room_id: &str) {
     entries.retain(|entry| entry.id() != room_id);
 }
 
+/// Which rooms the sidebar shows: all, or one kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    Kind(RoomKind),
+}
+
+impl Filter {
+    pub fn shows(self, room: &RoomEntry) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Kind(kind) => room.subscription.kind == kind,
+        }
+    }
+}
+
+/// The order kinds' tabs come in.
+const KIND_ORDER: [RoomKind; 5] = [
+    RoomKind::Channel,
+    RoomKind::Group,
+    RoomKind::Direct,
+    RoomKind::Livechat,
+    RoomKind::Unknown,
+];
+
+/// The filters worth offering: all, then each kind there are rooms of.
+pub fn filters(rooms: &[RoomEntry]) -> Vec<Filter> {
+    let kinds = KIND_ORDER
+        .into_iter()
+        .filter(|&kind| rooms.iter().any(|room| room.subscription.kind == kind))
+        .map(Filter::Kind);
+    std::iter::once(Filter::All).chain(kinds).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +178,29 @@ mod tests {
         let order: Vec<&str> = entries.iter().map(RoomEntry::id).collect();
 
         assert_eq!(order, ["new", "old", "quiet"]);
+    }
+
+    #[test]
+    fn filters_only_for_kinds_there_are() {
+        let entry = |id, kind| RoomEntry {
+            subscription: subscription(id, kind, json!({})),
+            last_message_at: None,
+        };
+        let rooms = [entry("dm", "d"), entry("general", "c"), entry("team", "c")];
+
+        // In a fixed order, not the rooms' order; no tab for groups.
+        assert_eq!(
+            filters(&rooms),
+            [
+                Filter::All,
+                Filter::Kind(RoomKind::Channel),
+                Filter::Kind(RoomKind::Direct)
+            ]
+        );
+        let shown = |filter: Filter| rooms.iter().filter(|r| filter.shows(r)).count();
+        assert_eq!(shown(Filter::All), 3);
+        assert_eq!(shown(Filter::Kind(RoomKind::Channel)), 2);
+        assert_eq!(shown(Filter::Kind(RoomKind::Group)), 0);
     }
 
     #[test]
