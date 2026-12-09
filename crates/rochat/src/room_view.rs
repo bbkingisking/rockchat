@@ -111,6 +111,8 @@ pub struct RoomView {
     outbox: Outbox,
     _composer_events: Subscription,
     _window_activation: Subscription,
+    /// Fetching the latest messages again after a reconnect, quietly.
+    _catch_up: Option<Task<()>>,
 }
 
 impl RoomView {
@@ -180,6 +182,7 @@ impl RoomView {
             outbox: Outbox::Idle,
             _composer_events,
             _window_activation,
+            _catch_up: None,
         };
         // Opening a room is reading it.
         if this.room.has_news() {
@@ -316,6 +319,51 @@ impl RoomView {
                 cx.notify();
             });
         })
+    }
+
+    /// The realtime connection is up (again, or at last): follow the room
+    /// if it wasn't followed yet. (Once followed, the library itself
+    /// restores the subscription after a reconnect.)
+    pub fn connected(&mut self, realtime: &Realtime, cx: &mut Context<Self>) {
+        if let Following::Off = self.following {
+            self.realtime = Some(realtime.clone());
+            self.following = Following::Starting {
+                _task: Self::follow(realtime.clone(), self.room.id().to_owned(), cx),
+            };
+        }
+    }
+
+    /// After a reconnect: fetches the latest messages and merges them in,
+    /// to fill in what came while the connection was down. Nothing visible
+    /// changes but the new messages. (Should more than a page have come,
+    /// the older ones stay missing until the room is reopened.)
+    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        match &self.messages {
+            Messages::Loaded { .. } => {}
+            // Still fetching: that brings the latest anyway.
+            Messages::Loading { .. } => return,
+            // A good moment to try again.
+            Messages::Failed(_) => return self.load(cx),
+        }
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let kind = self.room.subscription.kind;
+        self._catch_up = Some(cx.spawn(async move |this, cx| {
+            let result =
+                tokio_bridge::run(async move { session.history(&room_id, kind, PAGE, None).await })
+                    .await;
+            _ = this.update(cx, |this, cx| match result {
+                Ok(page) => {
+                    // Oldest first, so each lands after the one before.
+                    for message in page.into_iter().rev() {
+                        this.apply(message);
+                    }
+                    cx.notify();
+                }
+                // What's shown stays; the next reconnect tries again.
+                Err(error) => eprintln!("couldn't catch up on the room: {error}"),
+            });
+        }));
     }
 
     /// A new message in this room, or a change to one we may have.

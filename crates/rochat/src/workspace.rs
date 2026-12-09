@@ -6,8 +6,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
+use std::time::Duration;
+
 use gpui_kit::*;
-use rocketchat_api::realtime::Event;
+use rocketchat_api::realtime::{Event, MAX_RETRY_DELAY};
 use rocketchat_api::room::RoomKind;
 use rocketchat_api::user::User;
 use rocketchat_api::{Events, Realtime, Session};
@@ -40,6 +42,9 @@ enum Rooms {
     Failed(SharedString),
 }
 
+/// The first wait before trying to connect again; it doubles each time.
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(2);
+
 /// The realtime connection, as far as we've got opening it.
 enum Live {
     Connecting {
@@ -50,9 +55,23 @@ enum Live {
         /// Keeps the connection open; dropping the last handle closes it.
         realtime: Realtime,
         _events: Task<()>,
+        link: Link,
     },
-    /// The list still works, just doesn't update by itself.
-    Failed(SharedString),
+    /// Couldn't connect; trying again after a pause. Meanwhile the list
+    /// works, it just doesn't update by itself.
+    Waiting {
+        _retry: Task<()>,
+        error: SharedString,
+    },
+    /// The session ended; the connection is closed and stays closed.
+    Ended,
+}
+
+/// Once connected: whether the connection is up right now. The library
+/// reconnects by itself; this only follows what it reports.
+enum Link {
+    Up,
+    Reconnecting,
 }
 
 pub struct Workspace {
@@ -79,7 +98,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let live = Live::Connecting {
-            _task: Self::go_live(session.clone(), window, cx),
+            _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
         };
         let mut this = Self {
             session,
@@ -96,23 +115,62 @@ impl Workspace {
         this
     }
 
-    /// Opens the realtime connection and follows the room list.
-    fn go_live(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+    /// Opens the realtime connection and follows the room list. If that
+    /// fails, tries again after `retry_delay`, then twice as long, and so on.
+    fn go_live(
+        session: Session,
+        retry_delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
+            let attempt = session.clone();
             let result = tokio_bridge::run(async move {
-                let (realtime, events) = Realtime::connect(&session).await?;
+                let (realtime, events) = Realtime::connect(&attempt).await?;
                 realtime.subscribe_room_list().await?;
                 Ok::<_, rocketchat_api::Error>((realtime, events))
             })
             .await;
 
             _ = this.update_in(cx, |this, window, cx| {
-                this.live = match result {
-                    Ok((realtime, events)) => Live::Connected {
-                        realtime,
-                        _events: Self::read_events(events, window, cx),
-                    },
-                    Err(error) => Live::Failed(format!("Not live: {error}").into()),
+                match result {
+                    Ok((realtime, events)) => {
+                        // The open room may have been waiting for this.
+                        if let Some(view) = &this.open {
+                            view.update(cx, |view, cx| view.connected(&realtime, cx));
+                        }
+                        this.live = Live::Connected {
+                            realtime,
+                            _events: Self::read_events(events, window, cx),
+                            link: Link::Up,
+                        };
+                    }
+                    Err(error) if error.is_logged_out() => return this.session_ended(cx),
+                    Err(error) => {
+                        this.live = Live::Waiting {
+                            _retry: Self::retry_later(session, retry_delay, window, cx),
+                            error: error.to_string().into(),
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        })
+    }
+
+    /// Waits `delay`, then connects again (with a longer delay for next time).
+    fn retry_later(
+        session: Session,
+        delay: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            _ = this.update_in(cx, |this, window, cx| {
+                let next = (delay * 2).min(MAX_RETRY_DELAY);
+                this.live = Live::Connecting {
+                    _task: Self::go_live(session, next, window, cx),
                 };
                 cx.notify();
             });
@@ -139,6 +197,18 @@ impl Workspace {
     fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         // Messages are for the open room; it may be the only room following.
         match event {
+            Event::ConnectionLost { .. } => return self.set_link(Link::Reconnecting, cx),
+            Event::Reconnected => {
+                self.set_link(Link::Up, cx);
+                // Whatever happened while we were away was missed: fetch it.
+                self.refresh_rooms(cx);
+                if let Some(view) = &self.open {
+                    view.update(cx, |view, cx| view.catch_up(cx));
+                }
+                return;
+            }
+            // The token no longer works (e.g. revoked); the library has given up.
+            Event::Stopped { .. } => return self.session_ended(cx),
             Event::Message(message) => {
                 if let Some(view) = self.open_view(&message.room_id, cx) {
                     view.update(cx, |view, cx| view.on_message(message, window, cx));
@@ -170,17 +240,28 @@ impl Workspace {
             Event::SubscriptionRemoved { room_id } | Event::RoomRemoved { room_id } => {
                 room_list::remove(entries, &room_id)
             }
-            // Connection trouble comes in step 3c.
             _ => return,
         }
         cx.notify();
     }
 
-    /// Fetches the room list (again).
+    fn set_link(&mut self, to: Link, cx: &mut Context<Self>) {
+        if let Live::Connected { link, .. } = &mut self.live {
+            *link = to;
+            cx.notify();
+        }
+    }
+
+    /// Fetches the room list (again), showing "Loading rooms…" meanwhile.
     fn load_rooms(&mut self, cx: &mut Context<Self>) {
         self.rooms = Rooms::Loading;
         cx.notify();
+        self.refresh_rooms(cx);
+    }
 
+    /// Fetches the room list again; the list shown stays until the new one
+    /// is in, and stays if fetching fails.
+    fn refresh_rooms(&mut self, cx: &mut Context<Self>) {
         let session = self.session.clone();
         self._load_rooms = Some(cx.spawn(async move |this, cx| {
             // Both at once: the names and counts, and the last-message times.
@@ -190,12 +271,19 @@ impl Workspace {
             .await;
 
             _ = this.update(cx, |this, cx| {
-                this.rooms = match result {
+                match result {
                     Ok((subscriptions, rooms)) => {
-                        Rooms::Loaded(room_list::build(subscriptions, &rooms))
+                        this.rooms = Rooms::Loaded(room_list::build(subscriptions, &rooms));
                     }
-                    Err(error) => Rooms::Failed(format!("Couldn't load rooms: {error}").into()),
-                };
+                    Err(error) if error.is_logged_out() => return this.session_ended(cx),
+                    Err(error) => match this.rooms {
+                        Rooms::Loaded(_) => eprintln!("couldn't refresh the rooms: {error}"),
+                        Rooms::Loading | Rooms::Failed(_) => {
+                            this.rooms =
+                                Rooms::Failed(format!("Couldn't load rooms: {error}").into());
+                        }
+                    },
+                }
                 cx.notify();
             });
         }));
@@ -209,7 +297,7 @@ impl Workspace {
         let session = self.session.clone();
         let realtime = match &self.live {
             Live::Connected { realtime, .. } => Some(realtime.clone()),
-            Live::Connecting { .. } | Live::Failed(_) => None,
+            Live::Connecting { .. } | Live::Waiting { .. } | Live::Ended => None,
         };
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
@@ -232,6 +320,33 @@ impl Workspace {
         self.open
             .as_ref()
             .map(|view| view.read(cx).room_id().to_owned())
+    }
+
+    /// The server no longer accepts our login (it was revoked, or expired):
+    /// forgets the saved session and goes back to the login screen.
+    fn session_ended(&mut self, cx: &mut Context<Self>) {
+        if self.logging_out {
+            return;
+        }
+        self.logging_out = true;
+        // Close the connection, if any; nothing more is coming.
+        self.live = Live::Ended;
+
+        let server = self.session.client().server().to_owned();
+        self._log_out = Some(cx.spawn(async move |this, cx| {
+            let forgotten = cx
+                .background_spawn(async move { SavedSession::delete(&server) })
+                .await;
+            let mut notice = "Your session has ended. Please log in again.".to_owned();
+            if let Err(error) = forgotten {
+                notice.push_str(&format!(" (Couldn't remove the saved login: {error})"));
+            }
+            _ = this.update(cx, |_, cx| {
+                cx.emit(LoggedOut {
+                    notice: Some(notice.into()),
+                });
+            });
+        }));
     }
 
     /// Logs out on the server and forgets the saved session, then emits [`LoggedOut`].
@@ -365,8 +480,13 @@ impl Workspace {
     fn live_status(&self) -> Option<SharedString> {
         match &self.live {
             Live::Connecting { .. } => Some("Connecting…".into()),
-            Live::Connected { .. } => None,
-            Live::Failed(error) => Some(error.clone()),
+            Live::Connected { link: Link::Up, .. } => None,
+            Live::Connected {
+                link: Link::Reconnecting,
+                ..
+            } => Some("Reconnecting…".into()),
+            Live::Waiting { error, .. } => Some(format!("Not live ({error}), retrying…").into()),
+            Live::Ended => Some("Session ended".into()),
         }
     }
 
