@@ -1,6 +1,7 @@
 mod avatars;
 mod icons;
 mod login;
+mod presence;
 mod room_list;
 mod room_view;
 mod saved_session;

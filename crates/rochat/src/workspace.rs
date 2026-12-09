@@ -16,6 +16,7 @@ use rocketchat_api::user::User;
 use rocketchat_api::{Events, Realtime, Session};
 
 use crate::avatars::Avatars;
+use crate::presence::Online;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::RoomView;
 use crate::saved_session::SavedSession;
@@ -94,7 +95,10 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// Logging out is in progress.
     logging_out: bool,
+    /// Who's online, for the DM rows.
+    online: Online,
     _load_rooms: Option<Task<()>>,
+    _load_presence: Option<Task<()>>,
     _log_out: Option<Task<()>>,
 }
 
@@ -120,7 +124,9 @@ impl Workspace {
             open: None,
             notice,
             logging_out: false,
+            online: Online::default(),
             _load_rooms: None,
+            _load_presence: None,
             _log_out: None,
         };
         this.load_rooms(cx);
@@ -140,6 +146,10 @@ impl Workspace {
             let result = tokio_bridge::run(async move {
                 let (realtime, events) = Realtime::connect(&attempt).await?;
                 realtime.subscribe_room_list().await?;
+                // Without it the app still works, just with no green @s.
+                if let Err(error) = realtime.subscribe_presence().await {
+                    eprintln!("couldn't follow who's online: {error}");
+                }
                 Ok::<_, rocketchat_api::Error>((realtime, events))
             })
             .await;
@@ -156,6 +166,8 @@ impl Workspace {
                             _events: Self::read_events(events, window, cx),
                             link: Link::Up,
                         };
+                        // After subscribing, so no change falls in between.
+                        this.load_presence(cx);
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
                     Err(error) => {
@@ -214,6 +226,7 @@ impl Workspace {
                 self.set_link(Link::Up, cx);
                 // Whatever happened while we were away was missed: fetch it.
                 self.refresh_rooms(cx);
+                self.load_presence(cx);
                 if let Some(view) = &self.open {
                     view.update(cx, |view, cx| view.catch_up(cx));
                 }
@@ -224,6 +237,14 @@ impl Workspace {
             Event::Message(message) => {
                 if let Some(view) = self.open_view(&message.room_id, cx) {
                     view.update(cx, |view, cx| view.on_message(message, window, cx));
+                }
+                return;
+            }
+            Event::UserStatus(presence) => {
+                // Many a minute on a big server; redraw only when someone
+                // came online or left it.
+                if self.online.apply(presence) {
+                    cx.notify();
                 }
                 return;
             }
@@ -269,6 +290,21 @@ impl Workspace {
         self.rooms = Rooms::Loading;
         cx.notify();
         self.refresh_rooms(cx);
+    }
+
+    /// Fetches who's online. Failing is fine: the DM rows just stay grey.
+    fn load_presence(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self._load_presence = Some(cx.spawn(async move |this, cx| {
+            let result = tokio_bridge::run(async move { session.presence().await }).await;
+            _ = this.update(cx, |this, cx| match result {
+                Ok(everyone) => {
+                    this.online.replace(everyone);
+                    cx.notify();
+                }
+                Err(error) => eprintln!("couldn't fetch who's online: {error}"),
+            });
+        }));
     }
 
     /// Fetches the room list again; the list shown stays until the new one
@@ -544,8 +580,17 @@ impl Workspace {
         let unread = room.subscription.unread as usize;
         let news = room.has_news();
 
+        let kind = room.subscription.kind;
+        // A DM's @ turns green while the other person is online.
+        let online = kind == RoomKind::Direct
+            && self
+                .online
+                .in_direct(&room.subscription.name, &self.user.username);
+        let icon =
+            Icon::new(kind_icon(kind)).when(online, |icon| icon.text_color(cx.theme().green));
+
         SidebarMenuItem::new(room.name().to_owned())
-            .icon(kind_icon(room.subscription.kind))
+            .icon(icon)
             // As round as the tabs above: the default 8 px looks rounder on
             // a short row than on the composer's tall box.
             .rounded(ITEM_RADIUS)
