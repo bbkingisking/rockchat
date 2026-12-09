@@ -4,7 +4,8 @@
 //! is hovered, and finishes the loop when it isn't.
 //!
 //! rochat ships no logos and knows no servers': a logo is a file you put in
-//! the server's overrides folder, `logo.wasm` in [`overrides_dir`].
+//! the server's overrides folder, `logo.wasm` in [`overrides_dir`], put
+//! there from Settings → Server.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -33,7 +34,12 @@ pub fn overrides_dir(server: &str) -> Option<PathBuf> {
     )
 }
 
+/// The logo's file in a server's overrides folder.
+const FILE_NAME: &str = "logo.wasm";
+
 pub struct ServerLogo {
+    /// Where the logo's file is, or would be.
+    path: Option<PathBuf>,
     logo: Option<Logo>,
     /// The resting frame, and the background it was drawn on.
     resting: Option<(u32, Frame)>,
@@ -47,47 +53,96 @@ impl ServerLogo {
     /// Looks for the server's logo, and loads and checks it off the main
     /// thread. No file: no logo, quietly.
     pub fn new(server: &str, cx: &mut Context<Self>) -> Self {
-        let path = overrides_dir(server).map(|dir| dir.join("logo.wasm"));
-        let load = path.map(|path| {
-            cx.spawn(async move |this, cx| {
-                let loaded = cx
-                    .background_spawn(async move {
-                        let bytes = match std::fs::read(&path) {
-                            Ok(bytes) => bytes,
-                            Err(_) => {
-                                log::debug!("no logo at {}", path.display());
-                                return None;
-                            }
-                        };
-                        match Logo::load(&bytes) {
-                            Ok(logo) => {
-                                log::debug!(
-                                    "logo from {}: a {} s loop",
-                                    path.display(),
-                                    logo.length()
-                                );
-                                Some(logo)
-                            }
-                            Err(error) => {
-                                log::warn!("not using the logo at {}: {error}", path.display());
-                                None
-                            }
-                        }
-                    })
-                    .await;
-                _ = this.update(cx, |this, cx| {
-                    this.logo = loaded;
-                    cx.notify();
-                });
-            })
-        });
-        Self {
+        let mut this = Self {
+            path: overrides_dir(server).map(|dir| dir.join(FILE_NAME)),
             logo: None,
             resting: None,
             playing: None,
             hovered: false,
-            _load: load,
+            _load: None,
+        };
+        this.reload(cx);
+        this
+    }
+
+    /// Forgets the logo shown, and loads the file again.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.logo = None;
+        self.resting = None;
+        self.playing = None;
+        cx.notify();
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let bytes = match std::fs::read(&path) {
+                        Ok(bytes) => bytes,
+                        Err(_) => {
+                            log::debug!("no logo at {}", path.display());
+                            return None;
+                        }
+                    };
+                    match Logo::load(&bytes) {
+                        Ok(logo) => {
+                            log::debug!("logo from {}: a {} s loop", path.display(), logo.length());
+                            Some(logo)
+                        }
+                        Err(error) => {
+                            log::warn!("not using the logo at {}: {error}", path.display());
+                            None
+                        }
+                    }
+                })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.logo = loaded;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Makes the file at `from` the server's logo: checks it against the
+    /// spec, and copies it into the overrides folder, so moving or deleting
+    /// the original doesn't lose it. Says why, if it isn't a logo.
+    pub fn install(&mut self, from: PathBuf, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let Some(to) = self.path.clone() else {
+            return Task::ready(Err("there's no folder for settings on this system".into()));
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_spawn(async move {
+                let bytes = std::fs::read(&from).map_err(|e| format!("Can't read it: {e}"))?;
+                Logo::load(&bytes).map_err(|e| format!("Not a logo: {e}"))?;
+                if let Some(dir) = to.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
+                log::debug!("logo copied from {} to {}", from.display(), to.display());
+                Ok::<(), String>(())
+            })
+            .await?;
+            _ = this.update(cx, |this, cx| this.reload(cx));
+            Ok(())
+        })
+    }
+
+    /// Deletes the server's logo.
+    pub fn remove(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(path) = &self.path {
+            match std::fs::remove_file(path) {
+                Ok(()) => log::debug!("logo removed: {}", path.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
         }
+        self.reload(cx);
+        Ok(())
+    }
+
+    /// The loop's length if there's a logo (0 for a still one).
+    pub fn length(&self) -> Option<f32> {
+        self.logo.as_ref().map(Logo::length)
     }
 
     pub fn is_shown(&self) -> bool {

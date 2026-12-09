@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::label::Label;
@@ -11,6 +12,7 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -190,6 +192,11 @@ pub struct Workspace {
     _open_cache: Option<Task<()>>,
     /// The server's name as its admin set it, for the top bar.
     site_name: Option<String>,
+    /// Which of Settings' sections is open (one at most), kept while the
+    /// app runs.
+    settings_open: Rc<RefCell<Vec<usize>>>,
+    /// Why the last logo chosen in Settings wasn't taken, shown under it.
+    logo_error: Option<String>,
     /// The server's logo, if you've given it one (`server_logo.rs`).
     server_logo: Entity<ServerLogo>,
     _load_site_name: Option<Task<()>>,
@@ -235,6 +242,8 @@ impl Workspace {
             found: Vec::new(),
             _open_cache: None,
             site_name: None,
+            settings_open: Rc::new(RefCell::new(vec![0])),
+            logo_error: None,
             server_logo,
             _load_site_name: None,
             _load_rooms: None,
@@ -616,15 +625,72 @@ impl Workspace {
         if window.has_active_dialog(cx) {
             return;
         }
+        let workspace = cx.entity().downgrade();
+        let logo = self.server_logo.clone();
+        let open = self.settings_open.clone();
+        let server = top_bar_name(self.site_name.as_deref(), self.session.client().server());
         // Built again on every frame it shows, from the settings now.
-        window.open_dialog(cx, |dialog, _, cx| {
+        self.logo_error = None;
+        window.open_dialog(cx, move |dialog, _, cx| {
             let settings = Settings::get(cx).clone();
+            let logo_error = workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).logo_error.clone());
+            let form = SettingsForm {
+                settings: &settings,
+                open: open.clone(),
+                server: &server,
+                logo_length: logo.read(cx).length(),
+                logo_error,
+                workspace: workspace.clone(),
+            };
             dialog
                 .title("Settings")
-                .w(px(420.))
+                .w(px(460.))
                 .min_h_0()
-                .child(settings_form(&settings, cx))
+                .child(form.render(cx))
         });
+    }
+
+    /// Settings → Server → Server logo → Choose…: a file picker, then the
+    /// file is checked and copied (`ServerLogo::install`); if it isn't a
+    /// logo, a notification says why.
+    fn choose_server_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as logo".into()),
+        });
+        let logo = self.server_logo.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(installing) =
+                cx.update(|_, cx| logo.update(cx, |logo, cx| logo.install(path, cx)))
+            else {
+                return;
+            };
+            let result = installing.await;
+            _ = this.update(cx, |this, cx| {
+                this.logo_error = result.err();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_server_logo(&mut self, cx: &mut Context<Self>) {
+        self.logo_error = self
+            .server_logo
+            .update(cx, |logo, cx| logo.remove(cx))
+            .err()
+            .map(|why| format!("Couldn't remove it: {why}"));
+        cx.notify();
     }
 
     fn find_room(&mut self, _: &FindRoom, window: &mut Window, cx: &mut Context<Self>) {
@@ -1274,90 +1340,200 @@ impl RenderOnce for MeRow {
 
 /// The rows of the settings dialog: a label on the left, its control on
 /// the right.
-fn settings_form(settings: &Settings, cx: &App) -> impl IntoElement {
-    let row = |label: &'static str, control: AnyElement| {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .py_2()
-            .child(Label::new(label))
-            .child(control)
-    };
+/// What the Settings dialog shows, in sections that open and close.
+struct SettingsForm<'a> {
+    settings: &'a Settings,
+    /// Which sections are open; changed by clicking their titles.
+    open: Rc<RefCell<Vec<usize>>>,
+    /// The server, as the top bar calls it.
+    server: &'a str,
+    /// The server logo's loop length, if there's a logo.
+    logo_length: Option<f32>,
+    /// Why the last file chosen wasn't taken.
+    logo_error: Option<String>,
+    workspace: WeakEntity<Workspace>,
+}
 
-    let appearances = [
-        (Appearance::System, "System"),
-        (Appearance::Light, "Light"),
-        (Appearance::Dark, "Dark"),
-    ];
-    let appearance = ButtonGroup::new("appearance")
-        .outline()
-        .small()
-        .children(appearances.iter().map(|(appearance, name)| {
-            Button::new(*name)
-                .label(*name)
-                .selected(settings.appearance == *appearance)
-        }))
-        .on_click(move |clicked, window, cx| {
-            if let Some((appearance, _)) = clicked.first().and_then(|&i| appearances.get(i)) {
-                let appearance = *appearance;
-                Settings::update(window, cx, |settings| settings.appearance = appearance);
-            }
-        });
-
-    let size = settings.font_size;
-    let text_size = div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .child(
-            Button::new("smaller")
-                .ghost()
-                .small()
-                .icon(IconName::Minus)
-                .disabled(size <= *FONT_SIZES.start())
-                .on_click(|_, window, cx| {
-                    Settings::update(window, cx, |settings| settings.font_size -= 1)
-                }),
-        )
-        .child(div().w(px(48.)).text_center().child(format!("{size} px")))
-        .child(
-            Button::new("larger")
-                .ghost()
-                .small()
-                .icon(IconName::Plus)
-                .disabled(size >= *FONT_SIZES.end())
-                .on_click(|_, window, cx| {
-                    Settings::update(window, cx, |settings| settings.font_size += 1)
-                }),
-        )
-        .child(
-            Button::new("default-size")
-                .ghost()
-                .small()
-                .label("Default")
-                .disabled(size == DEFAULT_FONT_SIZE)
-                .on_click(|_, window, cx| {
-                    Settings::update(window, cx, |settings| {
-                        settings.font_size = DEFAULT_FONT_SIZE
-                    })
-                }),
-        );
-
-    div()
-        .flex()
-        .flex_col()
-        .pb_2()
-        .child(row("Appearance", appearance.into_any_element()))
-        .child(row("Text size", text_size.into_any_element()))
-        .child(
+impl SettingsForm<'_> {
+    fn render(self, cx: &App) -> impl IntoElement {
+        let open = self.open.borrow().clone();
+        let note = |text: String| {
             div()
-                .pt_2()
+                .pt_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Changes apply at once and are kept for next time."),
-        )
+                .child(text)
+        };
+        let state = self.open.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pb_2()
+            .child(
+                // One section open at a time.
+                Accordion::new("settings")
+                    .multiple(false)
+                    .item(|item| {
+                        item.open(open.contains(&0))
+                            .title("Appearance")
+                            .child(self.appearance())
+                    })
+                    .item(|item| {
+                        item.open(open.contains(&1))
+                            .title("Server")
+                            .child(self.server(cx))
+                    })
+                    .on_toggle_click(move |open, window, _| {
+                        *state.borrow_mut() = open.to_vec();
+                        window.refresh();
+                    }),
+            )
+            .child(note(
+                "Changes apply at once and are kept for next time.".into(),
+            ))
+    }
+
+    fn appearance(&self) -> impl IntoElement {
+        let settings = self.settings;
+        let appearances = [
+            (Appearance::System, "System"),
+            (Appearance::Light, "Light"),
+            (Appearance::Dark, "Dark"),
+        ];
+        let appearance = ButtonGroup::new("appearance")
+            .outline()
+            .small()
+            .children(appearances.iter().map(|(appearance, name)| {
+                Button::new(*name)
+                    .label(*name)
+                    .selected(settings.appearance == *appearance)
+            }))
+            .on_click(move |clicked, window, cx| {
+                if let Some((appearance, _)) = clicked.first().and_then(|&i| appearances.get(i)) {
+                    let appearance = *appearance;
+                    Settings::update(window, cx, |settings| settings.appearance = appearance);
+                }
+            });
+
+        let size = settings.font_size;
+        let text_size = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("smaller")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Minus)
+                    .disabled(size <= *FONT_SIZES.start())
+                    .on_click(|_, window, cx| {
+                        Settings::update(window, cx, |settings| settings.font_size -= 1)
+                    }),
+            )
+            .child(div().w(px(48.)).text_center().child(format!("{size} px")))
+            .child(
+                Button::new("larger")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .disabled(size >= *FONT_SIZES.end())
+                    .on_click(|_, window, cx| {
+                        Settings::update(window, cx, |settings| settings.font_size += 1)
+                    }),
+            )
+            .child(
+                Button::new("default-size")
+                    .ghost()
+                    .small()
+                    .label("Default")
+                    .disabled(size == DEFAULT_FONT_SIZE)
+                    .on_click(|_, window, cx| {
+                        Settings::update(window, cx, |settings| {
+                            settings.font_size = DEFAULT_FONT_SIZE
+                        })
+                    }),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .child(settings_row("Appearance", appearance.into_any_element()))
+            .child(settings_row("Text size", text_size.into_any_element()))
+    }
+
+    /// Settings for this server, kept on this computer only.
+    fn server(&self, cx: &App) -> impl IntoElement {
+        let workspace = self.workspace.clone();
+        let choose = Button::new("choose-logo")
+            .outline()
+            .small()
+            .label("Choose…")
+            .on_click(move |_, window, cx| {
+                _ = workspace.update(cx, |this, cx| this.choose_server_logo(window, cx));
+            });
+        let workspace = self.workspace.clone();
+        let remove = Button::new("remove-logo")
+            .ghost()
+            .small()
+            .label("Remove")
+            .disabled(self.logo_length.is_none())
+            .on_click(move |_, _, cx| {
+                _ = workspace.update(cx, |this, cx| this.remove_server_logo(cx));
+            });
+        let now = match self.logo_length {
+            None => "None".to_string(),
+            Some(length) if length > 0. => format!("Animated, {length} s"),
+            Some(_) => "Still".to_string(),
+        };
+        let logo = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(now),
+            )
+            .child(choose)
+            .child(remove);
+        div()
+            .flex()
+            .flex_col()
+            .child(settings_row("Server logo", logo.into_any_element()))
+            .when_some(self.logo_error.clone(), |section, why| {
+                section.child(
+                    div()
+                        .pb_2()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(why),
+                )
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "For {}, on this computer only. A logo is a WebAssembly file \
+                         that draws itself; it plays while you hover the server's name.",
+                        self.server
+                    )),
+            )
+    }
+}
+
+/// One setting: its name on the left, its control on the right.
+fn settings_row(label: &'static str, control: AnyElement) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .py_2()
+        .child(Label::new(label))
+        .child(control)
 }
 
 #[cfg(test)]

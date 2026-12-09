@@ -61,7 +61,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::TooBig(size) => write!(f, "{size} bytes, more than {MAX_FILE}"),
-            Error::Invalid(error) => write!(f, "not a usable WebAssembly module: {error}"),
+            Error::Invalid(error) => write!(f, "{error}"),
             Error::Imports(what) => write!(f, "imports {what}; a logo may import nothing"),
             Error::NoMemory => write!(f, "exports no memory named `memory`"),
             Error::MemoryTooBig(bytes) => {
@@ -114,10 +114,13 @@ impl Logo {
         if bytes.len() > MAX_FILE {
             return Err(Error::TooBig(bytes.len()));
         }
+        if !bytes.starts_with(b"\0asm") {
+            return Err(Error::Invalid("not a WebAssembly file".into()));
+        }
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
-        let module = Module::new(&engine, bytes).map_err(|e| Error::Invalid(e.to_string()))?;
+        let module = Module::new(&engine, bytes).map_err(|e| Error::Invalid(first_line(&e)))?;
 
         if let Some(import) = module.imports().next() {
             return Err(Error::Imports(format!(
@@ -236,11 +239,22 @@ impl Logo {
     }
 }
 
+/// An error's first line: wasmi's can go on to show where, at length.
+fn first_line(error: &impl fmt::Display) -> String {
+    error
+        .to_string()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
 fn failure(error: wasmi::Error) -> Error {
     if error.as_trap_code() == Some(TrapCode::OutOfFuel) {
         Error::OutOfFuel
     } else {
-        Error::Trap(error.to_string())
+        Error::Trap(first_line(&error))
     }
 }
 
@@ -433,7 +447,10 @@ mod tests {
 
     #[test]
     fn refuses_what_isnt_a_logo() {
-        assert!(matches!(Logo::load(b"GIF89a"), Err(Error::Invalid(_))));
+        assert_eq!(
+            Logo::load(b"GIF89a").err().map(|e| e.to_string()),
+            Some("not a WebAssembly file".into())
+        );
         let no_frame = wat::parse_str(
             r#"(module
                 (memory (export "memory") 1)

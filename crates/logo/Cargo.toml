@@ -6,7 +6,9 @@ description = "rochat's logos: WebAssembly modules that draw themselves (docs/lo
 publish = false
 
 [dependencies]
-wasmi = "2"
+# No `wat`: a logo is a binary module, and text would be parsed as one.
+# No `memory64`: logos have small 32-bit memories.
+wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 
 [dev-dependencies]
 wat = "1"
