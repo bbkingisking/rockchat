@@ -71,6 +71,42 @@ pub fn sort(entries: &mut [RoomEntry]) {
     });
 }
 
+/// A subscription was added or changed (realtime): update its room, add it
+/// if new, or drop it if now hidden. Keeps the list sorted.
+pub fn apply_subscription(entries: &mut Vec<RoomEntry>, subscription: Subscription) {
+    let existing = entries
+        .iter()
+        .position(|entry| entry.id() == subscription.room_id);
+    match (existing, subscription.open) {
+        (Some(index), true) => entries[index].subscription = subscription,
+        (Some(index), false) => {
+            entries.remove(index);
+        }
+        // A room we didn't list: new, or unhidden. Its last-message time
+        // comes with the room change that follows.
+        (None, true) => entries.push(RoomEntry {
+            subscription,
+            last_message_at: None,
+        }),
+        (None, false) => {}
+    }
+    sort(entries);
+}
+
+/// A room changed (realtime), e.g. a new message: take its last-message
+/// time. Keeps the list sorted. Rooms we don't list are ignored.
+pub fn apply_room(entries: &mut [RoomEntry], room: &Room) {
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.id() == room.id) {
+        entry.last_message_at = room.last_message_at;
+        sort(entries);
+    }
+}
+
+/// The user left the room, or it was deleted.
+pub fn remove(entries: &mut Vec<RoomEntry>, room_id: &str) {
+    entries.retain(|entry| entry.id() != room_id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +158,40 @@ mod tests {
         assert!(!entry(json!({ "ls": "2026-07-01T00:00:00Z" }), at).has_news());
         assert!(entry(json!({}), at).has_news(), "never opened");
         assert!(!entry(json!({}), None).has_news(), "no messages at all");
+    }
+
+    #[test]
+    fn live_changes_keep_the_order() {
+        let mut entries = build(
+            vec![
+                subscription("a", "p", json!({})),
+                subscription("b", "d", json!({})),
+            ],
+            &[
+                room("a", Some("2026-06-01T00:00:00Z")),
+                room("b", Some("2026-01-01T00:00:00Z")),
+            ],
+        );
+        let order = |entries: &[RoomEntry]| -> Vec<String> {
+            entries.iter().map(|e| e.id().to_owned()).collect()
+        };
+
+        // A message in "b" moves it to the top.
+        apply_room(&mut entries, &room("b", Some("2026-07-01T00:00:00Z")));
+        assert_eq!(order(&entries), ["b", "a"]);
+
+        // A new DM arrives, with its room change right after.
+        apply_subscription(&mut entries, subscription("c", "d", json!({ "unread": 1 })));
+        apply_room(&mut entries, &room("c", Some("2026-08-01T00:00:00Z")));
+        assert_eq!(order(&entries), ["c", "b", "a"]);
+        assert!(entries[0].has_news());
+
+        // Hiding "b", then leaving "a".
+        apply_subscription(
+            &mut entries,
+            subscription("b", "d", json!({ "open": false })),
+        );
+        remove(&mut entries, "a");
+        assert_eq!(order(&entries), ["c"]);
     }
 }

@@ -7,9 +7,10 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::sidebar::{Sidebar, SidebarFooter, SidebarMenu, SidebarMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rocketchat_api::Session;
+use rocketchat_api::realtime::Event;
 use rocketchat_api::room::RoomKind;
 use rocketchat_api::user::User;
+use rocketchat_api::{Events, Realtime, Session};
 
 use crate::room_list::{self, RoomEntry};
 use crate::room_view::RoomView;
@@ -32,10 +33,27 @@ enum Rooms {
     Failed(SharedString),
 }
 
+/// The realtime connection, as far as we've got opening it.
+enum Live {
+    Connecting {
+        _task: Task<()>,
+    },
+    /// Events flow in, and `_events` applies them as they come.
+    Connected {
+        /// Keeps the connection open; dropping the last handle closes it.
+        #[expect(dead_code, reason = "used to follow the open room in step 3b")]
+        realtime: Realtime,
+        _events: Task<()>,
+    },
+    /// The list still works, just doesn't update by itself.
+    Failed(SharedString),
+}
+
 pub struct Workspace {
     session: Session,
     user: User,
     rooms: Rooms,
+    live: Live,
     /// The open room, if any.
     open: Option<Entity<RoomView>>,
     /// A message for the user, e.g. from logging in.
@@ -53,10 +71,14 @@ impl Workspace {
         notice: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let live = Live::Connecting {
+            _task: Self::go_live(session.clone(), cx),
+        };
         let mut this = Self {
             session,
             user,
             rooms: Rooms::Loading,
+            live,
             open: None,
             notice,
             logging_out: false,
@@ -65,6 +87,66 @@ impl Workspace {
         };
         this.load_rooms(cx);
         this
+    }
+
+    /// Opens the realtime connection and follows the room list.
+    fn go_live(session: Session, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let result = tokio_bridge::run(async move {
+                let (realtime, events) = Realtime::connect(&session).await?;
+                realtime.subscribe_room_list().await?;
+                Ok::<_, rocketchat_api::Error>((realtime, events))
+            })
+            .await;
+
+            _ = this.update(cx, |this, cx| {
+                this.live = match result {
+                    Ok((realtime, events)) => Live::Connected {
+                        realtime,
+                        _events: Self::read_events(events, cx),
+                    },
+                    Err(error) => Live::Failed(format!("Not live: {error}").into()),
+                };
+                cx.notify();
+            });
+        })
+    }
+
+    /// Hands each realtime event to [`Self::on_event`], until the
+    /// connection closes or the workspace goes away.
+    fn read_events(mut events: Events, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            // No tokio bridge needed: the library promises `next` works
+            // from any executor.
+            while let Some(event) = events.next().await {
+                if this
+                    .update(cx, |this, cx| this.on_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        // Until the list has loaded there's nothing to update; what the
+        // load brings is at least as new.
+        let Rooms::Loaded(entries) = &mut self.rooms else {
+            return;
+        };
+        match event {
+            Event::SubscriptionChanged(subscription) => {
+                room_list::apply_subscription(entries, subscription)
+            }
+            Event::RoomChanged(room) => room_list::apply_room(entries, &room),
+            Event::SubscriptionRemoved { room_id } | Event::RoomRemoved { room_id } => {
+                room_list::remove(entries, &room_id)
+            }
+            // Messages come in step 3b, connection trouble in 3c.
+            _ => return,
+        }
+        cx.notify();
     }
 
     /// Fetches the room list (again).
@@ -160,7 +242,18 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(Label::new(format!("@{}", self.user.username)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(Label::new(format!("@{}", self.user.username)))
+                                .children(self.live_status().map(|status| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(status)
+                                })),
+                        )
                         .child(
                             Button::new("log-out")
                                 .ghost()
@@ -194,6 +287,15 @@ impl Workspace {
                 item.suffix(|_, cx| news_dot(cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.open(entry.clone(), cx)))
+    }
+
+    /// A word on the realtime connection, unless all is well.
+    fn live_status(&self) -> Option<SharedString> {
+        match &self.live {
+            Live::Connecting { .. } => Some("Connecting…".into()),
+            Live::Connected { .. } => None,
+            Live::Failed(error) => Some(error.clone()),
+        }
     }
 
     /// The right-hand side: the open room, or what's going on with the list.

@@ -112,6 +112,9 @@ impl Events {
     /// connection is closed for good and every event has been read.
     ///
     /// Keep reading: events queue up until they're read.
+    ///
+    /// Unlike the rest of the library, this needs no tokio runtime: it can
+    /// be awaited from any executor (e.g. a GUI's).
     pub async fn next(&mut self) -> Option<Event> {
         self.events.recv().await
     }
