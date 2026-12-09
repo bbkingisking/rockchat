@@ -39,6 +39,8 @@ struct Rochat {
     _screen_events: Subscription,
     /// Keeps the "OS appearance changed" callback alive; dropping it would unsubscribe.
     _appearance: Subscription,
+    /// Re-reads the OS's Reduce Motion when the window comes to the front.
+    _activation: Subscription,
 }
 
 impl Rochat {
@@ -52,6 +54,14 @@ impl Rochat {
             settings::apply(window, cx);
         });
 
+        // Reduce Motion set to the OS's: read it again whenever the window
+        // comes to the front (macOS doesn't tell us when it changes).
+        let _activation = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                settings::apply_reduce_motion(cx);
+            }
+        });
+
         // On launch, try the saved session first.
         let login = cx.new(|cx| Login::new(window, cx));
         login.update(cx, |login, cx| login.restore(window, cx));
@@ -60,6 +70,7 @@ impl Rochat {
             _screen_events: Self::when_logged_in(&login, window, cx),
             screen: Screen::Login(login),
             _appearance,
+            _activation,
         }
     }
 

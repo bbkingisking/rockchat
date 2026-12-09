@@ -1,10 +1,12 @@
-//! What you can change about rochat: light or dark, and the text size.
+//! What you can change about rochat: light or dark, the text size, and
+//! whether to reduce motion.
 //! Kept in a small file in the user's config folder
 //! (`~/Library/Application Support/rochat/settings.json` on macOS). It
 //! survives logging out, since nothing in it is about the account.
 
 use std::path::PathBuf;
 
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Global, Window, px};
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,17 @@ pub enum Appearance {
     Dark,
 }
 
+/// Whether to keep things still: animated emoji and pictures, and GPUI
+/// Kit's transitions. `System` follows the OS's Reduce Motion setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReduceMotion {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
 /// The text sizes on offer, in pixels; everything else is laid out from it.
 pub const FONT_SIZES: std::ops::RangeInclusive<u8> = 11..=20;
 /// The theme files' own size.
@@ -29,6 +42,7 @@ pub const DEFAULT_FONT_SIZE: u8 = 14;
 pub struct Settings {
     pub appearance: Appearance,
     pub font_size: u8,
+    pub reduce_motion: ReduceMotion,
 }
 
 impl Default for Settings {
@@ -36,6 +50,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             font_size: DEFAULT_FONT_SIZE,
+            reduce_motion: ReduceMotion::System,
         }
     }
 }
@@ -104,6 +119,7 @@ impl Settings {
 static DEFAULTS: Settings = Settings {
     appearance: Appearance::System,
     font_size: DEFAULT_FONT_SIZE,
+    reduce_motion: ReduceMotion::System,
 };
 
 fn path() -> Option<PathBuf> {
@@ -122,6 +138,29 @@ pub fn apply(window: &mut Window, cx: &mut App) {
     };
     Theme::change(mode, Some(window), cx);
     Theme::update(cx, |theme| theme.font_size = px(settings.font_size.into()));
+    apply_reduce_motion(cx);
+}
+
+/// Tells GPUI whether to reduce motion. With `System`, GPUI Kit reads the
+/// OS's setting: macOS's Reduce motion, Windows' Animation effects, or on
+/// Linux the desktop portal's reduced-motion setting (GNOME's and KDE's
+/// animation switches). Linux is followed live; macOS and Windows only
+/// when asked, so this runs again whenever the window comes to the front.
+pub fn apply_reduce_motion(cx: &mut App) {
+    let preference = match Settings::get(cx).reduce_motion {
+        ReduceMotion::System => ReduceMotionPreference::System,
+        ReduceMotion::On => ReduceMotionPreference::Reduce,
+        ReduceMotion::Off => ReduceMotionPreference::Allow,
+    };
+    let before = cx.reduce_motion();
+    set_reduce_motion_preference(preference, cx);
+    if cx.reduce_motion() != before {
+        log::debug!(
+            "reducing motion: {} ({preference:?})",
+            if cx.reduce_motion() { "yes" } else { "no" }
+        );
+        cx.refresh_windows();
+    }
 }
 
 #[cfg(test)]
@@ -137,5 +176,8 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"appearance": "dark"}"#).unwrap();
         assert_eq!(settings.appearance, Appearance::Dark);
         assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(settings.reduce_motion, ReduceMotion::System);
+        let settings: Settings = serde_json::from_str(r#"{"reduce_motion": "off"}"#).unwrap();
+        assert_eq!(settings.reduce_motion, ReduceMotion::Off);
     }
 }

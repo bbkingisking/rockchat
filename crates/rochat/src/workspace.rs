@@ -33,7 +33,7 @@ use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
 use crate::server_logo::ServerLogo;
-use crate::settings::{Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, Settings};
+use crate::settings::{Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, ReduceMotion, Settings};
 use crate::tokio_bridge;
 
 /// Emitted once the user has logged out; the workspace is done.
@@ -1508,11 +1508,35 @@ impl SettingsForm<'_> {
                     }),
             );
 
+        let motions = [
+            (ReduceMotion::System, "System"),
+            (ReduceMotion::On, "On"),
+            (ReduceMotion::Off, "Off"),
+        ];
+        let reduce_motion = ButtonGroup::new("reduce-motion")
+            .outline()
+            .small()
+            .children(motions.iter().map(|(motion, name)| {
+                Button::new(*name)
+                    .label(*name)
+                    .selected(settings.reduce_motion == *motion)
+            }))
+            .on_click(move |clicked, window, cx| {
+                if let Some((motion, _)) = clicked.first().and_then(|&i| motions.get(i)) {
+                    let motion = *motion;
+                    Settings::update(window, cx, |settings| settings.reduce_motion = motion);
+                }
+            });
+
         div()
             .flex()
             .flex_col()
             .child(settings_row("Appearance", appearance.into_any_element()))
             .child(settings_row("Text size", text_size.into_any_element()))
+            .child(settings_row(
+                "Reduce motion",
+                reduce_motion.into_any_element(),
+            ))
     }
 
     /// Settings for this server, kept on this computer only.
