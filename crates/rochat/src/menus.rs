@@ -1,0 +1,128 @@
+//! What every Mac app has: the menu bar (rochat, Edit, Window) and the
+//! keys that go with it, Cmd+W to close a window, Cmd+Q to quit and so
+//! on. The same keys with Ctrl elsewhere, where there's no menu bar.
+
+use gpui_kit::base::input;
+use gpui_kit::*;
+
+use crate::workspace::OpenSettings;
+
+actions!(
+    app,
+    [
+        /// Quits rochat.
+        Quit,
+        /// Hides rochat's windows.
+        Hide,
+        /// Hides every other app's windows.
+        HideOthers,
+        /// Shows every app's windows again.
+        ShowAll,
+        /// Minimizes the window in front.
+        Minimize,
+        /// Zooms the window in front (the green button).
+        Zoom,
+        /// Closes the window in front.
+        CloseWindow,
+    ]
+);
+
+/// Cmd on macOS, Ctrl elsewhere.
+const fn key(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(key("cmd-w", "ctrl-w"), CloseWindow, None),
+        KeyBinding::new(key("cmd-m", "ctrl-m"), Minimize, None),
+        KeyBinding::new(key("cmd-h", "ctrl-alt-h"), Hide, None),
+        KeyBinding::new(key("alt-cmd-h", "ctrl-alt-shift-h"), HideOthers, None),
+    ]
+}
+
+/// Sets up the menu bar and its keys. Call once, before opening windows.
+pub fn install(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+    cx.on_action(|_: &Quit, cx| {
+        log::debug!("quitting");
+        cx.quit();
+    });
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
+    cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
+    cx.on_action(|_: &CloseWindow, cx| {
+        log::debug!("closing the window in front");
+        in_front(cx, |window| window.remove_window());
+    });
+    // Closing the last window quits, as a one-window app should.
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            log::debug!("the last window closed: quitting");
+            cx.quit();
+        }
+    })
+    .detach();
+
+    cx.set_menus([
+        // macOS titles the first menu with the app's name, whatever it's called.
+        Menu::new("rochat").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide rochat", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit rochat", Quit),
+        ]),
+        // The text fields' own actions, so their keys show in the menu and
+        // macOS's services and dictation find them.
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+    ]);
+}
+
+/// Does something to the window in front, if there is one. Just after
+/// the key that asked has been handled: until then GPUI is busy with that
+/// window, and reaching into it fails.
+fn in_front(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
+    let Some(handle) = cx.active_window() else {
+        log::debug!("no window in front");
+        return;
+    };
+    cx.defer(move |cx| {
+        if let Err(error) = cx.update_window(handle, |_, window, _| act(window)) {
+            log::warn!("couldn't reach the window in front: {error}");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn key_bindings_parse() {
+        assert!(!super::key_bindings().is_empty());
+    }
+}

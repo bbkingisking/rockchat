@@ -5,6 +5,7 @@ mod emoji;
 mod formatting;
 mod icons;
 mod login;
+mod menus;
 mod overrides;
 mod presence;
 mod previews;
@@ -164,6 +165,8 @@ fn main() {
             init(cx);
             // Ours after GPUI Kit's, so ours win where both bind a key.
             workspace::bind_keys(cx);
+            // The menu bar, and Cmd+W, Cmd+Q and the like.
+            menus::install(cx);
             // Our colours, for when the window picks light or dark.
             theme::install(cx);
             // Light or dark, the text size and so on, as last chosen; and
@@ -176,5 +179,8 @@ fn main() {
                 cx.new(|cx| Rochat::new(window, cx))
             })
             .detach_and_log_err(cx);
+            // To the front, with its menu bar: started from a terminal, the
+            // terminal would otherwise stay the active app.
+            cx.activate(true);
         });
 }
