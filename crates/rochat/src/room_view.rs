@@ -318,7 +318,7 @@ impl RoomView {
         div()
             .flex_none()
             // Clear of the last message above, and of the window's edges.
-            .pt_2()
+            .pt(px(14.))
             .px_4()
             .pb_4()
             .children(
@@ -852,15 +852,12 @@ fn bubble_row(
         // Long messages wrap at three quarters of the width.
         .max_w(relative(0.75))
         .min_w_0()
-        .px_3()
+        .px_4()
         .py_2()
         .rounded(BUBBLE_RADIUS)
         .bg(color)
         .flex()
         .flex_col()
-        // Text a touch heavier than the rest of the app, as in whochats:
-        // light text on a dark bubble looks thin at regular weight.
-        .font_weight(FontWeight::MEDIUM)
         .when(mine, |bubble| {
             bubble.text_color(theme::bubble_mine_text(cx))
         })
