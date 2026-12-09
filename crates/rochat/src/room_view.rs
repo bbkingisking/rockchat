@@ -2,6 +2,7 @@
 //! as you scroll up, new ones arriving live; and the box to write in.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
@@ -11,14 +12,20 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rocketchat_api::message::Message;
 use rocketchat_api::{Realtime, Session};
 
+use crate::avatars::Avatars;
 use crate::room_list::RoomEntry;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
 use crate::workspace::TOP_BAR_HEIGHT;
+
+/// The size of people's pictures beside their messages.
+const AVATAR_SIZE: Pixels = px(36.);
 
 /// Message text's line height: Cinny's, a little looser than the default.
 const LINE_HEIGHT: Pixels = px(22.);
@@ -93,6 +100,9 @@ enum Reading {
 
 pub struct RoomView {
     session: Session,
+    /// Everyone's pictures, shared with the rest of the workspace.
+    avatars: Entity<Avatars>,
+    _avatars_arrive: Subscription,
     /// The signed-in user, whose own messages don't need reading.
     my_id: String,
     reading: Reading,
@@ -119,6 +129,7 @@ impl RoomView {
     pub fn new(
         session: Session,
         realtime: Option<Realtime>,
+        avatars: Entity<Avatars>,
         my_id: String,
         room: RoomEntry,
         window: &mut Window,
@@ -169,8 +180,13 @@ impl RoomView {
             }
         });
 
+        // A picture came in: redraw, it may be on screen.
+        let _avatars_arrive = cx.observe(&avatars, |_, _, cx| cx.notify());
+
         let mut this = Self {
             session,
+            avatars,
+            _avatars_arrive,
             my_id,
             reading: Reading::Idle,
             room,
@@ -274,6 +290,8 @@ impl RoomView {
         };
         div()
             .flex_none()
+            // Clear of the last message above, and of the window's edges.
+            .pt_2()
             .px_4()
             .pb_4()
             .children(
@@ -283,24 +301,34 @@ impl RoomView {
                 div()
                     .flex()
                     .items_end()
-                    .gap_1()
-                    .p_1()
                     .bg(theme.secondary)
                     .border_1()
                     .border_color(theme.input)
                     .rounded(px(8.))
                     .child(
+                        // The textarea pads its own text (10 px sideways, 8 px
+                        // above and below 20 px lines). This tops that up to
+                        // Cinny's 13 px from the edge, and a one-line box of 48 px.
                         div()
                             .flex_1()
                             .min_w_0()
+                            .px(px(3.))
+                            .py(px(6.))
                             .child(Textarea::new(&self.composer).appearance(false)),
                     )
                     .child(
-                        Button::new("send")
-                            .ghost()
-                            .icon(IconName::SendHorizontal)
-                            .loading(matches!(self.outbox, Outbox::Sending { .. }))
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        // A 32 px button with 8 px around it: centred on the
+                        // text's last line, at the bottom as the box grows.
+                        div().flex_none().p(px(8.)).child(
+                            Button::new("send")
+                                .ghost()
+                                .icon(
+                                    Icon::new(IconName::SendHorizontal)
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .loading(matches!(self.outbox, Outbox::Sending { .. }))
+                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                        ),
                     ),
             )
     }
@@ -358,12 +386,25 @@ impl RoomView {
                     for message in page.into_iter().rev() {
                         this.apply(message);
                     }
+                    this.want_avatars(cx);
                     cx.notify();
                 }
                 // What's shown stays; the next reconnect tries again.
                 Err(error) => eprintln!("couldn't catch up on the room: {error}"),
             });
         }));
+    }
+
+    /// Asks for the pictures of everyone who wrote in what's loaded. Those
+    /// already fetched (or tried) aren't asked for again.
+    fn want_avatars(&self, cx: &mut Context<Self>) {
+        let Messages::Loaded { messages, .. } = &self.messages else {
+            return;
+        };
+        let messages = messages.clone();
+        self.avatars.update(cx, |avatars, cx| {
+            avatars.want(messages.iter().map(|m| m.author.username.as_str()), cx)
+        });
     }
 
     /// A new message in this room, or a change to one we may have.
@@ -378,6 +419,7 @@ impl RoomView {
             Messages::Loading { early, .. } => early.push(message),
             Messages::Loaded { .. } => {
                 self.apply(message);
+                self.want_avatars(cx);
                 cx.notify();
             }
             // Retrying will fetch it.
@@ -476,6 +518,7 @@ impl RoomView {
                 for message in early {
                     this.apply(message);
                 }
+                this.want_avatars(cx);
                 cx.notify();
             });
         })
@@ -525,6 +568,7 @@ impl RoomView {
                 }
                 // Row 0 now says something else.
                 this.list.remeasure_items(0..1);
+                this.want_avatars(cx);
                 cx.notify();
             });
         });
@@ -552,6 +596,10 @@ impl RoomView {
         let messages = messages.clone();
         let older = older.clone();
         let this = cx.entity().downgrade();
+        let avatars = self.avatars.clone();
+        let today = Timestamp::now()
+            .to_zoned_datetime(TimeZone::system())
+            .date();
         // Called only for the rows on screen (plus a margin), so a long
         // history costs nothing until it's scrolled to.
         list(self.list.clone(), move |index, _, cx| {
@@ -561,7 +609,7 @@ impl RoomView {
             match messages.get(index) {
                 Some(message) => {
                     let previous = index.checked_sub(1).and_then(|i| messages.get(i));
-                    message_row(message, previous, cx)
+                    message_row(message, previous, avatars.read(cx), today, cx)
                 }
                 None => div().into_any_element(),
             }
@@ -675,27 +723,48 @@ fn top_row(older: &Older, this: WeakEntity<RoomView>, cx: &App) -> AnyElement {
     }
 }
 
-/// One message. A header (name and time) unless it continues the
-/// previous message's group.
-fn message_row(message: &Message, previous: Option<&Message>, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let time = message
-        .sent_at
-        .to_zoned_datetime(TimeZone::system())
-        .strftime("%b %-d, %H:%M")
-        .to_string();
+/// One message: an avatar and a header (name, time) if it starts a group,
+/// else just its text, lined up with the group's; a day separator above it
+/// if it's the first of its day. Hovering shows the time beside any message.
+fn message_row(
+    message: &Message,
+    previous: Option<&Message>,
+    avatars: &Avatars,
+    today: Date,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let local = |m: &Message| m.sent_at.to_zoned_datetime(TimeZone::system());
+    let sent = local(message);
+    let time = sent.strftime("%H:%M").to_string();
+    let new_day = previous.is_none_or(|previous| local(previous).date() != sent.date());
+    let header =
+        new_day || !previous.is_some_and(|previous| timeline::continues(previous, message));
+
+    let separator = new_day.then(|| day_separator(timeline::day_label(sent.date(), today), cx));
+    let row = div()
+        .group("message")
+        .flex()
+        .gap_3()
+        .px_4()
+        .pb(px(2.))
+        .line_height(LINE_HEIGHT)
+        .hover(|row| row.bg(theme.accent.opacity(0.5)));
 
     let content = match timeline::body(message) {
-        // Something that happened: one small grey line, no header.
+        // Something that happened: one small grey line, lined up with the text.
         Body::Event(text) => {
-            return div()
-                .px_4()
-                .py_1()
-                .text_sm()
-                .italic()
-                .text_color(muted)
-                .child(format!("{text} · {time}"))
-                .into_any_element();
+            let row = row.pt_1().child(div().w(AVATAR_SIZE).flex_none()).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .italic()
+                    .text_color(muted)
+                    .child(format!("{text} · {time}")),
+            );
+            return div().children(separator).child(row).into_any_element();
         }
         Body::Removed => div()
             .italic()
@@ -720,14 +789,30 @@ fn message_row(message: &Message, previous: Option<&Message>, cx: &App) -> AnyEl
         }
     };
 
-    let header = !previous.is_some_and(|previous| timeline::continues(previous, message));
-    let attachments = message.attachment_count();
+    // Left: the avatar, or (in a group) the time, shown on hover.
+    let gutter = if header {
+        avatar(message, avatars.image(&message.author.username))
+    } else {
+        div()
+            .w(AVATAR_SIZE)
+            .flex_none()
+            .flex()
+            .justify_end()
+            .text_xs()
+            .text_color(transparent_black())
+            .group_hover("message", |time| time.text_color(muted))
+            .child(time.clone())
+            .into_any_element()
+    };
 
-    div()
-        .px_4()
-        .line_height(LINE_HEIGHT)
-        .when(header, |row| {
-            row.pt_2().child(
+    let attachments = message.attachment_count();
+    let column = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .when(header, |column| {
+            column.child(
                 div()
                     .flex()
                     .gap_2()
@@ -741,20 +826,74 @@ fn message_row(message: &Message, previous: Option<&Message>, cx: &App) -> AnyEl
             )
         })
         .child(content)
-        .when(attachments > 0, |row| {
+        .when(attachments > 0, |column| {
             let label = match attachments {
                 1 => "1 attachment".to_owned(),
                 n => format!("{n} attachments"),
             };
-            row.child(marker(IconName::Paperclip, label, muted))
+            column.child(marker(IconName::Paperclip, label, muted))
         })
-        .when(message.thread_id.is_some(), |row| {
-            row.child(marker(
+        .when(message.thread_id.is_some(), |column| {
+            column.child(marker(
                 IconName::CornerDownRight,
                 "Reply in a thread".into(),
                 muted,
             ))
-        })
+        });
+
+    let row = row
+        // Room above a group; messages within one sit close.
+        .pt(if header { px(12.) } else { px(2.) })
+        .child(gutter)
+        .child(column);
+    div().children(separator).child(row).into_any_element()
+}
+
+/// A line across the timeline with the day in the middle.
+fn day_separator(label: String, cx: &App) -> impl IntoElement {
+    let line = || div().flex_1().h(px(1.)).bg(cx.theme().border);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .pt_4()
+        .pb_1()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(cx.theme().muted_foreground)
+        .child(line())
+        .child(label)
+        .child(line())
+}
+
+/// The author's picture, or until there is one, their initials on a colour
+/// of their own.
+fn avatar(message: &Message, image: Option<Arc<Image>>) -> AnyElement {
+    if let Some(image) = image {
+        return img(image)
+            .size(AVATAR_SIZE)
+            .flex_none()
+            .rounded_full()
+            .into_any_element();
+    }
+    let name = timeline::author_name(message);
+    // The same person always gets the same colour: a hue from their username.
+    let hue = message.author.username.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as u32)
+    }) % 360;
+    div()
+        .size(AVATAR_SIZE)
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(hsla(hue as f32 / 360., 0.45, 0.42, 1.))
+        .text_color(white())
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(timeline::initials(name))
         .into_any_element()
 }
 

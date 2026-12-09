@@ -3,6 +3,7 @@
 //! so it can be tested on its own.
 
 use jiff::SignedDuration;
+use jiff::civil::Date;
 use rocketchat_api::message::Message;
 
 /// Messages from the same person closer together than this share one header.
@@ -74,6 +75,30 @@ pub fn place(messages: &[Message], message: &Message) -> Place {
         Some(index) => Place::Replace(index),
         None => Place::Insert(messages.partition_point(|m| m.sent_at <= message.sent_at)),
     }
+}
+
+/// What to call `day` in a separator, seen from `today`: "Today",
+/// "Yesterday", the weekday within the last week, else the date (with the
+/// year if it isn't this one).
+pub fn day_label(day: Date, today: Date) -> String {
+    let days_ago = day.duration_until(today).as_hours() / 24;
+    match days_ago {
+        0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        2..=6 => day.strftime("%A").to_string(),
+        _ if day.year() == today.year() => day.strftime("%A, %B %-d").to_string(),
+        _ => day.strftime("%A, %B %-d, %Y").to_string(),
+    }
+}
+
+/// Up to two letters for someone without a picture: "Ann Lee" → "AL",
+/// "ann.lee" → "A".
+pub fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 /// The name to show for a message's author: their full name if they have one.
@@ -159,5 +184,24 @@ mod tests {
             Place::Insert(1),
             "late arrival"
         );
+    }
+
+    #[test]
+    fn day_labels() {
+        let today: Date = "2026-12-09".parse().unwrap();
+        let label = |day: &str| day_label(day.parse().unwrap(), today);
+
+        assert_eq!(label("2026-12-09"), "Today");
+        assert_eq!(label("2026-12-08"), "Yesterday");
+        assert_eq!(label("2026-12-04"), "Friday");
+        assert_eq!(label("2026-11-30"), "Monday, November 30");
+        assert_eq!(label("2025-12-25"), "Thursday, December 25, 2025");
+    }
+
+    #[test]
+    fn initials_from_names() {
+        assert_eq!(initials("Ann Lee"), "AL");
+        assert_eq!(initials("ann.lee"), "A");
+        assert_eq!(initials("Mary Ann Lee"), "MA");
     }
 }

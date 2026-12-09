@@ -1,3 +1,5 @@
+mod avatars;
+mod icons;
 mod login;
 mod room_list;
 mod room_view;
@@ -122,9 +124,9 @@ impl Render for Rochat {
 }
 
 fn main() {
-    // `Assets` bundles the icons GPUI Kit components draw.
+    // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
     gpui_kit::application()
-        .with_assets(assets::Assets)
+        .with_assets(icons::AppAssets)
         .run(|cx| {
             // Sets up themes and component state; must run before any window opens.
             init(cx);

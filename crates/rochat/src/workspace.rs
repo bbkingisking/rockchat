@@ -14,6 +14,7 @@ use rocketchat_api::room::RoomKind;
 use rocketchat_api::user::User;
 use rocketchat_api::{Events, Realtime, Session};
 
+use crate::avatars::Avatars;
 use crate::room_list::{self, RoomEntry};
 use crate::room_view::RoomView;
 use crate::saved_session::SavedSession;
@@ -79,6 +80,8 @@ pub struct Workspace {
     user: User,
     rooms: Rooms,
     live: Live,
+    /// Everyone's pictures, fetched once for every room that shows them.
+    avatars: Entity<Avatars>,
     /// The open room, if any.
     open: Option<Entity<RoomView>>,
     /// A message for the user, e.g. from logging in.
@@ -100,11 +103,13 @@ impl Workspace {
         let live = Live::Connecting {
             _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
         };
+        let avatars = cx.new(|_| Avatars::new(session.clone()));
         let mut this = Self {
             session,
             user,
             rooms: Rooms::Loading,
             live,
+            avatars,
             open: None,
             notice,
             logging_out: false,
@@ -301,10 +306,17 @@ impl Workspace {
         };
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
-        self.open =
-            Some(cx.new(|cx| {
-                RoomView::new(session, realtime, self.user.id.clone(), room, window, cx)
-            }));
+        self.open = Some(cx.new(|cx| {
+            RoomView::new(
+                session,
+                realtime,
+                self.avatars.clone(),
+                self.user.id.clone(),
+                room,
+                window,
+                cx,
+            )
+        }));
         cx.notify();
     }
 
