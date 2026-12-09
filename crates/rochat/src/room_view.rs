@@ -27,8 +27,21 @@ use crate::workspace::TOP_BAR_HEIGHT;
 /// The size of people's pictures beside their messages.
 const AVATAR_SIZE: Pixels = px(36.);
 
-/// Message text's line height: Cinny's, a little looser than the default.
-const LINE_HEIGHT: Pixels = px(22.);
+/// Message text's line height, relative to the font size: Cinny's (20 px
+/// lines for 14 px text), a little looser than the default.
+const LINE_HEIGHT: f32 = 1.43;
+
+/// The composer's height with one line of text, as in Cinny.
+const COMPOSER_HEIGHT: Pixels = px(48.);
+
+/// The send button's height (GPUI Kit's medium size).
+const BUTTON_HEIGHT: Pixels = px(32.);
+
+/// What a textarea puts around its own text: 10 px sideways, 8 px above and
+/// below; and its line height, relative to the font size (GPUI Kit's).
+const TEXTAREA_PADDING_X: Pixels = px(10.);
+const TEXTAREA_PADDING_Y: Pixels = px(8.);
+const TEXTAREA_LINE_HEIGHT: f32 = 1.25;
 
 /// How many messages to fetch at a time.
 const PAGE: u32 = 50;
@@ -284,6 +297,13 @@ impl RoomView {
     /// The box at the bottom: floats on the room, a step lighter, like Cinny's.
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        // Padding that makes one line a box of `COMPOSER_HEIGHT`, whatever
+        // the font size, with the text 13 px from the sides as in Cinny.
+        let line = theme.font_size * TEXTAREA_LINE_HEIGHT;
+        let pad_y = ((COMPOSER_HEIGHT - line) / 2. - TEXTAREA_PADDING_Y).max(px(0.));
+        let pad_x = px(13.) - TEXTAREA_PADDING_X;
+        // The button sits at the bottom, centred on the last line.
+        let button_pad = (COMPOSER_HEIGHT - BUTTON_HEIGHT) / 2.;
         let problem = match &self.outbox {
             Outbox::Failed(error) => Some(error.clone()),
             Outbox::Idle | Outbox::Sending { .. } => None,
@@ -306,20 +326,15 @@ impl RoomView {
                     .border_color(theme.input)
                     .rounded(px(8.))
                     .child(
-                        // The textarea pads its own text (10 px sideways, 8 px
-                        // above and below 20 px lines). This tops that up to
-                        // Cinny's 13 px from the edge, and a one-line box of 48 px.
                         div()
                             .flex_1()
                             .min_w_0()
-                            .px(px(3.))
-                            .py(px(6.))
+                            .px(pad_x)
+                            .py(pad_y)
                             .child(Textarea::new(&self.composer).appearance(false)),
                     )
                     .child(
-                        // A 32 px button with 8 px around it: centred on the
-                        // text's last line, at the bottom as the box grows.
-                        div().flex_none().p(px(8.)).child(
+                        div().flex_none().p(button_pad).child(
                             Button::new("send")
                                 .ghost()
                                 .icon(
@@ -749,7 +764,7 @@ fn message_row(
         .gap_3()
         .px_4()
         .pb(px(2.))
-        .line_height(LINE_HEIGHT)
+        .line_height(relative(LINE_HEIGHT))
         .hover(|row| row.bg(theme.accent.opacity(0.5)));
 
     let content = match timeline::body(message) {

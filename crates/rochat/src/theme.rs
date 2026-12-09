@@ -30,6 +30,17 @@ pub fn install(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("couldn't load the built-in fonts: {error}");
     }
+    // A family the text system can't find quietly becomes the system font,
+    // so check (in development builds; listing every font takes a moment).
+    if cfg!(debug_assertions)
+        && !cx
+            .text_system()
+            .all_font_names()
+            .iter()
+            .any(|name| name == "Inter")
+    {
+        eprintln!("the built-in Inter font isn't available; text falls back to the system font");
+    }
 
     let set: ThemeSet = match serde_json::from_str(THEMES) {
         Ok(set) => set,

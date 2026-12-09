@@ -5,7 +5,7 @@
     {
       "name": "Cinny Light",
       "mode": "light",
-      "font.size": 15,
+      "font.size": 14,
       "font.family": "Inter",
       "radius": 8,
       "radius.lg": 12,
@@ -59,7 +59,7 @@
     {
       "name": "Cinny Dark",
       "mode": "dark",
-      "font.size": 15,
+      "font.size": 14,
       "font.family": "Inter",
       "radius": 8,
       "radius.lg": 12,
