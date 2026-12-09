@@ -585,6 +585,35 @@ impl RoomView {
 
     /// Adds files to send with the next message.
     fn attach(&mut self, files: impl IntoIterator<Item = Pending>, cx: &mut Context<Self>) {
+        let files: Vec<Pending> = files.into_iter().collect();
+        // Pictures get thumbnails, made off the main thread: a big photo
+        // takes a moment to decode.
+        for file in files.iter().filter(|file| file.is_picture()) {
+            let id = file.id;
+            let file = file.clone();
+            let making = cx.background_spawn(async move { file.thumbnail() });
+            cx.spawn(async move |this, cx| {
+                let thumb = making.await;
+                log::debug!(
+                    "a waiting picture's thumbnail: {}",
+                    thumb
+                        .as_ref()
+                        .map_or("couldn't read it".to_owned(), |png| format!(
+                            "{} bytes",
+                            png.len()
+                        ))
+                );
+                let Some(png) = thumb else { return };
+                _ = this.update(cx, |this, cx| {
+                    // Unless it was taken out (or sent) meanwhile.
+                    if let Some(file) = this.pending.iter_mut().find(|file| file.id == id) {
+                        file.thumb = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         self.pending.extend(files);
         cx.notify();
     }

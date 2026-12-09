@@ -3,19 +3,34 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+/// How big a waiting picture's thumbnail is drawn, in points; it's made
+/// twice that in pixels, for sharp screens.
+const THUMB: f32 = 36.;
 
 /// A file to send.
 #[derive(Clone)]
 pub struct Pending {
+    /// Tells waiting files apart, for a thumbnail made meanwhile.
+    pub id: u64,
     pub name: String,
     pub content_type: String,
     pub size: u64,
     source: Source,
+    /// A picture's thumbnail, once made (`thumbnail`, off the main thread).
+    pub thumb: Option<Arc<Image>>,
+}
+
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone)]
@@ -35,10 +50,12 @@ impl Pending {
         }
         let name = path.file_name()?.to_string_lossy().into_owned();
         Some(Self {
+            id: next_id(),
             content_type: content_type(&name).to_owned(),
             name,
             size: metadata.len(),
             source: Source::Path(path.to_owned()),
+            thumb: None,
         })
     }
 
@@ -54,10 +71,12 @@ impl Pending {
             _ => "png",
         };
         Self {
+            id: next_id(),
             name: format!("Pasted image.{extension}"),
             content_type: image.format.mime_type().to_owned(),
             size: image.bytes.len() as u64,
             source: Source::Bytes(Arc::new(image.bytes.clone())),
+            thumb: None,
         }
     }
 
@@ -69,8 +88,25 @@ impl Pending {
         }
     }
 
-    fn is_picture(&self) -> bool {
+    pub fn is_picture(&self) -> bool {
         self.content_type.starts_with("image/")
+    }
+
+    /// A small square of the picture, cropped to its middle, as PNG; `None`
+    /// if it isn't one the app can read (it keeps its icon then). Reads
+    /// and decodes the whole file: call off the main thread.
+    pub fn thumbnail(&self) -> Option<Vec<u8>> {
+        if !self.is_picture() || self.content_type.contains("svg") {
+            return None;
+        }
+        let picture = image::load_from_memory(&self.read().ok()?).ok()?;
+        let pixels = (THUMB * 2.) as u32;
+        let small = picture.resize_to_fill(pixels, pixels, image::imageops::FilterType::Triangle);
+        let mut png = Vec::new();
+        small
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .ok()?;
+        Some(png)
     }
 }
 
@@ -132,17 +168,32 @@ pub fn chips(
         .pb_2()
         .children(pending.iter().enumerate().map(|(index, file)| {
             let remove = remove.clone();
-            let icon = if file.is_picture() {
-                IconName::Image
-            } else {
-                IconName::File
+            // A picture shows itself once its thumbnail's made; until then,
+            // and for anything else, an icon.
+            let leading = match &file.thumb {
+                Some(thumb) => img(thumb.clone())
+                    .size(px(THUMB))
+                    .flex_none()
+                    .rounded(px(4.))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => Icon::new(if file.is_picture() {
+                    IconName::Image
+                } else {
+                    IconName::File
+                })
+                .size_4()
+                .flex_none()
+                .text_color(theme.muted_foreground)
+                .into_any_element(),
             };
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .max_w(px(260.))
-                .pl_2()
+                .when(file.thumb.is_some(), |chip| chip.pl_1())
+                .when(file.thumb.is_none(), |chip| chip.pl_2())
                 .pr_1()
                 .py_1()
                 .rounded(px(6.))
@@ -150,12 +201,7 @@ pub fn chips(
                 .border_1()
                 .border_color(theme.input)
                 .text_sm()
-                .child(
-                    Icon::new(icon)
-                        .size_4()
-                        .flex_none()
-                        .text_color(theme.muted_foreground),
-                )
+                .child(leading)
                 .child(
                     div()
                         .min_w_0()
@@ -183,7 +229,26 @@ pub fn chips(
 
 #[cfg(test)]
 mod tests {
-    use super::content_type;
+    use super::{Pending, THUMB, content_type};
+
+    #[test]
+    fn pictures_get_square_thumbnails() {
+        let dir = std::env::temp_dir().join(format!("rochat-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wide.png");
+        image::RgbaImage::new(400, 100).save(&path).unwrap();
+        let file = Pending::from_path(&path).unwrap();
+        let thumb = image::load_from_memory(&file.thumbnail().unwrap()).unwrap();
+        assert_eq!(
+            (thumb.width(), thumb.height()),
+            ((THUMB * 2.) as u32, (THUMB * 2.) as u32)
+        );
+
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "hello").unwrap();
+        assert!(Pending::from_path(&text).unwrap().thumbnail().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn types_from_names() {
