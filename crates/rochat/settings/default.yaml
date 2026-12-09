@@ -17,3 +17,6 @@ font_size: 14
 #   on: always still
 #   off: always moving
 reduce_motion: system
+
+# Vim keys outside the composer; ? lists them.
+vim_mode: false

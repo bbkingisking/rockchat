@@ -1,5 +1,5 @@
-//! What you can change about rochat: light or dark, the text size, and
-//! whether to reduce motion.
+//! What you can change about rochat: light or dark, the text size,
+//! whether to reduce motion, and vim mode.
 //!
 //! As in Zed, the defaults come from a file that's part of the app
 //! (`settings/default.yaml`, every setting documented), and yours sit on
@@ -47,6 +47,7 @@ pub struct Settings {
     pub appearance: Appearance,
     pub font_size: u8,
     pub reduce_motion: ReduceMotion,
+    pub vim_mode: bool,
 }
 
 impl Default for Settings {
@@ -87,6 +88,8 @@ struct Changes {
     font_size: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reduce_motion: Option<ReduceMotion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vim_mode: Option<bool>,
 }
 
 impl Changes {
@@ -98,6 +101,7 @@ impl Changes {
             appearance: changed(settings.appearance, DEFAULTS.appearance),
             font_size: changed(settings.font_size, DEFAULTS.font_size),
             reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
+            vim_mode: changed(settings.vim_mode, DEFAULTS.vim_mode),
         }
     }
 
@@ -106,6 +110,7 @@ impl Changes {
             appearance: self.appearance.unwrap_or(DEFAULTS.appearance),
             font_size: self.font_size.unwrap_or(DEFAULTS.font_size),
             reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
+            vim_mode: self.vim_mode.unwrap_or(DEFAULTS.vim_mode),
         }
         .checked()
     }
@@ -116,6 +121,7 @@ impl Changes {
             appearance: self.appearance?,
             font_size: self.font_size?,
             reduce_motion: self.reduce_motion?,
+            vim_mode: self.vim_mode?,
         })
     }
 }

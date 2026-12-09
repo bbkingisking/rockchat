@@ -328,6 +328,31 @@ pub struct Rendered {
     pub unknown: usize,
 }
 
+/// Opens a message's first attachment that opens: a picture in the viewer,
+/// anything else uploaded in the system's app for it. Says whether there
+/// was one. (Vim mode's `o`.)
+pub fn open_first(
+    message: &Message,
+    store: &Entity<Attachments>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    for attachment in message.attachments() {
+        match attachment {
+            Attachment::Image(image) => {
+                show_full(image, store.clone(), window, cx);
+                return true;
+            }
+            Attachment::Video(file) | Attachment::Audio(file) | Attachment::File(file) => {
+                store.update(cx, |store, cx| store.open_file(&file, cx));
+                return true;
+            }
+            Attachment::Quote(_) => {}
+        }
+    }
+    false
+}
+
 pub fn render(message: &Message, store: &Entity<Attachments>, cx: &App) -> Rendered {
     let attachments = message.attachments();
     let unknown = message.attachment_count() - attachments.len();

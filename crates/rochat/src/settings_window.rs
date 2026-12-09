@@ -10,6 +10,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
 };
@@ -65,15 +66,17 @@ pub fn open(workspace: WeakEntity<Workspace>, cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Appearance,
+    Keyboard,
     Server,
 }
 
 impl Page {
-    const ALL: [Page; 2] = [Page::Appearance, Page::Server];
+    const ALL: [Page; 3] = [Page::Appearance, Page::Keyboard, Page::Server];
 
     fn name(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
+            Page::Keyboard => "Keyboard",
             Page::Server => "Server",
         }
     }
@@ -85,20 +88,23 @@ enum Setting {
     Appearance,
     TextSize,
     ReduceMotion,
+    VimMode,
     ServerLogo,
 }
 
 impl Setting {
-    const ALL: [Setting; 4] = [
+    const ALL: [Setting; 5] = [
         Setting::TextSize,
         Setting::Appearance,
         Setting::ReduceMotion,
+        Setting::VimMode,
         Setting::ServerLogo,
     ];
 
     fn page(self) -> Page {
         match self {
             Setting::Appearance | Setting::TextSize | Setting::ReduceMotion => Page::Appearance,
+            Setting::VimMode => Page::Keyboard,
             Setting::ServerLogo => Page::Server,
         }
     }
@@ -108,6 +114,7 @@ impl Setting {
             Setting::Appearance => "Theme",
             Setting::TextSize => "Text size",
             Setting::ReduceMotion => "Reduce motion",
+            Setting::VimMode => "Vim mode",
             Setting::ServerLogo => "Server logo",
         }
     }
@@ -122,6 +129,7 @@ impl Setting {
             Setting::ReduceMotion => "Keep animated emoji, pictures and transitions still. \
                  System follows the OS's Reduce motion."
                 .into(),
+            Setting::VimMode => "Vim keys outside the composer; ? lists them.".into(),
             Setting::ServerLogo => format!(
                 "For {server}, on this computer only. A WebAssembly file that draws \
                  itself; it plays while you hover the server's name."
@@ -227,6 +235,7 @@ impl SettingsWindow {
             Setting::Appearance => settings.appearance != defaults.appearance,
             Setting::TextSize => settings.font_size != defaults.font_size,
             Setting::ReduceMotion => settings.reduce_motion != defaults.reduce_motion,
+            Setting::VimMode => settings.vim_mode != defaults.vim_mode,
             Setting::ServerLogo => self
                 .workspace
                 .upgrade()
@@ -246,6 +255,7 @@ impl SettingsWindow {
             Setting::ReduceMotion => {
                 Settings::update(window, cx, |s| s.reduce_motion = defaults.reduce_motion)
             }
+            Setting::VimMode => Settings::update(window, cx, |s| s.vim_mode = defaults.vim_mode),
             Setting::ServerLogo => {
                 _ = self
                     .workspace
@@ -336,6 +346,14 @@ impl SettingsWindow {
                     })
                     .into_any_element()
             }
+            Setting::VimMode => Switch::new("vim-mode")
+                .checked(settings.vim_mode)
+                .on_click(|checked, window, cx| {
+                    let checked = *checked;
+                    log::debug!("vim mode: {}", if checked { "on" } else { "off" });
+                    Settings::update(window, cx, |s| s.vim_mode = checked);
+                })
+                .into_any_element(),
             Setting::ServerLogo => {
                 let length = self
                     .workspace

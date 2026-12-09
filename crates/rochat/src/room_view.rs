@@ -103,6 +103,17 @@ impl Swipe {
     }
 }
 
+/// Where vim mode's message cursor goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Down,
+    Up,
+    First,
+    Last,
+    HalfPageDown,
+    HalfPageUp,
+}
+
 /// Fetch older messages once the top of the list is this many rows away.
 const NEAR_TOP: usize = 5;
 
@@ -223,6 +234,12 @@ pub struct RoomView {
     _threads: Vec<Task<()>>,
     /// A message just jumped to, outlined for a moment.
     flash: Option<String>,
+    /// Vim mode's message cursor: the message `r`, `y`, `o` and Enter act
+    /// on. Shown only out of the composer.
+    cursor: Option<String>,
+    /// In vim mode, whether it's normal mode (out of the composer) rather
+    /// than insert mode; `None` outside vim mode. Worked out each render.
+    vim: Option<bool>,
     _flash: Option<Task<()>>,
     /// The message the next one sent answers: it's sent as a quote of it.
     replying: Option<Message>,
@@ -375,6 +392,8 @@ impl RoomView {
             threads_asked: HashSet::new(),
             _threads: Vec::new(),
             flash: None,
+            cursor: None,
+            vim: None,
             _flash: None,
             replying: None,
             swipe: None,
@@ -685,6 +704,21 @@ impl RoomView {
                             .py(pad_y)
                             .child(Textarea::new(&self.composer).appearance(false)),
                     )
+                    // Vim mode's mode, as Zed shows it.
+                    .children(self.vim.map(|normal| {
+                        div()
+                            .flex_none()
+                            .pb(button_pad + px(6.))
+                            .pl_2()
+                            .text_xs()
+                            .font_family("monospace")
+                            .text_color(if normal {
+                                theme.muted_foreground
+                            } else {
+                                theme.primary
+                            })
+                            .child(if normal { "NORMAL" } else { "INSERT" })
+                    }))
                     .child(
                         div().flex_none().p(button_pad).child(
                             Button::new("send")
@@ -1053,6 +1087,145 @@ impl RoomView {
                     cx.notify();
                 }
                 false
+            }
+        }
+    }
+
+    fn loaded(&self) -> Option<&Rc<Vec<Message>>> {
+        match &self.messages {
+            Messages::Loaded { messages, .. } => Some(messages),
+            Messages::Loading { .. } | Messages::Failed(_) => None,
+        }
+    }
+
+    /// The message under vim mode's cursor, and where it is.
+    fn cursor_at(&self) -> Option<(usize, &Message)> {
+        let id = self.cursor.as_deref()?;
+        self.loaded()?
+            .iter()
+            .enumerate()
+            .find(|(_, message)| message.id == id)
+    }
+
+    /// Vim mode's normal mode began: the cursor starts on the newest
+    /// message, unless it's somewhere already.
+    pub fn start_cursor(&mut self, cx: &mut Context<Self>) {
+        if self.cursor_at().is_none() {
+            self.move_cursor(Move::Last, cx);
+        }
+    }
+
+    /// Moves vim mode's cursor, scrolling it into view.
+    pub fn move_cursor(&mut self, to: Move, cx: &mut Context<Self>) {
+        let current = self.cursor_at().map(|(index, _)| index);
+        let Some(messages) = self.loaded().cloned() else {
+            return;
+        };
+        let Some(last) = messages.len().checked_sub(1) else {
+            return;
+        };
+        // Rows are one below their message (row 0 is the top row).
+        let index = match to {
+            Move::Down => current.map_or(last, |index| (index + 1).min(last)),
+            Move::Up => current.map_or(last, |index| index.saturating_sub(1)),
+            Move::First => 0,
+            Move::Last => last,
+            Move::HalfPageDown | Move::HalfPageUp => {
+                let half = self.list.viewport_bounds().size.height / 2.;
+                self.list.scroll_by(if to == Move::HalfPageDown {
+                    half
+                } else {
+                    -half
+                });
+                // The cursor follows: to the message now at the top.
+                let top = self.list.logical_scroll_top().item_ix;
+                top.saturating_sub(1).min(last)
+            }
+        };
+        match to {
+            Move::HalfPageDown | Move::HalfPageUp => {}
+            Move::Last => self.list.scroll_to_end(),
+            Move::First => self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            }),
+            Move::Down | Move::Up => self.list.scroll_to_reveal_item(index + 1),
+        }
+        log::debug!("room {}: vim cursor {to:?}, to {index}", self.room.name());
+        self.cursor = Some(messages[index].id.clone());
+        cx.notify();
+    }
+
+    /// `r`: replies to the message under the cursor.
+    pub fn reply_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, message)) = self.cursor_at() else {
+            return;
+        };
+        if message.system.is_some() {
+            return;
+        }
+        let message = message.clone();
+        self.reply_to(message, window, cx);
+    }
+
+    /// `y`: copies the message's text under the cursor.
+    pub fn copy_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, message)) = self.cursor_at() else {
+            return;
+        };
+        let text = message.shown_text().to_owned();
+        if text.is_empty() {
+            window.push_notification("This message has no text to copy.", cx);
+            return;
+        }
+        log::debug!("room {}: copied a message", self.room.name());
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        window.push_notification("Copied.", cx);
+    }
+
+    /// `o`: opens the first link in the message under the cursor, or else
+    /// its first attachment.
+    pub fn open_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, message)) = self.cursor_at() else {
+            return;
+        };
+        let message = message.clone();
+        if let Some(link) = message.link_previews().into_iter().next() {
+            log::debug!("room {}: opening a message's link", self.room.name());
+            cx.open_url(&link.url);
+        } else if !attachments::open_first(&message, &self.attachments, window, cx) {
+            window.push_notification("Nothing to open in this message.", cx);
+        }
+    }
+
+    /// Enter: goes to the message the one under the cursor answers (a
+    /// thread's start, or what it quotes), if it's loaded.
+    pub fn jump_from_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, message)) = self.cursor_at() else {
+            return;
+        };
+        let quoted = message.attachments().into_iter().find_map(|attachment| {
+            let Attachment::Quote(quote) = attachment else {
+                return None;
+            };
+            let link = quote.message_link?;
+            let (_, id) = link.rsplit_once("msg=")?;
+            Some(id.to_owned())
+        });
+        let Some(target) = message.thread_id.clone().or(quoted) else {
+            window.push_notification("This message doesn't answer another.", cx);
+            return;
+        };
+        let found = self
+            .loaded()
+            .and_then(|messages| messages.iter().position(|m| m.id == target));
+        match found {
+            Some(index) => {
+                self.cursor = Some(target);
+                self.reveal(index, cx);
+            }
+            None => {
+                window.push_notification("That message is further back than what's loaded.", cx)
             }
         }
     }
@@ -1452,6 +1625,8 @@ impl RoomView {
         let previews = self.previews.clone();
         let my_id = self.my_id.clone();
         let flash = self.flash.clone();
+        // Vim mode's cursor, in normal mode only.
+        let cursor = self.vim.filter(|normal| *normal).and(self.cursor.clone());
         // The bubble being swiped, and how far it's followed the fingers.
         let swiping = self
             .swipe
@@ -1487,7 +1662,8 @@ impl RoomView {
                         message,
                         answers,
                         reply_button,
-                        flash.as_deref() == Some(message.id.as_str()),
+                        flash.as_deref() == Some(message.id.as_str())
+                            || cursor.as_deref() == Some(message.id.as_str()),
                         previous,
                         next,
                         mine,
@@ -1515,7 +1691,14 @@ impl RoomView {
 }
 
 impl Render for RoomView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.vim = Settings::get(cx).vim_mode.then(|| {
+            !self
+                .composer
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        });
         let header = div()
             .h(TOP_BAR_HEIGHT)
             .flex_none()

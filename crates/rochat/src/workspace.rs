@@ -29,9 +29,10 @@ use crate::overrides::Overrides;
 use crate::presence::Online;
 use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
-use crate::room_view::{PasteFiles, RoomView};
+use crate::room_view::{Move, PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
 use crate::server_logo::ServerLogo;
+use crate::settings::Settings;
 use crate::settings_window;
 use crate::state::State;
 use crate::tokio_bridge;
@@ -141,6 +142,54 @@ actions!(
     ]
 );
 
+// Vim mode's keys, out of the composer. Laid out after Zed's vim mode:
+// its lists' `j`/`k`, `gg`/`G`, Ctrl+D/U and Enter for the messages, and
+// its `gt`/`gT` for tabs.
+actions!(
+    vim,
+    [
+        NextMessage,
+        PreviousMessage,
+        FirstMessage,
+        LastMessage,
+        HalfPageDown,
+        HalfPageUp,
+        ReplyToMessage,
+        CopyMessage,
+        OpenFromMessage,
+        JumpFromMessage,
+        NextRoom,
+        PreviousRoom,
+        NextUnreadRoom,
+        NextTab,
+        PreviousTab,
+        ShowKeys,
+    ]
+);
+
+/// Where vim mode's keys work: the workspace in vim mode, with no text
+/// field focused (normal mode).
+const VIM: &str = "Workspace && vim && !Input";
+
+/// Every key of vim mode with what it does, for the `?` sheet. Keep it in
+/// step with the vim part of `key_bindings`.
+const VIM_KEYS: &[(&str, &str)] = &[
+    ("j  k", "Next or previous message"),
+    ("gg  G", "First (loaded) or last message"),
+    ("Ctrl+D  Ctrl+U", "Half a page down or up"),
+    ("r", "Reply to the message"),
+    ("y", "Copy its text"),
+    ("o", "Open its link or attachment"),
+    ("Enter", "Go to the message it answers"),
+    ("J  K", "Next or previous room"),
+    ("gu", "Next room with something unread"),
+    ("gt  gT", "Next or previous tab"),
+    ("/", "Find a room"),
+    ("i", "Back to the composer (insert mode)"),
+    ("Escape", "Leave the composer (normal mode)"),
+    ("?", "This list"),
+];
+
 /// The workspace's shortcuts. Each applies where its context says: in the
 /// workspace, while typing in the composer, or in the room finder's palette
 /// (GPUI Kit's "Command"). Bound after GPUI Kit's own, so ours win ties.
@@ -196,6 +245,25 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-k", SelectUp, Some("Command > Input")),
         KeyBinding::new("ctrl-n", SelectDown, Some("Command > Input")),
         KeyBinding::new("ctrl-p", SelectUp, Some("Command > Input")),
+        // Vim mode (see `VIM_KEYS`).
+        KeyBinding::new("j", NextMessage, Some(VIM)),
+        KeyBinding::new("down", NextMessage, Some(VIM)),
+        KeyBinding::new("k", PreviousMessage, Some(VIM)),
+        KeyBinding::new("up", PreviousMessage, Some(VIM)),
+        KeyBinding::new("g g", FirstMessage, Some(VIM)),
+        KeyBinding::new("G", LastMessage, Some(VIM)),
+        KeyBinding::new("ctrl-d", HalfPageDown, Some(VIM)),
+        KeyBinding::new("ctrl-u", HalfPageUp, Some(VIM)),
+        KeyBinding::new("r", ReplyToMessage, Some(VIM)),
+        KeyBinding::new("y", CopyMessage, Some(VIM)),
+        KeyBinding::new("o", OpenFromMessage, Some(VIM)),
+        KeyBinding::new("enter", JumpFromMessage, Some(VIM)),
+        KeyBinding::new("J", NextRoom, Some(VIM)),
+        KeyBinding::new("K", PreviousRoom, Some(VIM)),
+        KeyBinding::new("g u", NextUnreadRoom, Some(VIM)),
+        KeyBinding::new("g t", NextTab, Some(VIM)),
+        KeyBinding::new("g T", PreviousTab, Some(VIM)),
+        KeyBinding::new("?", ShowKeys, Some(VIM)),
     ]
 }
 
@@ -922,7 +990,150 @@ impl Workspace {
             return;
         }
         self.focus_handle.focus(window, cx);
+        // Vim mode's normal mode: the cursor shows, on the newest message.
+        if Settings::get(cx).vim_mode
+            && let Some(view) = &self.open
+        {
+            view.update(cx, |view, cx| view.start_cursor(cx));
+        }
         cx.notify();
+    }
+
+    /// Hands a vim key for the messages to the open room.
+    fn on_open_room(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut RoomView, &mut Context<RoomView>),
+    ) {
+        if let Some(view) = &self.open {
+            view.update(cx, act);
+        }
+    }
+
+    fn vim_move(&mut self, to: Move, cx: &mut Context<Self>) {
+        self.on_open_room(cx, |view, cx| view.move_cursor(to, cx));
+    }
+
+    /// The rooms the sidebar lists, in its order: its tab's.
+    fn listed_rooms(&self) -> Vec<RoomEntry> {
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return Vec::new();
+        };
+        let filter = if room_list::filters(rooms).contains(&self.filter) {
+            self.filter
+        } else {
+            Filter::All
+        };
+        rooms
+            .iter()
+            .filter(|room| filter.shows(room))
+            .cloned()
+            .collect()
+    }
+
+    /// `J` and `K`: opens the room below or above the open one.
+    fn step_room(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let rooms = self.listed_rooms();
+        let open_id = self.open_id(cx);
+        let here = rooms
+            .iter()
+            .position(|room| open_id.as_deref() == Some(room.id()));
+        let next = match (here, down) {
+            (None, _) => Some(0),
+            (Some(index), true) => (index + 1 < rooms.len()).then_some(index + 1),
+            (Some(index), false) => index.checked_sub(1),
+        };
+        if let Some(room) = next.and_then(|index| rooms.get(index)) {
+            log::debug!("vim: to the room {}", if down { "below" } else { "above" });
+            self.open_by_keys(room.clone(), window, cx);
+        }
+    }
+
+    /// Opens a room from vim mode, staying in normal mode.
+    fn open_by_keys(&mut self, room: RoomEntry, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(room, window, cx);
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// `gu`: the next room below the open one with something unread, round
+    /// to the top; in the tab shown, or else in all rooms.
+    fn next_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open_id = self.open_id(cx);
+        let after_open = |rooms: &[RoomEntry]| {
+            let here = rooms
+                .iter()
+                .position(|room| open_id.as_deref() == Some(room.id()))
+                .map_or(0, |index| index + 1);
+            rooms[here..]
+                .iter()
+                .chain(&rooms[..here])
+                .find(|room| room.has_news() && open_id.as_deref() != Some(room.id()))
+                .cloned()
+        };
+        let found = after_open(&self.listed_rooms()).or_else(|| {
+            let Rooms::Loaded(all) = &self.rooms else {
+                return None;
+            };
+            let room = after_open(all)?;
+            self.set_filter(Filter::All, cx);
+            Some(room)
+        });
+        match found {
+            Some(room) => {
+                log::debug!("vim: to the next unread room");
+                self.open_by_keys(room, window, cx);
+            }
+            None => window.push_notification("Nothing unread.", cx),
+        }
+    }
+
+    /// `gt` and `gT`: the next or previous tab, round at the ends.
+    fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return;
+        };
+        let filters = room_list::filters(rooms);
+        let here = filters
+            .iter()
+            .position(|filter| *filter == self.filter)
+            .unwrap_or(0);
+        let count = filters.len();
+        let next = if forward {
+            (here + 1) % count
+        } else {
+            (here + count - 1) % count
+        };
+        self.set_filter(filters[next], cx);
+        cx.notify();
+    }
+
+    /// `?`: every vim key, in a dialog.
+    fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.open_dialog(cx, |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            dialog.title("Vim mode").w(px(420.)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_2()
+                    .children(VIM_KEYS.iter().map(|(keys, what)| {
+                        div()
+                            .flex()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .flex_none()
+                                    .font_family("monospace")
+                                    .text_sm()
+                                    .child(*keys),
+                            )
+                            .child(div().text_sm().text_color(muted).child(*what))
+                    })),
+            )
+        });
     }
 
     fn back_to_composer(
@@ -1356,10 +1567,55 @@ fn centered(content: impl IntoElement) -> AnyElement {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vim = Settings::get(cx).vim_mode;
+        // In vim mode, keys need somewhere to go: with nothing focused
+        // (after a click on a bubble, say), normal mode takes the focus.
+        if vim && window.focused(cx).is_none() {
+            cx.defer_in(window, |this, window, cx| {
+                if window.focused(cx).is_none() {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
+            });
+        }
         div()
-            .key_context("Workspace")
+            .key_context(if vim { "Workspace vim" } else { "Workspace" })
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &NextMessage, _, cx| this.vim_move(Move::Down, cx)))
+            .on_action(cx.listener(|this, _: &PreviousMessage, _, cx| this.vim_move(Move::Up, cx)))
+            .on_action(cx.listener(|this, _: &FirstMessage, _, cx| this.vim_move(Move::First, cx)))
+            .on_action(cx.listener(|this, _: &LastMessage, _, cx| this.vim_move(Move::Last, cx)))
+            .on_action(
+                cx.listener(|this, _: &HalfPageDown, _, cx| this.vim_move(Move::HalfPageDown, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &HalfPageUp, _, cx| this.vim_move(Move::HalfPageUp, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ReplyToMessage, window, cx| {
+                this.on_open_room(cx, |view, cx| view.reply_at_cursor(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &CopyMessage, window, cx| {
+                this.on_open_room(cx, |view, cx| view.copy_at_cursor(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenFromMessage, window, cx| {
+                this.on_open_room(cx, |view, cx| view.open_at_cursor(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &JumpFromMessage, window, cx| {
+                this.on_open_room(cx, |view, cx| view.jump_from_cursor(window, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextRoom, window, cx| this.step_room(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousRoom, window, cx| this.step_room(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextUnreadRoom, window, cx| this.next_unread(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &ShowKeys, window, cx| this.show_keys(window, cx)))
             .on_action(cx.listener(Self::find_room))
             .on_action(cx.listener(Self::leave_composer))
             .on_action(cx.listener(Self::back_to_composer))
