@@ -10,6 +10,7 @@ mod saved_session;
 mod theme;
 mod timeline;
 mod tokio_bridge;
+mod uploads;
 mod workspace;
 
 use gpui_kit::component::{ActiveTheme, Theme};

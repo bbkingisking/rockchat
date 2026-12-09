@@ -24,7 +24,8 @@ icon_assets!(
         CornerDownRight,
         // The composer.
         SendHorizontal,
-        // Attachments' cards.
+        // Attachments' cards, and files waiting to be sent.
+        Image,
         Film,
         Music,
         File,
@@ -67,6 +68,7 @@ mod tests {
             include_str!("workspace.rs"),
             include_str!("room_view.rs"),
             include_str!("attachments.rs"),
+            include_str!("uploads.rs"),
         ];
         let mut names: Vec<String> = sources
             .iter()

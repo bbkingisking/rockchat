@@ -22,6 +22,7 @@ use rocketchat_api::message::Message;
 
 use crate::cache::{self, Cache};
 use crate::tokio_bridge;
+use crate::uploads::human_size;
 
 /// The most a picture takes in a bubble, on its longest side.
 const SHOWN: f32 = 320.;
@@ -278,15 +279,6 @@ fn fit(width: u32, height: u32, max_width: f32, max_height: f32) -> (f32, f32) {
     let (width, height) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (max_width / width).min(max_height / height).min(1.);
     (width * scale, height * scale)
-}
-
-/// Bytes as people say them: "820 KB", "1.2 MB".
-fn human_size(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.),
-    }
 }
 
 /// A message's attachments as they go in its bubble.

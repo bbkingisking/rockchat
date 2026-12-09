@@ -15,6 +15,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use rocketchat_api::attachment::FileMessage;
 use rocketchat_api::message::Message;
 use rocketchat_api::room::RoomKind;
 use rocketchat_api::{Realtime, Session};
@@ -26,7 +27,17 @@ use crate::room_list::RoomEntry;
 use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
+use crate::uploads::{self, Pending};
 use crate::workspace::TOP_BAR_HEIGHT;
+
+actions!(
+    room_view,
+    [
+        /// Cmd+V in the composer: attaches a copied picture or files, or
+        /// else pastes text as usual.
+        PasteFiles,
+    ]
+);
 
 /// Bubbles' corners, and their tails' size.
 const BUBBLE_RADIUS: Pixels = px(12.);
@@ -145,6 +156,8 @@ pub struct RoomView {
     /// Where you write. Grows with the text; Enter sends, Shift+Enter
     /// starts a new line.
     composer: Entity<TextareaState>,
+    /// Files to send with the next message, shown above the composer.
+    pending: Vec<Pending>,
     outbox: Outbox,
     _composer_events: Subscription,
     _window_activation: Subscription,
@@ -254,6 +267,7 @@ impl RoomView {
             messages,
             list,
             composer,
+            pending: Vec::new(),
             outbox: Outbox::Idle,
             _composer_events,
             _window_activation,
@@ -309,11 +323,15 @@ impl RoomView {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.pending.is_empty() {
             return;
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
+        if !self.pending.is_empty() {
+            let files = std::mem::take(&mut self.pending);
+            return self.send_files(text, files, window, cx);
+        }
 
         let session = self.session.clone();
         let room_id = self.room.id().to_owned();
@@ -345,6 +363,132 @@ impl RoomView {
     }
 
     /// The box at the bottom: floats on the room, a step lighter, like Cinny's.
+    /// Sends each file as its own message, in order, what was typed going
+    /// with the first. On a failure, that file and the rest go back above
+    /// the composer (and the text, if it hadn't gone), to try again.
+    fn send_files(
+        &mut self,
+        text: String,
+        files: Vec<Pending>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut text = Some(text).filter(|text| !text.is_empty());
+            for (index, file) in files.iter().enumerate() {
+                let reading = file.clone();
+                let read = cx.background_spawn(async move { reading.read() }).await;
+                let result = match read {
+                    Ok(bytes) => {
+                        let session = session.clone();
+                        let room_id = room_id.clone();
+                        let (name, content_type) = (file.name.clone(), file.content_type.clone());
+                        let with = FileMessage {
+                            msg: text.clone(),
+                            ..FileMessage::default()
+                        };
+                        tokio_bridge::run(async move {
+                            session
+                                .send_file(&room_id, &name, &content_type, bytes, &with)
+                                .await
+                        })
+                        .await
+                        .map_err(|error| error.to_string())
+                    }
+                    Err(error) => Err(format!("couldn't read it: {error}")),
+                };
+                match result {
+                    Ok(message) => {
+                        text = None;
+                        log::debug!("sent {} ({} bytes)", file.name, file.size);
+                        _ = this
+                            .update_in(cx, |this, window, cx| this.on_message(message, window, cx));
+                    }
+                    Err(error) => {
+                        let unsent = files[index..].to_vec();
+                        _ = this.update_in(cx, |this, window, cx| {
+                            this.outbox = Outbox::Failed(
+                                format!("Couldn't send {}: {error}", file.name).into(),
+                            );
+                            // Before any added meanwhile.
+                            this.pending.splice(0..0, unsent);
+                            if let Some(text) = text
+                                && this.composer.read(cx).value().is_empty()
+                            {
+                                this.composer.update(cx, |composer, cx| {
+                                    composer.set_value(text, window, cx)
+                                });
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }
+            _ = this.update(cx, |this, cx| {
+                this.outbox = Outbox::Idle;
+                cx.notify();
+            });
+        });
+        self.outbox = Outbox::Sending { _task: task };
+        cx.notify();
+    }
+
+    /// Adds files to send with the next message.
+    fn attach(&mut self, files: impl IntoIterator<Item = Pending>, cx: &mut Context<Self>) {
+        self.pending.extend(files);
+        cx.notify();
+    }
+
+    /// The paperclip: the system's file picker, several files at once.
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                _ = this.update_in(cx, |this, window, cx| {
+                    this.attach(paths.iter().filter_map(|path| Pending::from_path(path)), cx);
+                    this.focus_composer(window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Cmd+V: a copied picture (a screenshot, say) or files copied in the
+    /// Finder are attached; anything else is left to the composer's own
+    /// paste, by passing the key on.
+    fn paste_files(&mut self, _: &PasteFiles, _: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<Pending> = cx
+            .read_from_clipboard()
+            .map(|clipboard| {
+                clipboard
+                    .entries()
+                    .iter()
+                    .flat_map(|entry| match entry {
+                        ClipboardEntry::Image(image) => vec![Pending::from_image(image)],
+                        ClipboardEntry::ExternalPaths(paths) => paths
+                            .paths()
+                            .iter()
+                            .filter_map(|path| Pending::from_path(path))
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() {
+            return cx.propagate();
+        }
+        self.attach(files, cx);
+    }
+
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         // Padding that makes one line a box of `COMPOSER_HEIGHT`, whatever
@@ -358,9 +502,19 @@ impl RoomView {
             Outbox::Failed(error) => Some(error.clone()),
             Outbox::Idle | Outbox::Sending { .. } => None,
         };
+        let this = cx.entity().downgrade();
+        let remove = move |index: usize, _: &mut Window, cx: &mut App| {
+            _ = this.update(cx, |this, cx| {
+                if index < this.pending.len() {
+                    this.pending.remove(index);
+                    cx.notify();
+                }
+            });
+        };
         div()
             // Where Escape means "leave the composer" (see `workspace::bind_keys`).
             .key_context("Composer")
+            .on_action(cx.listener(Self::paste_files))
             .flex_none()
             // Clear of the last message above, and of the window's edges.
             .pt(px(14.))
@@ -369,6 +523,9 @@ impl RoomView {
             .children(
                 problem.map(|error| div().pb_1().text_sm().text_color(theme.danger).child(error)),
             )
+            .when(!self.pending.is_empty(), |composer| {
+                composer.child(uploads::chips(&self.pending, remove, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -377,6 +534,19 @@ impl RoomView {
                     .border_1()
                     .border_color(theme.input)
                     .rounded(px(8.))
+                    .child(
+                        div().flex_none().py(button_pad).pl(button_pad).child(
+                            Button::new("attach")
+                                .ghost()
+                                .icon(
+                                    Icon::new(IconName::Paperclip)
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
+                                ),
+                        ),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -881,6 +1051,18 @@ impl Render for RoomView {
             .h_full()
             .flex()
             .flex_col()
+            // Files dropped anywhere on the room wait above the composer.
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.attach(
+                    paths
+                        .paths()
+                        .iter()
+                        .filter_map(|path| Pending::from_path(path)),
+                    cx,
+                );
+                this.focus_composer(window, cx);
+            }))
             .child(header)
             .child(body)
             .child(self.composer(cx))

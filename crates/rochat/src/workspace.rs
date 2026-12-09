@@ -24,7 +24,7 @@ use crate::avatars::Avatars;
 use crate::cache::{self, Cache};
 use crate::presence::Online;
 use crate::room_list::{self, Filter, RoomEntry};
-use crate::room_view::RoomView;
+use crate::room_view::{PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
 use crate::tokio_bridge;
 
@@ -105,6 +105,13 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
+/// Paste: Cmd+V on macOS, Ctrl+V elsewhere.
+const PASTE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-v"
+} else {
+    "ctrl-v"
+};
+
 /// Cmd+K on macOS, Ctrl+K elsewhere. (GPUI's `secondary-k` spelling only
 /// works in keymap files, not in code: it panics here.)
 const FIND_ROOM_KEY: &str = if cfg!(target_os = "macos") {
@@ -125,6 +132,9 @@ fn key_bindings() -> Vec<KeyBinding> {
         // ...and Escape leaves the composer (once it has nothing of its own
         // to close, like a menu).
         KeyBinding::new("escape", LeaveComposer, Some("Composer")),
+        // Pasting in the composer: a copied picture or files are attached;
+        // text goes on to the composer's own paste.
+        KeyBinding::new(PASTE_KEY, PasteFiles, Some("Composer > Input")),
         // Up and down in the finder, for vim and emacs hands too. Set on
         // its search field, where these keys would otherwise edit the text.
         KeyBinding::new("ctrl-j", SelectDown, Some("Command > Input")),
