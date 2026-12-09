@@ -24,6 +24,15 @@ pub struct Message {
     /// When it was sent.
     #[serde(rename = "ts", deserialize_with = "timestamp::required")]
     pub sent_at: Timestamp,
+    /// When the server last changed it in any way (an edit, a reaction, a
+    /// deletion leaving a placeholder...). `None` if the server didn't say.
+    /// The newest one seen is where [`crate::Client::sync_messages`] picks up.
+    #[serde(
+        rename = "_updatedAt",
+        default,
+        deserialize_with = "timestamp::optional"
+    )]
+    pub updated_at: Option<Timestamp>,
     /// When it was last edited; `None` if never.
     #[serde(rename = "editedAt", default, deserialize_with = "timestamp::optional")]
     pub edited_at: Option<Timestamp>,
@@ -61,10 +70,87 @@ pub(crate) struct HistoryResponse {
     pub messages: Vec<Message>,
 }
 
+/// What changed in a room since a time, from [`crate::Client::sync_messages`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageChanges {
+    /// Messages sent or changed since then, in no particular order. Replace
+    /// any message with the same ID.
+    pub updated: Vec<Message>,
+    /// Messages deleted outright since then. (Servers that keep a
+    /// placeholder for deleted messages list those under `updated`.)
+    pub deleted: Vec<DeletedMessage>,
+    /// The server has more changes than it sent this time.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DeletedMessage {
+    #[serde(rename = "_id")]
+    pub id: String,
+    #[serde(rename = "_deletedAt", deserialize_with = "timestamp::required")]
+    pub deleted_at: Timestamp,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SyncResponse {
+    pub result: SyncResult,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SyncResult {
+    #[serde(default)]
+    updated: Vec<Message>,
+    #[serde(default)]
+    deleted: Vec<DeletedMessage>,
+    /// Newer servers page their answer; older ones send no cursor.
+    cursor: Option<Cursor>,
+}
+
+#[derive(Deserialize)]
+struct Cursor {
+    next: Option<String>,
+}
+
+impl From<SyncResult> for MessageChanges {
+    fn from(result: SyncResult) -> Self {
+        MessageChanges {
+            more: result.cursor.is_some_and(|cursor| cursor.next.is_some()),
+            updated: result.updated,
+            deleted: result.deleted,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parses_sync_example() {
+        // Trimmed from rocketchat-openapi/messaging.yaml, `chat.syncMessages`.
+        let body = json!({ "result": {
+            "updated": [{
+                "_id": "ak3WdaLbf4P7ZW3wQ", "rid": "5qW6ssMFyzWjJev69",
+                "u": { "_id": "FWfHnJmcudrCagGDX", "username": "555192857993" },
+                "msg": "teste", "ts": "2021-09-24T19:19:47.911Z",
+                "_updatedAt": "2021-09-24T19:19:48.048Z"
+            }],
+            "deleted": [{ "_id": "gone", "_deletedAt": "2021-09-25T00:00:00.000Z" }],
+            "cursor": { "next": "abc", "previous": null }
+        }, "success": true });
+        let response: SyncResponse = serde_json::from_value(body).unwrap();
+        let changes = MessageChanges::from(response.result);
+        assert_eq!(changes.updated[0].text, "teste");
+        assert!(changes.updated[0].updated_at.is_some());
+        assert_eq!(changes.deleted[0].id, "gone");
+        assert!(changes.more);
+
+        // An older server: no cursor, no deletions.
+        let body = json!({ "result": { "updated": [] }, "success": true });
+        let response: SyncResponse = serde_json::from_value(body).unwrap();
+        assert!(!MessageChanges::from(response.result).more);
+    }
 
     #[test]
     fn parses_spec_example() {

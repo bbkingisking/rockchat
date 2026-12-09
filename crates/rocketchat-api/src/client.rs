@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
 use crate::avatar::{Avatar, AvatarOf};
 use crate::error::{ApiError, Error};
-use crate::message::{HistoryResponse, Message, MessageResponse};
+use crate::message::{HistoryResponse, Message, MessageChanges, MessageResponse, SyncResponse};
 use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
 };
@@ -166,6 +166,24 @@ impl Session {
         let request = self.client.get(path).query(&query);
         let response: HistoryResponse = send(self.authenticate(request)).await?;
         Ok(response.messages)
+    }
+
+    /// What changed in a room after `since`: messages sent or changed, and
+    /// messages deleted. To keep a stored copy of a room current, pass the
+    /// newest [`Message::updated_at`] (or [`crate::message::DeletedMessage::deleted_at`])
+    /// you've seen.
+    pub async fn sync_messages(
+        &self,
+        room_id: &str,
+        since: Timestamp,
+    ) -> Result<MessageChanges, Error> {
+        let query = [
+            ("roomId", room_id.to_owned()),
+            ("lastUpdate", since.to_string()),
+        ];
+        let request = self.client.get("/api/v1/chat.syncMessages").query(&query);
+        let response: SyncResponse = send(self.authenticate(request)).await?;
+        Ok(response.result.into())
     }
 
     /// The direct-message room with `username`, created if there isn't one yet.

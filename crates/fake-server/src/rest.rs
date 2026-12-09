@@ -38,6 +38,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/chat.delete", post(delete_message))
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
+        .route("/api/v1/chat.syncMessages", get(sync_messages))
         .route("/websocket", get(crate::ws::websocket))
         .route("/avatar/{username}", get(user_avatar))
         .route("/avatar/room/{room_id}", get(room_avatar))
@@ -221,11 +222,41 @@ fn history(
             .messages
             .iter()
             .rev()
-            .filter(|m| latest.is_none_or(|latest| m.sent_at < latest))
+            // In milliseconds, as the real server keeps and sends times.
+            .filter(|m| latest.is_none_or(|l| m.sent_at.as_millisecond() < l.as_millisecond()))
             .take(count)
             .map(|m| world.message_json(m, Dates::Iso))
             .collect();
         ok(json!({ "messages": messages }))
+    })
+}
+
+/// Messages changed after `lastUpdate`. Deleting leaves an `rm`
+/// placeholder here, so those come as updates and `deleted` stays empty.
+async fn sync_messages(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Query(params): Params,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let Some(room) = params.get("roomId").and_then(|id| world.room(id)) else {
+            return bad_request("The required \"roomId\" query param is missing.");
+        };
+        let Some(since) = params
+            .get("lastUpdate")
+            .and_then(|t| t.parse::<Timestamp>().ok())
+        else {
+            return bad_request("The required \"lastUpdate\" query param is missing.");
+        };
+        let updated: Vec<Value> = room
+            .messages
+            .iter()
+            // In milliseconds, as the real server keeps and sends times.
+            .filter(|m| m.updated_at.as_millisecond() > since.as_millisecond())
+            .map(|m| world.message_json(m, Dates::Iso))
+            .collect();
+        let cursor = json!({ "next": null, "previous": null });
+        ok(json!({ "result": { "updated": updated, "deleted": [], "cursor": cursor } }))
     })
 }
 

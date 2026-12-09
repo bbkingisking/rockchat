@@ -24,9 +24,11 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use jiff::SignedDuration;
 use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
+use rocketchat_api::message::Message;
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
 use rocketchat_api::user::UserStatus;
@@ -527,6 +529,52 @@ async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {
             );
         }
         Err(error) => println!("  older page → {}", describe(&error)),
+    }
+
+    check_sync(session, room_id, &messages).await;
+}
+
+/// Changes since three points in the page just fetched: since its newest
+/// update (nothing should come back), since its oldest message was sent
+/// (at least the page should), and since a year before that.
+async fn check_sync(session: &Session, room_id: &str, page: &[Message]) {
+    let with_update = page.iter().filter(|m| m.updated_at.is_some()).count();
+    println!("  _updatedAt on {with_update} of {} messages", page.len());
+    let Some(newest_update) = page.iter().filter_map(|m| m.updated_at).max() else {
+        return;
+    };
+    let oldest_sent = page
+        .iter()
+        .map(|m| m.sent_at)
+        .min()
+        .unwrap_or(newest_update);
+    let year_before = oldest_sent - SignedDuration::from_hours(24 * 365);
+    for (label, since) in [
+        ("since the newest update", newest_update),
+        ("since the oldest message", oldest_sent),
+        ("since a year before it", year_before),
+    ] {
+        match session.sync_messages(room_id, since).await {
+            Ok(changes) => {
+                let from_page = changes
+                    .updated
+                    .iter()
+                    .filter(|m| page.iter().any(|p| p.id == m.id))
+                    .count();
+                let all_newer = changes
+                    .updated
+                    .iter()
+                    .all(|m| m.updated_at.is_some_and(|at| at > since));
+                println!(
+                    "  sync {label} → {} updated ({from_page} from the page, all updated \
+                     after: {all_newer}), {} deleted, more: {}",
+                    changes.updated.len(),
+                    changes.deleted.len(),
+                    changes.more
+                );
+            }
+            Err(error) => println!("  sync {label} → {}", describe(&error)),
+        }
     }
 }
 
