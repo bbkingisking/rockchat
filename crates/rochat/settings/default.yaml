@@ -1,0 +1,19 @@
+# rochat's default settings: every setting, with its default and what it
+# does. This file is read-only, and part of the app: to change a setting,
+# copy its line into your own settings.yaml and change it there. Anything
+# your file doesn't mention keeps the default below.
+
+# Light or dark.
+#   system: follow the OS
+#   light, dark: always that
+appearance: system
+
+# The text size in pixels, from 11 to 20. Spacing, bubbles and icons are
+# laid out from it.
+font_size: 14
+
+# Keep things still: animated emoji and pictures, and transitions.
+#   system: follow the OS's Reduce motion setting
+#   on: always still
+#   off: always moving
+reduce_motion: system

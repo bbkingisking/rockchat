@@ -1,17 +1,21 @@
 //! What you can change about rochat: light or dark, the text size, and
 //! whether to reduce motion.
-//! Kept in a small file in the user's config folder
-//! (`~/Library/Application Support/rochat/settings.json` on macOS). It
-//! survives logging out, since nothing in it is about the account.
+//!
+//! As in Zed, the defaults come from a file that's part of the app
+//! (`settings/default.yaml`, every setting documented), and yours sit on
+//! top: `settings.yaml` in rochat's config folder (`~/Library/Application
+//! Support/rochat/` on macOS, `~/.config/rochat/` on Linux), holding only
+//! what differs from the defaults. Made to be
+//! edited by hand too: it's read again whenever the window comes to the
+//! front. It survives logging out, since nothing in it is about the account.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Window, px};
+use gpui_kit::{App, Global, SharedString, Window, px};
 use serde::{Deserialize, Serialize};
-
-use crate::room_list::Filter;
 
 /// Light, dark, or whatever the OS uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -36,56 +40,190 @@ pub enum ReduceMotion {
 
 /// The text sizes on offer, in pixels; everything else is laid out from it.
 pub const FONT_SIZES: std::ops::RangeInclusive<u8> = 11..=20;
-/// The theme files' own size.
-pub const DEFAULT_FONT_SIZE: u8 = 14;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// The settings in effect: the defaults, with the file's changes on top.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
     pub font_size: u8,
     pub reduce_motion: ReduceMotion,
-    /// The sidebar's tab when the app was last used, to open on it again.
-    pub sidebar_tab: Filter,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            appearance: Appearance::System,
-            font_size: DEFAULT_FONT_SIZE,
-            reduce_motion: ReduceMotion::System,
-            sidebar_tab: Filter::All,
-        }
+        DEFAULTS.clone()
     }
 }
 
 impl Global for Settings {}
 
-impl Settings {
-    /// The saved settings, or the defaults if there are none (or they
-    /// can't be read: a bad file shouldn't stop the app).
-    pub fn load() -> Self {
-        let Some(path) = path() else {
-            return Self::default();
-        };
-        let settings = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-                log::warn!(
-                    "couldn't read {}: {error}; using the defaults",
-                    path.display()
-                );
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        };
-        settings.checked()
+/// Every setting's default, documented: the one place defaults come from.
+/// Part of the app; shown read-only when asked for.
+pub const DEFAULT_FILE: &str = include_str!("../settings/default.yaml");
+
+/// What a new `settings.yaml` starts as: only a comment saying what it is.
+const INITIAL_FILE: &str = include_str!("../settings/initial.yaml");
+
+/// The defaults, from [`DEFAULT_FILE`]. A test makes sure it names every
+/// setting and parses, so this can't fail in a build that passed.
+static DEFAULTS: LazyLock<Settings> = LazyLock::new(|| {
+    let content: Changes = serde_saphyr::from_str(DEFAULT_FILE)
+        .expect("the default settings parse (see the `defaults_are_complete` test)");
+    content
+        .complete()
+        .expect("the default settings name every setting")
+});
+
+/// What `settings.yaml` holds: only what differs from the defaults, so the
+/// file stays short, and a default changed in a later version still
+/// arrives. A name the app doesn't know is an error (a typo shouldn't be
+/// quietly ignored).
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Changes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    appearance: Option<Appearance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_size: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reduce_motion: Option<ReduceMotion>,
+}
+
+impl Changes {
+    fn of(settings: &Settings) -> Self {
+        fn changed<T: PartialEq + Copy>(value: T, default: T) -> Option<T> {
+            (value != default).then_some(value)
+        }
+        Self {
+            appearance: changed(settings.appearance, DEFAULTS.appearance),
+            font_size: changed(settings.font_size, DEFAULTS.font_size),
+            reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
+        }
     }
 
+    fn applied(self) -> Settings {
+        Settings {
+            appearance: self.appearance.unwrap_or(DEFAULTS.appearance),
+            font_size: self.font_size.unwrap_or(DEFAULTS.font_size),
+            reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
+        }
+        .checked()
+    }
+
+    /// Settings from a file that names every one (the defaults' file).
+    fn complete(self) -> Option<Settings> {
+        Some(Settings {
+            appearance: self.appearance?,
+            font_size: self.font_size?,
+            reduce_motion: self.reduce_motion?,
+        })
+    }
+}
+
+/// Why the file couldn't be read, if it couldn't: shown in the settings
+/// window. Meanwhile the last good settings (or the defaults) stay.
+#[derive(Default)]
+pub struct FileProblem(pub Option<SharedString>);
+
+impl Global for FileProblem {}
+
+/// Reads the settings at start. With no file yet, writes one with just
+/// the comment that explains it, so there's always one to open and edit.
+pub fn load(cx: &mut App) {
+    if let Some(path) = path()
+        && !path.exists()
+    {
+        log::debug!("settings: no file yet, writing {}", path.display());
+        Settings::default().save();
+    }
+    let (settings, problem) = match read() {
+        Ok(settings) => (settings, None),
+        Err(problem) => (Settings::default(), Some(problem)),
+    };
+    cx.set_global(settings);
+    cx.set_global(FileProblem(problem));
+}
+
+/// Reads the file again (it may have been edited), applying any change.
+/// Also follows the OS's Reduce Motion, if it's followed. For when the
+/// window comes to the front.
+pub fn reload(window: &mut Window, cx: &mut App) {
+    match read() {
+        Ok(settings) => {
+            cx.set_global(FileProblem(None));
+            if &settings != Settings::get(cx) {
+                log::debug!("settings: the file changed, applying it");
+                cx.set_global(settings);
+                return apply(window, cx);
+            }
+        }
+        Err(problem) => cx.set_global(FileProblem(Some(problem))),
+    }
+    apply_reduce_motion(cx);
+}
+
+/// The file's settings; the defaults if there's no file.
+fn read() -> Result<Settings, SharedString> {
+    let Some(path) = path() else {
+        return Ok(Settings::default());
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Settings::default());
+        }
+        Err(error) => {
+            log::warn!("couldn't read {}: {error}", path.display());
+            return Err(format!("Couldn't read the file: {error}").into());
+        }
+    };
+    parse(&text).map_err(|problem| {
+        log::warn!("{} has a problem: {problem}", path.display());
+        problem.into()
+    })
+}
+
+/// The file's text as settings. Only comments (or nothing) means none
+/// were changed.
+fn parse(text: &str) -> Result<Settings, String> {
+    let blank = text
+        .lines()
+        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'));
+    if blank {
+        return Ok(Settings::default());
+    }
+    serde_saphyr::from_str::<Changes>(text)
+        .map(Changes::applied)
+        .map_err(|error| {
+            // "line 3 column 13: unknown variant `purple`, expected one of
+            // ..." is what to show; the snippet that follows is for the log.
+            let error = error.to_string();
+            log::debug!("settings.yaml:\n{error}");
+            let first = error.lines().next().unwrap_or_default();
+            first.strip_prefix("error: ").unwrap_or(first).to_owned()
+        })
+}
+
+impl Settings {
     /// Within what's on offer, whatever the file said.
     fn checked(mut self) -> Self {
         self.font_size = self.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         self
+    }
+
+    /// The file's text for these settings: the header, then what differs.
+    fn to_file(&self) -> String {
+        let changes = Changes::of(self);
+        if changes == Changes::default() {
+            return INITIAL_FILE.to_owned();
+        }
+        match serde_saphyr::to_string(&changes) {
+            Ok(yaml) => format!("{INITIAL_FILE}\n{yaml}"),
+            Err(error) => {
+                log::warn!("couldn't write the settings as YAML: {error}");
+                INITIAL_FILE.to_owned()
+            }
+        }
     }
 
     fn save(&self) {
@@ -93,29 +231,21 @@ impl Settings {
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-                std::fs::write(&path, json)
-            });
-        if let Err(error) = written {
-            log::warn!("couldn't save the settings to {}: {error}", path.display());
+            .and_then(|()| std::fs::write(&path, self.to_file()));
+        match written {
+            Ok(()) => log::debug!("settings: saved to {}", path.display()),
+            Err(error) => log::warn!("couldn't save the settings to {}: {error}", path.display()),
         }
     }
 
-    /// The app's settings (the defaults until `main` sets them).
+    /// The app's settings (the defaults until `main` loads them).
     pub fn get(cx: &App) -> &Self {
         cx.try_global::<Self>().unwrap_or(&DEFAULTS)
     }
 
-    /// Remembers something about how the app was left (nothing to redraw
-    /// for it, unlike [`Self::update`]), saving it if it changed.
-    pub fn remember(cx: &mut App, change: impl FnOnce(&mut Self)) {
-        let mut settings = Self::get(cx).clone();
-        change(&mut settings);
-        if &settings != Self::get(cx) {
-            settings.save();
-            cx.set_global(settings);
-        }
+    /// The defaults, from the default settings file.
+    pub fn defaults() -> &'static Self {
+        &DEFAULTS
     }
 
     /// Changes the settings, saves them and shows the change.
@@ -127,25 +257,18 @@ impl Settings {
             return;
         }
         settings.save();
+        // What rochat wrote is good, whatever the file said before.
+        cx.set_global(FileProblem(None));
         cx.set_global(settings);
         apply(window, cx);
     }
 }
 
-static DEFAULTS: Settings = Settings {
-    appearance: Appearance::System,
-    font_size: DEFAULT_FONT_SIZE,
-    reduce_motion: ReduceMotion::System,
-    sidebar_tab: Filter::All,
-};
-
-fn path() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("rochat").join("settings.json"))
+/// `settings.yaml` in rochat's config folder.
+pub fn path() -> Option<PathBuf> {
+    Some(crate::state::config_dir()?.join("settings.yaml"))
 }
 
-/// Puts the settings into the theme: the mode, then the text size over
-/// it. Switching mode reloads the theme file, size included, so this runs
-/// after every switch, the OS's too.
 pub fn apply(window: &mut Window, cx: &mut App) {
     let settings = Settings::get(cx).clone();
     let mode = match settings.appearance {
@@ -185,16 +308,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_and_odd_values_fall_back() {
-        let settings: Settings = serde_json::from_str(r#"{"font_size": 99}"#).unwrap();
-        let settings = settings.checked();
-        assert_eq!(settings.appearance, Appearance::System);
+    fn defaults_are_complete() {
+        let content: Changes = serde_saphyr::from_str(DEFAULT_FILE).unwrap();
+        let defaults = content.complete().expect("every setting has a default");
+        assert_eq!(
+            defaults,
+            defaults.clone().checked(),
+            "defaults within range"
+        );
+        assert_eq!(&defaults, Settings::defaults());
+    }
+
+    #[test]
+    fn only_changes_are_written_and_read_back() {
+        assert_eq!(Settings::default().to_file(), INITIAL_FILE);
+        assert_eq!(parse(INITIAL_FILE).unwrap(), Settings::default());
+        assert_eq!(parse("").unwrap(), Settings::default());
+
+        let mine = Settings {
+            appearance: Appearance::Dark,
+            reduce_motion: ReduceMotion::Off,
+            ..Settings::default()
+        };
+        let file = mine.to_file();
+        assert!(file.contains("appearance: dark"), "{file}");
+        assert!(file.contains("reduce_motion:"), "{file}");
+        assert!(!file.contains("font_size"), "{file}");
+        assert_eq!(parse(&file).unwrap(), mine);
+        // As someone would type them by hand, unquoted.
+        assert_eq!(
+            parse("reduce_motion: off\n").unwrap().reduce_motion,
+            ReduceMotion::Off
+        );
+        assert_eq!(
+            parse("reduce_motion: on\n").unwrap().reduce_motion,
+            ReduceMotion::On
+        );
+    }
+
+    #[test]
+    fn odd_values_fall_back_and_typos_are_problems() {
+        let settings = parse("font_size: 99\n").unwrap();
         assert_eq!(settings.font_size, *FONT_SIZES.end());
-        let settings: Settings = serde_json::from_str(r#"{"appearance": "dark"}"#).unwrap();
-        assert_eq!(settings.appearance, Appearance::Dark);
-        assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
-        assert_eq!(settings.reduce_motion, ReduceMotion::System);
-        let settings: Settings = serde_json::from_str(r#"{"reduce_motion": "off"}"#).unwrap();
-        assert_eq!(settings.reduce_motion, ReduceMotion::Off);
+        assert_eq!(settings.appearance, Appearance::System);
+        assert!(parse("fontsize: 12\n").is_err());
+        assert!(parse("appearance: purple\n").is_err());
     }
 }

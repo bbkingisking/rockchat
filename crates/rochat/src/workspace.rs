@@ -34,7 +34,8 @@ use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
 use crate::server_logo::ServerLogo;
-use crate::settings::{Appearance, DEFAULT_FONT_SIZE, FONT_SIZES, ReduceMotion, Settings};
+use crate::settings::{Appearance, FONT_SIZES, FileProblem, ReduceMotion, Settings};
+use crate::state::State;
 use crate::tokio_bridge;
 
 /// Emitted once the user has logged out; the workspace is done.
@@ -264,7 +265,7 @@ impl Workspace {
             user,
             rooms: Rooms::Loading,
             // The tab it was left on.
-            filter: Settings::get(cx).sidebar_tab,
+            filter: State::get(cx).sidebar_tab,
             live,
             avatars,
             attachments,
@@ -941,7 +942,7 @@ impl Workspace {
             log::debug!("sidebar: the {filter:?} tab");
         }
         self.filter = filter;
-        Settings::remember(cx, |settings| settings.sidebar_tab = filter);
+        State::update(cx, |state| state.sidebar_tab = filter);
         cx.notify();
     }
 
@@ -1528,11 +1529,18 @@ impl SettingsForm<'_> {
                 .child(text)
         };
         let state = self.open.clone();
+        // The settings file couldn't be read: say why, until it's fixed.
+        let problem = cx.try_global::<FileProblem>().and_then(|p| p.0.clone());
         div()
             .flex()
             .flex_col()
             .gap_2()
             .pb_2()
+            .children(problem.map(|problem| {
+                div().text_sm().text_color(cx.theme().danger).child(format!(
+                    "settings.yaml isn't used until it's fixed: {problem}"
+                ))
+            }))
             .child(
                 // One section open at a time.
                 Accordion::new("settings")
@@ -1610,10 +1618,10 @@ impl SettingsForm<'_> {
                     .ghost()
                     .small()
                     .label("Default")
-                    .disabled(size == DEFAULT_FONT_SIZE)
+                    .disabled(size == Settings::defaults().font_size)
                     .on_click(|_, window, cx| {
                         Settings::update(window, cx, |settings| {
-                            settings.font_size = DEFAULT_FONT_SIZE
+                            settings.font_size = Settings::defaults().font_size
                         })
                     }),
             );

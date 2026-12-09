@@ -1,0 +1,76 @@
+//! How the app was left, to come back to it: the sidebar's tab. Not a
+//! setting, so not in `settings.yaml` (which is for choices, and made to be
+//! copied between machines): `state.yaml`, next to it.
+
+use std::path::PathBuf;
+
+use gpui_kit::{App, Global};
+use serde::{Deserialize, Serialize};
+
+use crate::room_list::Filter;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// The sidebar's tab, to open on it again.
+    pub sidebar_tab: Filter,
+}
+
+impl Global for State {}
+
+static DEFAULT: State = State {
+    sidebar_tab: Filter::All,
+};
+
+impl State {
+    /// What was saved, or the defaults: nothing here is worth a complaint.
+    pub fn load() -> Self {
+        let Some(path) = path() else {
+            return Self::default();
+        };
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_saphyr::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn get(cx: &App) -> &Self {
+        cx.try_global::<Self>().unwrap_or(&DEFAULT)
+    }
+
+    /// Changes it, saving it if anything changed.
+    pub fn update(cx: &mut App, change: impl FnOnce(&mut Self)) {
+        let mut state = Self::get(cx).clone();
+        change(&mut state);
+        if &state != Self::get(cx) {
+            state.save();
+            cx.set_global(state);
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = path() else { return };
+        let written = serde_saphyr::to_string(self)
+            .map_err(std::io::Error::other)
+            .and_then(|yaml| {
+                path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+                std::fs::write(&path, yaml)
+            });
+        if let Err(error) = written {
+            log::warn!(
+                "couldn't save the app's state to {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// rochat's folder for settings and state: `~/Library/Application
+/// Support/rochat` on macOS, `~/.config/rochat` on Linux.
+pub fn config_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("rochat"))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(config_dir()?.join("state.yaml"))
+}

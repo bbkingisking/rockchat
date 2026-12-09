@@ -14,6 +14,7 @@ mod saved_session;
 mod scrolling;
 mod server_logo;
 mod settings;
+mod state;
 mod theme;
 mod timeline;
 mod tokio_bridge;
@@ -55,13 +56,14 @@ impl Rochat {
             settings::apply(window, cx);
         });
 
-        // The OS's Reduce Motion (when set to follow it) and scrolling
-        // direction: read again whenever the window comes to the front, as
-        // macOS doesn't tell us when they change.
+        // Read again whenever the window comes to the front: the settings
+        // file (it may have been edited), the OS's Reduce Motion (when set to
+        // follow it) and scrolling direction, as macOS doesn't tell us when
+        // they change.
         scrolling::refresh(cx);
         let _activation = cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
-                settings::apply_reduce_motion(cx);
+                settings::reload(window, cx);
                 scrolling::refresh(cx);
             }
         });
@@ -163,8 +165,10 @@ fn main() {
             workspace::bind_keys(cx);
             // Our colours, for when the window picks light or dark.
             theme::install(cx);
-            // Light or dark, and the text size, as last chosen.
-            cx.set_global(settings::Settings::load());
+            // Light or dark, the text size and so on, as last chosen; and
+            // how the app was left.
+            settings::load(cx);
+            cx.set_global(state::State::load());
 
             // Wraps our view in a `Root`, which hosts dialogs and notifications.
             open_window(WindowOptions::default(), cx, |window, cx| {
