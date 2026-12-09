@@ -58,7 +58,7 @@ impl Rochat {
             event.user.clone(),
             event.notice.clone(),
         );
-        let workspace = cx.new(|cx| Workspace::new(session, user, notice, cx));
+        let workspace = cx.new(|cx| Workspace::new(session, user, notice, window, cx));
         self._screen_events = cx.subscribe_in(
             &workspace,
             window,

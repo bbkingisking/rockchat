@@ -81,8 +81,21 @@ enum Outbox {
     Failed(SharedString),
 }
 
+/// Telling the server the user has seen everything in the room.
+enum Reading {
+    Idle,
+    Marking {
+        _task: Task<()>,
+        /// More arrived meanwhile: mark again once this is done.
+        again: bool,
+    },
+}
+
 pub struct RoomView {
     session: Session,
+    /// The signed-in user, whose own messages don't need reading.
+    my_id: String,
+    reading: Reading,
     room: RoomEntry,
     /// The connection the room is followed on, if any; see [`Drop`].
     realtime: Option<Realtime>,
@@ -97,12 +110,14 @@ pub struct RoomView {
     composer: Entity<TextareaState>,
     outbox: Outbox,
     _composer_events: Subscription,
+    _window_activation: Subscription,
 }
 
 impl RoomView {
     pub fn new(
         session: Session,
         realtime: Option<Realtime>,
+        my_id: String,
         room: RoomEntry,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -145,8 +160,17 @@ impl RoomView {
         // Ready to type as soon as the room opens.
         composer.update(cx, |composer, cx| composer.focus(window, cx));
 
-        Self {
+        // Back to the window: whatever came meanwhile is now seen.
+        let _window_activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.mark_read(cx);
+            }
+        });
+
+        let mut this = Self {
             session,
+            my_id,
+            reading: Reading::Idle,
             room,
             realtime,
             following,
@@ -155,6 +179,44 @@ impl RoomView {
             composer,
             outbox: Outbox::Idle,
             _composer_events,
+            _window_activation,
+        };
+        // Opening a room is reading it.
+        if this.room.has_news() {
+            this.mark_read(cx);
+        }
+        this
+    }
+
+    /// Tells the server the user has read the room, which then announces
+    /// it (realtime), clearing the room's marker in the list.
+    fn mark_read(&mut self, cx: &mut Context<Self>) {
+        match &mut self.reading {
+            // One request at a time, and one more after it at most.
+            Reading::Marking { again, .. } => *again = true,
+            Reading::Idle => {
+                let session = self.session.clone();
+                let room_id = self.room.id().to_owned();
+                let task = cx.spawn(async move |this, cx| {
+                    let result =
+                        tokio_bridge::run(async move { session.mark_read(&room_id).await }).await;
+                    _ = this.update(cx, |this, cx| {
+                        let again = matches!(this.reading, Reading::Marking { again: true, .. });
+                        this.reading = Reading::Idle;
+                        match result {
+                            // Not worth interrupting anyone for: the room
+                            // just keeps its marker until next time.
+                            Err(error) => eprintln!("couldn't mark the room read: {error}"),
+                            Ok(()) if again => this.mark_read(cx),
+                            Ok(()) => {}
+                        }
+                    });
+                });
+                self.reading = Reading::Marking {
+                    _task: task,
+                    again: false,
+                };
+            }
         }
     }
 
@@ -183,7 +245,7 @@ impl RoomView {
                     Ok(message) => {
                         this.outbox = Outbox::Idle;
                         // Realtime brings it too; whichever is second replaces the first.
-                        this.on_message(message, cx);
+                        this.on_message(message, window, cx);
                     }
                     Err(error) => {
                         this.outbox = Outbox::Failed(format!("Couldn't send: {error}").into());
@@ -257,7 +319,13 @@ impl RoomView {
     }
 
     /// A new message in this room, or a change to one we may have.
-    pub fn on_message(&mut self, message: Message, cx: &mut Context<Self>) {
+    pub fn on_message(&mut self, message: Message, window: &Window, cx: &mut Context<Self>) {
+        // Someone else wrote and the user is looking: that's read. (Not
+        // looking: it's read when they come back; see `_window_activation`.)
+        let new = !self.has_message(&message.id);
+        if new && message.author.id != self.my_id && window.is_window_active() {
+            self.mark_read(cx);
+        }
         match &mut self.messages {
             Messages::Loading { early, .. } => early.push(message),
             Messages::Loaded { .. } => {
@@ -266,6 +334,14 @@ impl RoomView {
             }
             // Retrying will fetch it.
             Messages::Failed(_) => {}
+        }
+    }
+
+    fn has_message(&self, id: &str) -> bool {
+        match &self.messages {
+            Messages::Loaded { messages, .. } => messages.iter().rev().any(|m| m.id == id),
+            Messages::Loading { early, .. } => early.iter().any(|m| m.id == id),
+            Messages::Failed(_) => false,
         }
     }
 

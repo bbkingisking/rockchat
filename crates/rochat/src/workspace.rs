@@ -75,10 +75,11 @@ impl Workspace {
         session: Session,
         user: User,
         notice: Option<SharedString>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let live = Live::Connecting {
-            _task: Self::go_live(session.clone(), cx),
+            _task: Self::go_live(session.clone(), window, cx),
         };
         let mut this = Self {
             session,
@@ -96,8 +97,8 @@ impl Workspace {
     }
 
     /// Opens the realtime connection and follows the room list.
-    fn go_live(session: Session, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
+    fn go_live(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             let result = tokio_bridge::run(async move {
                 let (realtime, events) = Realtime::connect(&session).await?;
                 realtime.subscribe_room_list().await?;
@@ -105,11 +106,11 @@ impl Workspace {
             })
             .await;
 
-            _ = this.update(cx, |this, cx| {
+            _ = this.update_in(cx, |this, window, cx| {
                 this.live = match result {
                     Ok((realtime, events)) => Live::Connected {
                         realtime,
-                        _events: Self::read_events(events, cx),
+                        _events: Self::read_events(events, window, cx),
                     },
                     Err(error) => Live::Failed(format!("Not live: {error}").into()),
                 };
@@ -120,13 +121,13 @@ impl Workspace {
 
     /// Hands each realtime event to [`Self::on_event`], until the
     /// connection closes or the workspace goes away.
-    fn read_events(mut events: Events, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
+    fn read_events(mut events: Events, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             // No tokio bridge needed: the library promises `next` works
             // from any executor.
             while let Some(event) = events.next().await {
                 if this
-                    .update(cx, |this, cx| this.on_event(event, cx))
+                    .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
                     .is_err()
                 {
                     break;
@@ -135,12 +136,12 @@ impl Workspace {
         })
     }
 
-    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+    fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         // Messages are for the open room; it may be the only room following.
         match event {
             Event::Message(message) => {
                 if let Some(view) = self.open_view(&message.room_id, cx) {
-                    view.update(cx, |view, cx| view.on_message(message, cx));
+                    view.update(cx, |view, cx| view.on_message(message, window, cx));
                 }
                 return;
             }
@@ -212,7 +213,10 @@ impl Workspace {
         };
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
-        self.open = Some(cx.new(|cx| RoomView::new(session, realtime, room, window, cx)));
+        self.open =
+            Some(cx.new(|cx| {
+                RoomView::new(session, realtime, self.user.id.clone(), room, window, cx)
+            }));
         cx.notify();
     }
 
