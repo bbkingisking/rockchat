@@ -480,6 +480,12 @@ fn card(
 /// Another message, quoted: a bar in the accent colour, who, and a few
 /// lines of what they wrote.
 fn quote_block(quote: attachment::Quote, cx: &App) -> AnyElement {
+    quote_box(quote.author.map(Into::into), quote.text.into(), cx).into_any_element()
+}
+
+/// A quote's look: a bar on the left, the author, a few lines of text.
+/// Also how a thread reply shows the message it answers.
+pub fn quote_box(author: Option<SharedString>, text: SharedString, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .my_1()
@@ -488,7 +494,7 @@ fn quote_block(quote: attachment::Quote, cx: &App) -> AnyElement {
         .border_color(theme.primary)
         .flex()
         .flex_col()
-        .when_some(quote.author, |block, author| {
+        .when_some(author, |block, author| {
             block.child(
                 div()
                     .text_xs()
@@ -497,8 +503,7 @@ fn quote_block(quote: attachment::Quote, cx: &App) -> AnyElement {
                     .child(author),
             )
         })
-        .child(div().text_sm().opacity(0.8).line_clamp(3).child(quote.text))
-        .into_any_element()
+        .child(div().text_sm().opacity(0.8).line_clamp(3).child(text))
 }
 
 /// Shows a picture full size in a dialog: what the bubble has (or the

@@ -30,7 +30,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::room_list::RoomEntry;
 
 /// Bump when what's stored changes shape: an older file is then emptied.
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 const SCHEMA: &str = "
     CREATE TABLE stored (key TEXT PRIMARY KEY, value TEXT NOT NULL);

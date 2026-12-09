@@ -1,8 +1,10 @@
 //! The open room: its messages, newest at the bottom, older ones fetched
 //! as you scroll up, new ones arriving live; and the box to write in.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -70,6 +72,10 @@ const TEXTAREA_LINE_HEIGHT: f32 = 1.25;
 
 /// How many messages to fetch at a time.
 const PAGE: u32 = 50;
+/// The most replies fetched for one thread.
+const THREAD_PAGE: usize = 100;
+/// How long a message jumped to stays outlined.
+const FLASH: Duration = Duration::from_millis(1200);
 
 /// Fetch older messages once the top of the list is this many rows away.
 const NEAR_TOP: usize = 5;
@@ -185,6 +191,13 @@ pub struct RoomView {
     /// Bringing what's shown up to date (after opening from the cache, or
     /// a reconnect), quietly.
     _catch_up: Option<Task<()>>,
+    /// Threads whose replies were fetched (or are being): those the history
+    /// left out because they weren't also sent to the room.
+    threads_asked: HashSet<String>,
+    _threads: Vec<Task<()>>,
+    /// A message just jumped to, outlined for a moment.
+    flash: Option<String>,
+    _flash: Option<Task<()>>,
 }
 
 impl RoomView {
@@ -325,6 +338,10 @@ impl RoomView {
             _composer_events,
             _window_activation,
             _catch_up: None,
+            threads_asked: HashSet::new(),
+            _threads: Vec::new(),
+            flash: None,
+            _flash: None,
         };
         if from_cache {
             this.want_avatars(cx);
@@ -761,7 +778,8 @@ impl RoomView {
     /// Asks for the pictures of everyone who wrote in what's loaded, and of
     /// the pictures sent in it. Those already fetched (or tried) aren't
     /// asked for again.
-    fn want_avatars(&self, cx: &mut Context<Self>) {
+    fn want_avatars(&mut self, cx: &mut Context<Self>) {
+        self.want_threads(cx);
         let Messages::Loaded { messages, .. } = &self.messages else {
             return;
         };
@@ -784,6 +802,84 @@ impl RoomView {
             .collect();
         self.previews
             .update(cx, |previews, cx| previews.want(pictures, cx));
+    }
+
+    /// Fetches the replies of threads that say they have more than are
+    /// loaded: replies not also sent to the room aren't in its history.
+    /// They're stored and shown like any message, in time order, each
+    /// showing what it answers. Each thread is asked about once.
+    fn want_threads(&mut self, cx: &mut Context<Self>) {
+        let Messages::Loaded { messages, .. } = &self.messages else {
+            return;
+        };
+        let missing: Vec<String> = messages
+            .iter()
+            .filter(|parent| {
+                let said = parent.reply_count.unwrap_or(0) as usize;
+                said > 0
+                    && !self.threads_asked.contains(&parent.id)
+                    && messages
+                        .iter()
+                        .filter(|m| m.thread_id.as_deref() == Some(parent.id.as_str()))
+                        .count()
+                        < said
+            })
+            .map(|parent| parent.id.clone())
+            .collect();
+        for thread_id in missing {
+            log::debug!(
+                "room {}: thread {thread_id} has replies not loaded, fetching them",
+                self.room.name()
+            );
+            self.threads_asked.insert(thread_id.clone());
+            let session = self.session.clone();
+            self._threads.push(cx.spawn(async move |this, cx| {
+                let result = tokio_bridge::run(async move {
+                    session.thread_replies(&thread_id, THREAD_PAGE, 0).await
+                })
+                .await;
+                _ = this.update(cx, |this, cx| match result {
+                    Ok(page) => {
+                        log::debug!(
+                            "room {}: {} of a thread's {} replies fetched",
+                            this.room.name(),
+                            page.replies.len(),
+                            page.total
+                        );
+                        this.take_in(page.replies);
+                        this.want_avatars(cx);
+                        cx.notify();
+                    }
+                    Err(error) => log::warn!("couldn't fetch a thread's replies: {error}"),
+                });
+            }));
+        }
+    }
+
+    /// Scrolls to the message at `index` and outlines it for a moment:
+    /// where clicking a thread reply's quote goes.
+    fn reveal(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Messages::Loaded { messages, .. } = &self.messages else {
+            return;
+        };
+        let Some(message) = messages.get(index) else {
+            return;
+        };
+        log::debug!(
+            "room {}: jumping to the message a reply answers",
+            self.room.name()
+        );
+        // Rows are one below their message (row 0 is the top row).
+        self.list.scroll_to_reveal_item(index + 1);
+        self.flash = Some(message.id.clone());
+        self._flash = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH).await;
+            _ = this.update(cx, |this, cx| {
+                this.flash = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// A new message in this room, or a change to one we may have.
@@ -1154,6 +1250,7 @@ impl RoomView {
         let emoji = self.emoji.clone();
         let previews = self.previews.clone();
         let my_id = self.my_id.clone();
+        let flash = self.flash.clone();
         // In a DM it's plain who wrote: no names on bubbles.
         let names = self.room.subscription.kind != RoomKind::Direct;
         let today = Timestamp::now()
@@ -1170,8 +1267,13 @@ impl RoomView {
                     let previous = index.checked_sub(1).and_then(|i| messages.get(i));
                     let next = messages.get(index + 1);
                     let mine = message.author.id == my_id;
+                    let answers = message.thread_id.as_deref().map(|parent_id| {
+                        parent_quote(&messages, parent_id, overrides.read(cx), this.clone(), cx)
+                    });
                     bubble_row(
                         message,
+                        answers,
+                        flash.as_deref() == Some(message.id.as_str()),
                         previous,
                         next,
                         mine,
@@ -1336,6 +1438,40 @@ fn top_row(older: &Older, this: WeakEntity<RoomView>, cx: &App) -> AnyElement {
     }
 }
 
+/// What a thread reply answers, as a quote of it: its author and text,
+/// jumping to it when clicked. A message older than what's loaded is "a
+/// message from earlier", until scrolling up brings it.
+fn parent_quote(
+    messages: &[Message],
+    parent_id: &str,
+    overrides: &Overrides,
+    view: WeakEntity<RoomView>,
+    cx: &App,
+) -> AnyElement {
+    let Some(index) = messages.iter().position(|m| m.id == parent_id) else {
+        return attachments::quote_box(None, "A message from earlier".into(), cx)
+            .into_any_element();
+    };
+    let parent = &messages[index];
+    let author = overrides
+        .person_name(&parent.author.id)
+        .unwrap_or(timeline::author_name(parent))
+        .to_owned();
+    let text = match timeline::body(parent) {
+        Body::Removed => "Message removed".to_owned(),
+        _ if !parent.shown_text().trim().is_empty() => parent.shown_text().to_owned(),
+        _ if parent.attachment_count() > 0 => "An attachment".to_owned(),
+        _ => String::new(),
+    };
+    attachments::quote_box(Some(author.into()), text.into(), cx)
+        .id(ElementId::Name(format!("{parent_id}-answered").into()))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            _ = view.update(cx, |view, cx| view.reveal(index, cx));
+        })
+        .into_any_element()
+}
+
 /// One message as a chat bubble: yours on the right, others' on the left
 /// beside their avatar. A group's first bubble has a tail pointing at its
 /// author, and, in rooms with several people, their name. Hovering shows
@@ -1343,6 +1479,8 @@ fn top_row(older: &Older, this: WeakEntity<RoomView>, cx: &App) -> AnyElement {
 #[allow(clippy::too_many_arguments)]
 fn bubble_row(
     message: &Message,
+    answers: Option<AnyElement>,
+    flash: bool,
     previous: Option<&Message>,
     next: Option<&Message>,
     mine: bool,
@@ -1515,6 +1653,8 @@ fn bubble_row(
                     .child(author.clone()),
             )
         })
+        // What a thread reply answers, then any messages it quotes.
+        .children(answers)
         .children(quotes)
         .children(content)
         .children(cards)
@@ -1527,12 +1667,16 @@ fn bubble_row(
             };
             bubble.child(marker(IconName::Paperclip, label, muted))
         })
-        .when(message.thread_id.is_some(), |bubble| {
-            bubble.child(marker(
-                IconName::CornerDownRight,
-                "Reply in a thread".into(),
-                muted,
-            ))
+        // Just jumped to: outlined for a moment.
+        .when(flash, |bubble| {
+            bubble.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(BUBBLE_RADIUS)
+                    .border_2()
+                    .border_color(theme.primary),
+            )
         });
 
     let row = div()
