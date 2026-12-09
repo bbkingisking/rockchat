@@ -54,13 +54,37 @@ impl<'a> Look<'a> {
     }
 }
 
+/// Where a click on a link or mention goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Url(String),
+    /// A person, by username: their DM.
+    Person(String),
+    /// A channel or group, by name.
+    Room(String),
+}
+
+/// Follows a click: a URL in the browser, a mention in the app.
+fn follow(target: &Target, window: &mut Window, cx: &mut App) {
+    match target {
+        Target::Url(url) => {
+            log::debug!("opening a link from a message");
+            cx.open_url(url);
+        }
+        mention => {
+            log::debug!("mention clicked: {mention:?}");
+            crate::workspace::open_mention(mention.clone(), window, cx);
+        }
+    }
+}
+
 /// A paragraph, flattened: its text, styled stretches and links.
 #[derive(Debug, Default, PartialEq)]
 pub struct Flat {
     pub text: String,
     pub styles: Vec<(Range<usize>, Style)>,
-    /// Each link's stretch and where it goes.
-    pub links: Vec<(Range<usize>, String)>,
+    /// Each link's (and mention's) stretch and where it goes.
+    pub links: Vec<(Range<usize>, Target)>,
     /// Short codes not in the usual table (likely the server's own), each
     /// a `PLACEHOLDER` in the text.
     pub emoji: Vec<(Range<usize>, String)>,
@@ -175,24 +199,38 @@ fn push(flat: &mut Flat, inline: &Inline, style: Style) {
                     ..style
                 },
             );
-            flat.links.push((start..flat.text.len(), url.clone()));
+            flat.links
+                .push((start..flat.text.len(), Target::Url(url.clone())));
         }
-        Inline::MentionUser(name) => push_text(
-            flat,
-            &format!("@{name}"),
-            Style {
-                mention: true,
-                ..style
-            },
-        ),
-        Inline::MentionChannel(name) => push_text(
-            flat,
-            &format!("#{name}"),
-            Style {
-                mention: true,
-                ..style
-            },
-        ),
+        Inline::MentionUser(name) => {
+            let start = flat.text.len();
+            push_text(
+                flat,
+                &format!("@{name}"),
+                Style {
+                    mention: true,
+                    ..style
+                },
+            );
+            // @all and @here name everyone in the room: nowhere to go.
+            if !matches!(name.as_str(), "all" | "here") {
+                flat.links
+                    .push((start..flat.text.len(), Target::Person(name.clone())));
+            }
+        }
+        Inline::MentionChannel(name) => {
+            let start = flat.text.len();
+            push_text(
+                flat,
+                &format!("#{name}"),
+                Style {
+                    mention: true,
+                    ..style
+                },
+            );
+            flat.links
+                .push((start..flat.text.len(), Target::Room(name.clone())));
+        }
         Inline::Emoji(Emoji::ShortCode(code)) if emojis::get_by_shortcode(code).is_none() => {
             let start = flat.text.len();
             flat.text.push(PLACEHOLDER);
@@ -281,12 +319,11 @@ fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyE
     if links.is_empty() {
         return styled.into_any_element();
     }
-    let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    let (ranges, targets): (Vec<_>, Vec<_>) = links.into_iter().unzip();
     InteractiveText::new(id, styled)
-        .on_click(ranges, move |index, _, cx| {
-            if let Some(url) = urls.get(index) {
-                log::debug!("opening a link from a message");
-                cx.open_url(url);
+        .on_click(ranges, move |index, window, cx| {
+            if let Some(target) = targets.get(index) {
+                follow(target, window, cx);
             }
         })
         .into_any_element()
@@ -369,13 +406,12 @@ fn word(id: &ElementId, index: usize, range: Range<usize>, flat: &Flat, look: &L
         .iter()
         .find(|(link, _)| link.start <= range.start && range.start < link.end)
     {
-        Some((_, url)) => {
-            let url = url.clone();
+        Some((_, target)) => {
+            let target = target.clone();
             // The whole word is one clickable stretch.
             InteractiveText::new(ElementId::Name(format!("{id:?}-w{index}").into()), styled)
-                .on_click(std::iter::once(0..len).collect(), move |_, _, cx| {
-                    log::debug!("opening a link from a message");
-                    cx.open_url(&url);
+                .on_click(std::iter::once(0..len).collect(), move |_, window, cx| {
+                    follow(&target, window, cx)
                 })
                 .into_any_element()
         }
@@ -657,7 +693,7 @@ fn code_block(text: String, look: &Look, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Style, emoji_text, flatten};
+    use super::{Style, Target, emoji_text, flatten};
     use rocketchat_api::markup::{Emoji, Inline};
 
     fn text(text: &str) -> Inline {
@@ -696,7 +732,13 @@ mod tests {
                 }
             )
         );
-        assert_eq!(flat.links, [(14..18, "https://example.com".to_owned())]);
+        assert_eq!(
+            flat.links,
+            [
+                (14..18, Target::Url("https://example.com".to_owned())),
+                (18..25, Target::Person("gracem".to_owned())),
+            ]
+        );
         assert!(
             flat.styles
                 .iter()

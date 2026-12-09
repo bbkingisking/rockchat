@@ -26,6 +26,7 @@ use crate::attachments::Attachments;
 use crate::avatars::Avatars;
 use crate::cache::{self, Cache};
 use crate::emoji::CustomEmojis;
+use crate::formatting::Target;
 use crate::overrides::Overrides;
 use crate::presence::Online;
 use crate::previews::Previews;
@@ -92,6 +93,24 @@ enum Live {
 enum Link {
     Up,
     Reconnecting,
+}
+
+/// The workspace on screen, for clicks deep in a message (mentions) that
+/// can't reach it as actions: those travel up from the focused element,
+/// and the workspace isn't above it when nothing inside it has the focus.
+struct Current(WeakEntity<Workspace>);
+
+impl Global for Current {}
+
+/// Opens what a clicked mention names: see [`Workspace::open_mention`].
+pub fn open_mention(target: Target, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = cx.try_global::<Current>().and_then(|c| c.0.upgrade()) else {
+        log::debug!("mention: no workspace");
+        return;
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_mention(target, window, cx)
+    });
 }
 
 actions!(
@@ -211,6 +230,8 @@ pub struct Workspace {
     previews: Entity<Previews>,
     _load_site_name: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
+    /// Starting a DM from a mention.
+    _start_direct: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
     _log_out: Option<Task<()>>,
 }
@@ -223,6 +244,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.set_global(Current(cx.entity().downgrade()));
         let live = Live::Connecting {
             _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
         };
@@ -266,6 +288,7 @@ impl Workspace {
             previews,
             _load_site_name: None,
             _load_rooms: None,
+            _start_direct: None,
             _load_presence: None,
             _log_out: None,
         };
@@ -717,6 +740,79 @@ impl Workspace {
     }
 
     /// Opens the room finder: GPUI Kit's command palette in a dialog,
+    /// A mention in a message was clicked: a person opens your DM with them
+    /// (started if there isn't one yet; yourself, your note to self), a
+    /// channel or group opens if you're in it.
+    fn open_mention(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            log::debug!("mention: the room list isn't loaded yet");
+            return;
+        };
+        let found = match &target {
+            Target::Person(username) => rooms
+                .iter()
+                .find(|room| {
+                    room.subscription.kind == RoomKind::Direct
+                        && room.subscription.name == *username
+                })
+                .cloned(),
+            Target::Room(name) => rooms
+                .iter()
+                .find(|room| {
+                    room.subscription.kind != RoomKind::Direct && room.subscription.name == *name
+                })
+                .cloned(),
+            Target::Url(_) => return,
+        };
+        if let Some(room) = found {
+            log::debug!("mention: opening {}", room.name());
+            self.open(room, window, cx);
+            return;
+        }
+        match &target {
+            Target::Person(username) => self.start_direct(username.clone(), window, cx),
+            Target::Room(name) => {
+                log::debug!("mention: not in #{name}");
+                window.push_notification(format!("You're not in #{name}."), cx);
+            }
+            Target::Url(_) => {}
+        }
+    }
+
+    /// Starts a DM with `username` (or finds the server's), then fetches
+    /// the room list again so it's in the sidebar, and opens it.
+    fn start_direct(&mut self, username: String, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("mention: no DM with {username} yet, starting one");
+        let session = self.session.clone();
+        self._start_direct = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = tokio_bridge::run(async move {
+                let room = session.direct_room(&username).await?;
+                let (subscriptions, rooms) =
+                    tokio::try_join!(session.subscriptions(), session.rooms())?;
+                Ok::<_, rocketchat_api::Error>((room, subscriptions, rooms))
+            })
+            .await;
+            _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((room, subscriptions, rooms)) => {
+                    let rooms = room_list::build(subscriptions, &rooms);
+                    let entry = rooms.iter().find(|entry| entry.id() == room.id).cloned();
+                    this.cache.save_room_list(&rooms);
+                    this.rooms = Rooms::Loaded(rooms);
+                    match entry {
+                        Some(entry) => this.open(entry, window, cx),
+                        None => log::warn!("mention: the new DM isn't in the room list"),
+                    }
+                    cx.notify();
+                }
+                Err(error) => {
+                    log::warn!("mention: couldn't start the DM: {error}");
+                    window
+                        .push_notification(format!("Couldn't open the conversation: {error}"), cx);
+                }
+            });
+        }));
+    }
+
     /// listing what `room_list::find` matches. Enter opens the room, Escape
     /// clears what's typed, then closes it.
     fn find_room(&mut self, _: &FindRoom, window: &mut Window, cx: &mut Context<Self>) {
