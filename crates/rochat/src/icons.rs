@@ -25,9 +25,10 @@ icon_assets!(
         Reply,
         // The composer.
         SendHorizontal,
-        // The text size in the settings.
+        // The settings window: the text size, and putting a default back.
         Minus,
         Plus,
+        RotateCcw,
         // Attachments' cards, and files waiting to be sent.
         Image,
         Film,

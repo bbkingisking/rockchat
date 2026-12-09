@@ -264,6 +264,65 @@ impl Settings {
     }
 }
 
+/// Opens `settings.yaml` in the OS's text editor (written first if it's
+/// missing). Changes made there apply when rochat comes to the front.
+pub fn edit_file() {
+    let Some(path) = path() else { return };
+    if !path.exists() {
+        Settings::default().save();
+    }
+    open_in_editor(&path);
+}
+
+/// Opens the default settings, every one documented, in the text editor:
+/// written out as `default-settings.yaml` next to yours, read-only, as a
+/// reminder that changing it changes nothing.
+pub fn open_defaults() {
+    let Some(path) = crate::state::config_dir().map(|dir| dir.join("default-settings.yaml")) else {
+        return;
+    };
+    let written = (|| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Read-only from last time: writable again to refresh it.
+        if let Ok(metadata) = std::fs::metadata(&path) {
+            let mut permissions = metadata.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(&path, permissions)?;
+        }
+        std::fs::write(&path, DEFAULT_FILE)?;
+        let mut permissions = std::fs::metadata(&path)?.permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions)
+    })();
+    match written {
+        Ok(()) => open_in_editor(&path),
+        Err(error) => log::warn!("couldn't write {}: {error}", path.display()),
+    }
+}
+
+/// The OS's text editor: `open -t` on macOS (TextEdit, or whichever editor
+/// is set for plain text), `xdg-open` on Linux, the default app elsewhere.
+fn open_in_editor(path: &std::path::Path) {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg("-t");
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", ""]);
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    match command.arg(path).spawn() {
+        Ok(_) => log::debug!("settings: opened {} in the editor", path.display()),
+        Err(error) => log::warn!("couldn't open {}: {error}", path.display()),
+    }
+}
+
 /// `settings.yaml` in rochat's config folder.
 pub fn path() -> Option<PathBuf> {
     Some(crate::state::config_dir()?.join("settings.yaml"))
@@ -279,6 +338,8 @@ pub fn apply(window: &mut Window, cx: &mut App) {
     Theme::change(mode, Some(window), cx);
     Theme::update(cx, |theme| theme.font_size = px(settings.font_size.into()));
     apply_reduce_motion(cx);
+    // Changed in one window (the settings'), seen in all.
+    cx.refresh_windows();
 }
 
 /// Tells GPUI whether to reduce motion. With `System`, GPUI Kit reads the

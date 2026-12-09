@@ -1,0 +1,628 @@
+//! The settings window, laid out after Zed's: a sidebar with a search field
+//! and the pages, and the page's settings as rows. Each row has its name,
+//! a short description under it, and its control on the right; a setting
+//! changed from its default gets a button that puts the default back.
+//! While something is typed in the search, the rows matching it are shown
+//! from every page.
+//!
+//! One window at most: asking again brings it to the front.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::settings::{self, Appearance, FONT_SIZES, FileProblem, ReduceMotion, Settings};
+use crate::workspace::Workspace;
+
+/// The width of a row of choices (System / Light / Dark), whatever their
+/// names: each gets an equal share, and a name too long for it is cut
+/// short with "…".
+const CHOICES_WIDTH: Pixels = px(216.);
+
+/// The open settings window, if there is one.
+struct Open(AnyWindowHandle);
+
+impl Global for Open {}
+
+/// Opens the settings window, or brings it to the front if it's open.
+/// `workspace` gives the server's own settings (its logo); they're left
+/// out while logged out.
+pub fn open(workspace: WeakEntity<Workspace>, cx: &mut App) {
+    if let Some(Open(handle)) = cx.try_global::<Open>()
+        && cx
+            .update_window(*handle, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        log::debug!("settings window: already open, bringing it to the front");
+        return;
+    }
+    log::debug!("settings window: opening");
+    let size = size(px(820.), px(560.));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Settings".into()),
+            ..Default::default()
+        }),
+        window_min_size: Some(gpui_kit::size(px(560.), px(360.))),
+        ..Default::default()
+    };
+    let opening = open_window(options, cx, move |window, cx| {
+        cx.new(|cx| SettingsWindow::new(workspace, window, cx))
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok((handle, _)) => cx.update(|cx| cx.set_global(Open(handle))),
+        Err(error) => log::warn!("couldn't open the settings window: {error}"),
+    })
+    .detach();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Appearance,
+    Server,
+}
+
+impl Page {
+    const ALL: [Page; 2] = [Page::Appearance, Page::Server];
+
+    fn name(self) -> &'static str {
+        match self {
+            Page::Appearance => "Appearance",
+            Page::Server => "Server",
+        }
+    }
+}
+
+/// Every setting the window shows, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    Appearance,
+    TextSize,
+    ReduceMotion,
+    ServerLogo,
+}
+
+impl Setting {
+    const ALL: [Setting; 4] = [
+        Setting::TextSize,
+        Setting::Appearance,
+        Setting::ReduceMotion,
+        Setting::ServerLogo,
+    ];
+
+    fn page(self) -> Page {
+        match self {
+            Setting::Appearance | Setting::TextSize | Setting::ReduceMotion => Page::Appearance,
+            Setting::ServerLogo => Page::Server,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Setting::Appearance => "Theme",
+            Setting::TextSize => "Text size",
+            Setting::ReduceMotion => "Reduce motion",
+            Setting::ServerLogo => "Server logo",
+        }
+    }
+
+    /// The muted line under the title. The server logo's names the server.
+    fn description(self, server: &str) -> String {
+        match self {
+            Setting::Appearance => "Light or dark, or follow the system.".into(),
+            Setting::TextSize => {
+                "The text size in pixels; spacing, bubbles and icons follow it.".into()
+            }
+            Setting::ReduceMotion => "Keep animated emoji, pictures and transitions still. \
+                 System follows the OS's Reduce motion."
+                .into(),
+            Setting::ServerLogo => format!(
+                "For {server}, on this computer only. A WebAssembly file that draws \
+                 itself; it plays while you hover the server's name."
+            ),
+        }
+    }
+
+    /// Whether the search `query` (lowercase) finds it: in its title, its
+    /// description or its page's name.
+    fn matches(self, query: &str, server: &str) -> bool {
+        [
+            self.title().to_lowercase(),
+            self.description(server).to_lowercase(),
+            self.page().name().to_lowercase(),
+        ]
+        .iter()
+        .any(|text| text.contains(query))
+    }
+}
+
+pub struct SettingsWindow {
+    page: Page,
+    search: Entity<InputState>,
+    /// What's typed in the search, lowercase and trimmed.
+    query: String,
+    workspace: WeakEntity<Workspace>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsWindow {
+    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
+        let mut subscriptions = vec![
+            cx.subscribe_in(&search, window, |this, search, event, _, cx| {
+                if let InputEvent::Change = event {
+                    this.query = search.read(cx).value().trim().to_lowercase();
+                    log::debug!("settings window: searching for {:?}", this.query);
+                    cx.notify();
+                }
+            }),
+            // The file may have been edited meanwhile: read it again, here
+            // as in the main window.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    settings::reload(window, cx);
+                }
+            }),
+            // Follow the OS's light or dark when the theme does.
+            cx.observe_window_appearance(window, |_, window, cx| settings::apply(window, cx)),
+        ];
+        // The logo's state lives in the workspace: redraw when it changes.
+        if let Some(entity) = workspace.upgrade() {
+            subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
+            let logo = entity.read(cx).server_logo().clone();
+            subscriptions.push(cx.observe(&logo, |_, _, cx| cx.notify()));
+        }
+        Self {
+            page: Page::Appearance,
+            search,
+            query: String::new(),
+            workspace,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The pages there are: the server's only while logged in.
+    fn pages(&self) -> Vec<Page> {
+        Page::ALL
+            .into_iter()
+            .filter(|page| *page != Page::Server || self.workspace.upgrade().is_some())
+            .collect()
+    }
+
+    /// The server, as the top bar calls it ("" while logged out).
+    fn server(&self, cx: &App) -> String {
+        self.workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).server_name())
+            .unwrap_or_default()
+    }
+
+    /// The settings shown for the search, or for the page if nothing's typed.
+    fn shown(&self, cx: &App) -> Vec<Setting> {
+        let pages = self.pages();
+        let server = self.server(cx);
+        Setting::ALL
+            .into_iter()
+            .filter(|setting| pages.contains(&setting.page()))
+            .filter(|setting| {
+                if self.query.is_empty() {
+                    setting.page() == self.page
+                } else {
+                    setting.matches(&self.query, &server)
+                }
+            })
+            .collect()
+    }
+
+    fn is_modified(&self, setting: Setting, cx: &App) -> bool {
+        let settings = Settings::get(cx);
+        let defaults = Settings::defaults();
+        match setting {
+            Setting::Appearance => settings.appearance != defaults.appearance,
+            Setting::TextSize => settings.font_size != defaults.font_size,
+            Setting::ReduceMotion => settings.reduce_motion != defaults.reduce_motion,
+            Setting::ServerLogo => self
+                .workspace
+                .upgrade()
+                .is_some_and(|workspace| workspace.read(cx).logo_length(cx).is_some()),
+        }
+    }
+
+    /// Puts the setting's default back.
+    fn reset(&self, setting: Setting, window: &mut Window, cx: &mut App) {
+        log::debug!("settings window: resetting {}", setting.title());
+        let defaults = Settings::defaults();
+        match setting {
+            Setting::Appearance => {
+                Settings::update(window, cx, |s| s.appearance = defaults.appearance)
+            }
+            Setting::TextSize => Settings::update(window, cx, |s| s.font_size = defaults.font_size),
+            Setting::ReduceMotion => {
+                Settings::update(window, cx, |s| s.reduce_motion = defaults.reduce_motion)
+            }
+            Setting::ServerLogo => {
+                _ = self
+                    .workspace
+                    .update(cx, |workspace, cx| workspace.remove_server_logo(cx));
+            }
+        }
+    }
+
+    fn control(&self, setting: Setting, cx: &App) -> AnyElement {
+        let settings = Settings::get(cx);
+        match setting {
+            Setting::Appearance => {
+                let choices = [
+                    (Appearance::System, "System"),
+                    (Appearance::Light, "Light"),
+                    (Appearance::Dark, "Dark"),
+                ];
+                ButtonGroup::new("appearance")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(choices.iter().map(|(value, name)| {
+                        Button::new(*name)
+                            .flex_1()
+                            .min_w_0()
+                            .label(*name)
+                            .selected(settings.appearance == *value)
+                    }))
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            Settings::update(window, cx, |s| s.appearance = value);
+                        }
+                    })
+                    .into_any_element()
+            }
+            Setting::TextSize => {
+                let size = settings.font_size;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("smaller")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Minus)
+                            .disabled(size <= *FONT_SIZES.start())
+                            .on_click(|_, window, cx| {
+                                Settings::update(window, cx, |s| s.font_size -= 1)
+                            }),
+                    )
+                    .child(div().w(px(48.)).text_center().child(format!("{size} px")))
+                    .child(
+                        Button::new("larger")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .disabled(size >= *FONT_SIZES.end())
+                            .on_click(|_, window, cx| {
+                                Settings::update(window, cx, |s| s.font_size += 1)
+                            }),
+                    )
+                    .into_any_element()
+            }
+            Setting::ReduceMotion => {
+                let choices = [
+                    (ReduceMotion::System, "System"),
+                    (ReduceMotion::On, "On"),
+                    (ReduceMotion::Off, "Off"),
+                ];
+                ButtonGroup::new("reduce-motion")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(choices.iter().map(|(value, name)| {
+                        Button::new(*name)
+                            .flex_1()
+                            .min_w_0()
+                            .label(*name)
+                            .selected(settings.reduce_motion == *value)
+                    }))
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            Settings::update(window, cx, |s| s.reduce_motion = value);
+                        }
+                    })
+                    .into_any_element()
+            }
+            Setting::ServerLogo => {
+                let length = self
+                    .workspace
+                    .upgrade()
+                    .and_then(|workspace| workspace.read(cx).logo_length(cx));
+                let now = match length {
+                    None => "None".to_string(),
+                    Some(length) if length > 0. => format!("Animated, {length} s"),
+                    Some(_) => "Still".to_string(),
+                };
+                let workspace = self.workspace.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(now),
+                    )
+                    .child(
+                        Button::new("choose-logo")
+                            .outline()
+                            .small()
+                            .label("Choose…")
+                            .on_click(move |_, window, cx| {
+                                _ = workspace.update(cx, |workspace, cx| {
+                                    workspace.choose_server_logo(window, cx)
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// Under a row, when something about it went wrong.
+    fn problem(&self, setting: Setting, cx: &App) -> Option<String> {
+        match setting {
+            Setting::ServerLogo => self
+                .workspace
+                .upgrade()
+                .and_then(|workspace| workspace.read(cx).logo_error()),
+            _ => None,
+        }
+    }
+
+    fn row(&self, setting: Setting, server: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let modified = self.is_modified(setting, cx);
+        let reset = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.reset(setting, window, cx);
+            cx.notify();
+        });
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(24.))
+            .child(div().text_sm().font_medium().child(setting.title()))
+            .when(modified, |title| {
+                title.child(
+                    Button::new(SharedString::from(format!("reset-{setting:?}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::RotateCcw)
+                        .tooltip("Reset to default")
+                        .on_click(reset),
+                )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_6()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(relative(0.66))
+                            .child(title)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(setting.description(server)),
+                            ),
+                    )
+                    .child(div().flex_none().child(self.control(setting, cx))),
+            )
+            .children(self.problem(setting, cx).map(|why| {
+                div()
+                    .pt_1()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(why)
+            }))
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let searching = !self.query.is_empty();
+        let shown = self.shown(cx);
+        let pages = self
+            .pages()
+            .into_iter()
+            // While searching, only the pages with something found.
+            .filter(|page| !searching || shown.iter().any(|s| s.page() == *page))
+            .map(|page| {
+                let selected = !searching && page == self.page;
+                div()
+                    .id(page.name())
+                    .px_2()
+                    .py_1()
+                    .rounded(crate::workspace::ITEM_RADIUS)
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(selected, |item| {
+                        item.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                    })
+                    .when(!selected, |item| {
+                        item.text_color(theme.sidebar_foreground)
+                            .hover(|item| item.bg(theme.sidebar_accent.opacity(0.5)))
+                    })
+                    .child(page.name())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        log::debug!("settings window: page {}", page.name());
+                        this.page = page;
+                        // Picking a page ends a search.
+                        this.search
+                            .update(cx, |search, cx| search.set_value("", window, cx));
+                        this.query.clear();
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(220.))
+            .h_full()
+            .flex_none()
+            .p_3()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div().pb_2().child(
+                    Input::new(&self.search).small().cleanable(true).prefix(
+                        Icon::new(IconName::Search)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    ),
+                ),
+            )
+            .children(pages)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(
+                        Button::new("edit-file")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FileText)
+                            .label("Edit in settings.yaml")
+                            .on_click(|_, _, _| settings::edit_file()),
+                    )
+                    .child(
+                        Button::new("default-file")
+                            .ghost()
+                            .small()
+                            .icon(IconName::File)
+                            .label("Default settings")
+                            .on_click(|_, _, _| settings::open_defaults()),
+                    ),
+            )
+    }
+
+    fn content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let server = self.server(cx);
+        let shown = self.shown(cx);
+        let problem = cx.try_global::<FileProblem>().and_then(|p| p.0.clone());
+        let heading =
+            |text: &'static str| div().pt_4().pb_1().text_lg().font_semibold().child(text);
+
+        let mut content = div()
+            .id("settings-page")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px_8()
+            .pb_8()
+            .flex()
+            .flex_col()
+            // The settings file couldn't be read: say why, until it's fixed.
+            .children(problem.map(|problem| {
+                div()
+                    .mt_4()
+                    .p_3()
+                    .rounded(crate::workspace::ITEM_RADIUS)
+                    .border_1()
+                    .border_color(theme.danger)
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(format!(
+                        "settings.yaml isn't used until it's fixed: {problem}"
+                    ))
+            }));
+
+        if self.query.is_empty() {
+            content = content.child(heading(self.page.name()));
+            for setting in shown {
+                content = content.child(self.row(setting, &server, cx));
+            }
+        } else if shown.is_empty() {
+            content = content.child(
+                div()
+                    .pt_8()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("No settings match “{}”.", self.query)),
+            );
+        } else {
+            // The pages in order, each with what was found on it.
+            for page in self.pages() {
+                let found: Vec<_> = shown.iter().filter(|s| s.page() == page).collect();
+                if found.is_empty() {
+                    continue;
+                }
+                content = content.child(heading(page.name()));
+                for setting in found {
+                    content = content.child(self.row(*setting, &server, cx));
+                }
+            }
+        }
+        content
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Logged out meanwhile: the server's page is gone.
+        if !self.pages().contains(&self.page) {
+            self.page = Page::Appearance;
+        }
+        div()
+            .size_full()
+            .flex()
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.sidebar(cx))
+            .child(self.content(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: that brings GPUI's own `test` attribute along.
+    use super::{Page, Setting};
+
+    #[test]
+    fn every_setting_is_on_a_page_and_found_by_its_title() {
+        for setting in Setting::ALL {
+            assert!(Page::ALL.contains(&setting.page()));
+            assert!(setting.matches(&setting.title().to_lowercase(), "chat.example.com"));
+        }
+        assert!(Setting::ServerLogo.matches("chat.example", "chat.example.com"));
+        assert!(Setting::TextSize.matches("appearance", ""));
+        assert!(!Setting::TextSize.matches("logo", ""));
+    }
+}

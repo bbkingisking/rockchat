@@ -14,6 +14,7 @@ mod saved_session;
 mod scrolling;
 mod server_logo;
 mod settings;
+mod settings_window;
 mod state;
 mod theme;
 mod timeline;
