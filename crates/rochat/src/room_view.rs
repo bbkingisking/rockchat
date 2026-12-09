@@ -1,27 +1,54 @@
-//! The open room: its messages, newest at the bottom.
+//! The open room: its messages, newest at the bottom, older ones fetched
+//! as you scroll up.
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::tz::TimeZone;
 use rocketchat_api::Session;
 use rocketchat_api::message::Message;
 
 use crate::room_list::RoomEntry;
+use crate::timeline::{self, Body};
 use crate::tokio_bridge;
 
 /// How many messages to fetch at a time.
 const PAGE: u32 = 50;
 
+/// Fetch older messages once the top of the list is this many rows away.
+const NEAR_TOP: usize = 5;
+
 /// The room's messages, as far as we've got fetching them.
 enum Messages {
-    Loading,
-    /// Oldest first, so the list can index them top to bottom. Shared with
-    /// the list's row renderer, which can't borrow from `RoomView`.
-    Loaded(Rc<Vec<Message>>),
+    /// The latest messages are on their way.
+    Loading {
+        _task: Task<()>,
+    },
+    Loaded {
+        /// Oldest first, so the list can index them top to bottom. Shared
+        /// with the list's row renderer, which can't borrow from `RoomView`.
+        messages: Rc<Vec<Message>>,
+        older: Older,
+    },
+    Failed(SharedString),
+}
+
+/// What's above the oldest message we have.
+#[derive(Clone)]
+enum Older {
+    /// More, not fetched yet; scrolling near the top fetches them.
+    More,
+    Loading {
+        _task: Rc<Task<()>>,
+    },
+    /// Nothing: this is where the room starts.
+    Start,
     Failed(SharedString),
 }
 
@@ -31,36 +58,53 @@ pub struct RoomView {
     messages: Messages,
     /// The scrolling list's state: which rows are measured, where it's
     /// scrolled to. Bottom-aligned, so it starts at the newest message.
+    /// Row 0 says what's above (`Older`); row `i` is message `i - 1`.
     list: ListState,
-    _load: Option<Task<()>>,
 }
 
 impl RoomView {
     pub fn new(session: Session, room: RoomEntry, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+        let list = ListState::new(0, ListAlignment::Bottom, px(500.));
+        let this = cx.entity().downgrade();
+        list.set_scroll_handler(move |event, _, cx| {
+            if event.visible_range.start < NEAR_TOP {
+                let this = this.clone();
+                // Later, not now: the list is busy scrolling and can't be
+                // changed from inside its own handler.
+                cx.defer(move |cx| {
+                    _ = this.update(cx, |this, cx| this.load_older(cx));
+                });
+            }
+        });
+
+        let messages = Messages::Loading {
+            _task: Self::fetch_latest(session.clone(), &room, cx),
+        };
+        Self {
             session,
             room,
-            messages: Messages::Loading,
-            list: ListState::new(0, ListAlignment::Bottom, px(500.)),
-            _load: None,
-        };
-        this.load(cx);
-        this
+            messages,
+            list,
+        }
     }
 
     pub fn room_id(&self) -> &str {
         self.room.id()
     }
 
-    /// Fetches the latest messages (again).
+    /// Fetches the latest messages again.
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.messages = Messages::Loading;
+        self.messages = Messages::Loading {
+            _task: Self::fetch_latest(self.session.clone(), &self.room, cx),
+        };
         cx.notify();
+    }
 
-        let session = self.session.clone();
-        let room_id = self.room.id().to_owned();
-        let kind = self.room.subscription.kind;
-        self._load = Some(cx.spawn(async move |this, cx| {
+    /// Fetches the latest messages; they replace whatever's shown.
+    fn fetch_latest(session: Session, room: &RoomEntry, cx: &mut Context<Self>) -> Task<()> {
+        let room_id = room.id().to_owned();
+        let kind = room.subscription.kind;
+        cx.spawn(async move |this, cx| {
             let result =
                 tokio_bridge::run(async move { session.history(&room_id, kind, PAGE, None).await })
                     .await;
@@ -70,8 +114,11 @@ impl RoomView {
                     Ok(mut messages) => {
                         // The server sends newest first; the list wants oldest first.
                         messages.reverse();
-                        this.list.reset(messages.len());
-                        Messages::Loaded(Rc::new(messages))
+                        this.list.reset(messages.len() + 1);
+                        Messages::Loaded {
+                            messages: Rc::new(messages),
+                            older: Older::More,
+                        }
                     }
                     Err(error) => {
                         Messages::Failed(format!("Couldn't load messages: {error}").into())
@@ -79,7 +126,96 @@ impl RoomView {
                 };
                 cx.notify();
             });
-        }));
+        })
+    }
+
+    /// Fetches the page before the oldest message we have, unless that's
+    /// under way, failed (see [`Self::retry_older`]) or there's nothing more.
+    fn load_older(&mut self, cx: &mut Context<Self>) {
+        let Messages::Loaded { messages, older } = &mut self.messages else {
+            return;
+        };
+        let (Older::More, Some(oldest)) = (&older, messages.first()) else {
+            return;
+        };
+
+        let before = oldest.sent_at;
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let kind = self.room.subscription.kind;
+        let task = cx.spawn(async move |this, cx| {
+            let result = tokio_bridge::run(async move {
+                session.history(&room_id, kind, PAGE, Some(before)).await
+            })
+            .await;
+
+            _ = this.update(cx, |this, cx| {
+                let Messages::Loaded { messages, older } = &mut this.messages else {
+                    return;
+                };
+                match result {
+                    // The library's promise: empty means nothing older.
+                    Ok(page) if page.is_empty() => *older = Older::Start,
+                    Ok(mut page) => {
+                        let count = page.len();
+                        page.reverse();
+                        page.extend(messages.iter().cloned());
+                        *messages = Rc::new(page);
+                        *older = Older::More;
+                        // New rows go in just below row 0. The list keeps
+                        // its place, so what you're reading doesn't move.
+                        this.list.splice(1..1, count);
+                    }
+                    Err(error) => {
+                        *older =
+                            Older::Failed(format!("Couldn't load older messages: {error}").into())
+                    }
+                }
+                // Row 0 now says something else.
+                this.list.remeasure_items(0..1);
+                cx.notify();
+            });
+        });
+        *older = Older::Loading {
+            _task: Rc::new(task),
+        };
+        self.list.remeasure_items(0..1);
+        cx.notify();
+    }
+
+    fn retry_older(&mut self, cx: &mut Context<Self>) {
+        if let Messages::Loaded { older, .. } = &mut self.messages {
+            *older = Older::More;
+            self.load_older(cx);
+        }
+    }
+
+    /// The scrolling list of messages, with what's above them in row 0.
+    fn message_list(
+        &self,
+        messages: &Rc<Vec<Message>>,
+        older: &Older,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let messages = messages.clone();
+        let older = older.clone();
+        let this = cx.entity().downgrade();
+        // Called only for the rows on screen (plus a margin), so a long
+        // history costs nothing until it's scrolled to.
+        list(self.list.clone(), move |index, _, cx| {
+            let Some(index) = index.checked_sub(1) else {
+                return top_row(&older, this.clone(), cx);
+            };
+            match messages.get(index) {
+                Some(message) => {
+                    let previous = index.checked_sub(1).and_then(|i| messages.get(i));
+                    message_row(message, previous, cx)
+                }
+                None => div().into_any_element(),
+            }
+        })
+        .flex_1()
+        .into_any_element()
     }
 }
 
@@ -94,7 +230,7 @@ impl Render for RoomView {
             .child(self.room.name().to_owned());
 
         let body = match &self.messages {
-            Messages::Loading => centered(Label::new("Loading messages…")),
+            Messages::Loading { .. } => centered(Label::new("Loading messages…")),
             Messages::Failed(error) => centered(
                 div()
                     .flex()
@@ -113,22 +249,10 @@ impl Render for RoomView {
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                     ),
             ),
-            Messages::Loaded(messages) if messages.is_empty() => {
+            Messages::Loaded { messages, .. } if messages.is_empty() => {
                 centered(Label::new("No messages yet"))
             }
-            Messages::Loaded(messages) => {
-                let messages = messages.clone();
-                // Called only for the rows on screen (plus a margin), so a
-                // long history costs nothing until it's scrolled to.
-                list(self.list.clone(), move |index, _, cx| {
-                    match messages.get(index) {
-                        Some(message) => message_row(message, cx),
-                        None => div().into_any_element(),
-                    }
-                })
-                .flex_1()
-                .into_any_element()
-            }
+            Messages::Loaded { messages, older } => self.message_list(messages, older, cx),
         };
 
         div()
@@ -141,37 +265,122 @@ impl Render for RoomView {
     }
 }
 
-/// One message, plainly: who, when, what.
-fn message_row(message: &Message, cx: &App) -> AnyElement {
-    let author = message
-        .author
-        .name
-        .clone()
-        .unwrap_or_else(|| message.author.username.clone());
+/// Row 0: what's above the oldest message.
+fn top_row(older: &Older, this: WeakEntity<RoomView>, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let row = div()
+        .px_4()
+        .py_3()
+        .flex()
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .text_color(muted);
+    match older {
+        Older::More => row.into_any_element(),
+        Older::Loading { .. } => row.child("Loading older messages…").into_any_element(),
+        Older::Start => row
+            .child("This is the start of the conversation.")
+            .into_any_element(),
+        Older::Failed(error) => {
+            row.child(div().text_color(cx.theme().danger).child(error.clone()))
+                .child(Button::new("retry-older").ghost().label("Retry").on_click(
+                    move |_, _, cx| {
+                        _ = this.update(cx, |this, cx| this.retry_older(cx));
+                    },
+                ))
+                .into_any_element()
+        }
+    }
+}
+
+/// One message. A header (name and time) unless it continues the
+/// previous message's group.
+fn message_row(message: &Message, previous: Option<&Message>, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
     let time = message
         .sent_at
         .to_zoned_datetime(TimeZone::system())
         .strftime("%b %-d, %H:%M")
         .to_string();
 
+    let content = match timeline::body(message) {
+        // Something that happened: one small grey line, no header.
+        Body::Event(text) => {
+            return div()
+                .px_4()
+                .py_1()
+                .text_sm()
+                .italic()
+                .text_color(muted)
+                .child(format!("{text} · {time}"))
+                .into_any_element();
+        }
+        Body::Removed => div()
+            .italic()
+            .text_color(muted)
+            .child("Message removed")
+            .into_any_element(),
+        Body::Text { text, edited } => div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x_1()
+            .child(text.to_owned())
+            .when(edited, |row| {
+                row.child(div().text_xs().text_color(muted).child("(edited)"))
+            })
+            .into_any_element(),
+    };
+
+    let header = !previous.is_some_and(|previous| timeline::continues(previous, message));
+    let attachments = message.attachment_count();
+
     div()
         .px_4()
-        .py_1()
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .items_baseline()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(author))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(time),
-                ),
-        )
-        .child(message.text.clone())
+        .when(header, |row| {
+            row.pt_2().child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_baseline()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(timeline::author_name(message).to_owned()),
+                    )
+                    .child(div().text_xs().text_color(muted).child(time)),
+            )
+        })
+        .child(content)
+        .when(attachments > 0, |row| {
+            let label = match attachments {
+                1 => "1 attachment".to_owned(),
+                n => format!("{n} attachments"),
+            };
+            row.child(marker(IconName::Paperclip, label, muted))
+        })
+        .when(message.thread_id.is_some(), |row| {
+            row.child(marker(
+                IconName::CornerDownRight,
+                "Reply in a thread".into(),
+                muted,
+            ))
+        })
         .into_any_element()
+}
+
+/// A small grey line under a message, for what we don't show yet.
+fn marker(icon: IconName, label: String, color: Hsla) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .child(Icon::new(icon).size_3())
+        .child(label)
 }
 
 /// Something in the middle of the message area.

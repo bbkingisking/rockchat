@@ -2,6 +2,7 @@ mod login;
 mod room_list;
 mod room_view;
 mod saved_session;
+mod timeline;
 mod tokio_bridge;
 mod workspace;
 
