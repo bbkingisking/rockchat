@@ -399,6 +399,8 @@ impl World {
         });
         if room.kind == Kind::Direct {
             json["usernames"] = json!([self.me().username, room.name]);
+            let other = self.users.iter().find(|user| user.username == room.name);
+            json["uids"] = json!([self.me().id, other.map_or("", |user| &user.id)]);
         } else {
             json["name"] = json!(room.name);
         }

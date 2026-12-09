@@ -105,7 +105,7 @@ async fn run_checks(session: &Session) {
                 rooms.iter().filter(|r| r.alert).count(),
             );
 
-            check_activity(session, &rooms).await;
+            check_activity(session, &rooms, &me.id).await;
 
             // One group's and one DM's latest messages, as a summary: what kinds
             // of messages there are, not what they say.
@@ -551,7 +551,7 @@ async fn print_latest(session: &Session, room: &Room, message_id: &str, label: &
 }
 
 /// Rooms' last-message times, joined with when the user last read them.
-async fn check_activity(session: &Session, subscriptions: &[Subscription]) {
+async fn check_activity(session: &Session, subscriptions: &[Subscription], me: &str) {
     let rooms = match session.rooms().await {
         Ok(rooms) => rooms,
         Err(error) => {
@@ -590,6 +590,41 @@ async fn check_activity(session: &Session, subscriptions: &[Subscription]) {
         seen,
         news,
         unmatched,
+    );
+
+    // Who a DM is with: by user ID (usernames can change). Counts only.
+    let direct: Vec<&Room> = rooms
+        .iter()
+        .filter(|room| room.kind == RoomKind::Direct)
+        .collect();
+    let with_ids = direct
+        .iter()
+        .filter(|room| !room.user_ids.is_empty())
+        .count();
+    let matched = direct
+        .iter()
+        .filter(|room| room.user_ids.len() == room.usernames.len())
+        .count();
+    let with_me = direct
+        .iter()
+        .filter(|room| room.user_ids.iter().any(|id| id == me))
+        .count();
+    let by_others = |n: usize| {
+        direct
+            .iter()
+            .filter(|room| room.others(me).count() == n)
+            .count()
+    };
+    println!(
+        "  direct rooms' members → {} direct, {} with user IDs, {} with as many usernames, \
+         {} with you among them; others: {} none (notes to self), {} one, {} more (group DMs)",
+        direct.len(),
+        with_ids,
+        matched,
+        with_me,
+        by_others(0),
+        by_others(1),
+        direct.len() - by_others(0) - by_others(1),
     );
 }
 

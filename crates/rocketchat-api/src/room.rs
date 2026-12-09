@@ -78,6 +78,25 @@ pub struct Room {
     /// When the latest message was sent; `None` if there are no messages yet.
     #[serde(rename = "lm", default, deserialize_with = "timestamp::optional")]
     pub last_message_at: Option<Timestamp>,
+    /// A direct room's members' user IDs, you included; empty for other
+    /// kinds. A subscription names the other person only by username,
+    /// which can change: this is how to know who they are.
+    #[serde(rename = "uids", default, skip_serializing_if = "Vec::is_empty")]
+    pub user_ids: Vec<String>,
+    /// A direct room's members' usernames, in the same order as `user_ids`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usernames: Vec<String>,
+}
+
+impl Room {
+    /// In a direct room, the other members' user IDs: everyone but `me`.
+    /// One for a 1:1, more for a group DM; your own note-to-self has none.
+    pub fn others(&self, me: &str) -> impl Iterator<Item = &str> {
+        self.user_ids
+            .iter()
+            .map(String::as_str)
+            .filter(move |id| *id != me)
+    }
 }
 
 /// The body of `POST /api/v1/dm.create`.
