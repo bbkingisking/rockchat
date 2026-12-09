@@ -17,6 +17,11 @@ use rocketchat_api::avatar::AvatarOf;
 use crate::cache::Cache;
 use crate::tokio_bridge;
 
+/// The most pixels a picture keeps each way. The server is asked for this
+/// size but sometimes sends an upload as it is; anything bigger is shrunk
+/// before it's shown or stored, so each person costs about 20 KB at most.
+const MAX_PIXELS: u32 = FETCH_SIZE;
+
 /// How long a stored picture is good for before it's fetched again.
 const MAX_AGE: SignedDuration = SignedDuration::from_hours(24 * 7);
 
@@ -98,19 +103,30 @@ impl Avatars {
                 session.avatar(AvatarOf::User(&name), FETCH_SIZE).await
             })
             .await;
+            // Decoding and resizing is slow work: off the main thread.
+            let result = match result {
+                Ok(avatar) => {
+                    let fetched = avatar.bytes.len();
+                    let (content_type, bytes) = cx
+                        .background_spawn(async move {
+                            shrink(avatar.content_type.unwrap_or_default(), avatar.bytes)
+                        })
+                        .await;
+                    Ok((fetched, content_type, bytes))
+                }
+                Err(error) => Err(error),
+            };
 
             _ = this.update(cx, |this, cx| {
                 this.refreshing.remove(&username);
                 let avatar = match result {
-                    Ok(avatar) => {
+                    Ok((fetched, content_type, bytes)) => {
                         log::debug!(
-                            "picture of {username}: fetched, {} bytes",
-                            avatar.bytes.len()
+                            "picture of {username}: fetched {fetched} bytes, keeping {}",
+                            bytes.len()
                         );
-                        let content_type = avatar.content_type.as_deref().unwrap_or_default();
-                        this.cache
-                            .save_avatar(&username, content_type, &avatar.bytes);
-                        Avatar::Loaded(decode(avatar.content_type.as_deref(), avatar.bytes))
+                        this.cache.save_avatar(&username, &content_type, &bytes);
+                        Avatar::Loaded(decode(Some(&content_type), bytes))
                     }
                     // A stored picture stays rather than give way to initials.
                     Err(_) if matches!(this.avatars.get(&username), Some(Avatar::Loaded(_))) => {
@@ -134,4 +150,62 @@ fn decode(content_type: Option<&str>, bytes: Vec<u8>) -> Arc<Image> {
         .and_then(|kind| ImageFormat::from_mime_type(kind.trim()))
         .unwrap_or(ImageFormat::Png);
     Arc::new(Image::from_bytes(format, bytes))
+}
+
+/// A picture at most `MAX_PIXELS` each way: bigger ones are cropped to a
+/// centred square (avatars are drawn square) and scaled down, as PNG.
+/// Drawings (SVG) stay as they are: they're small and sharp at any size.
+/// What can't be read is kept as sent, for GPUI to try.
+fn shrink(content_type: String, bytes: Vec<u8>) -> (String, Vec<u8>) {
+    if content_type.contains("svg") {
+        return (content_type, bytes);
+    }
+    let Ok(picture) = image::load_from_memory(&bytes) else {
+        return (content_type, bytes);
+    };
+    if picture.width() <= MAX_PIXELS && picture.height() <= MAX_PIXELS {
+        return (content_type, bytes);
+    }
+    let small = picture.resize_to_fill(
+        MAX_PIXELS,
+        MAX_PIXELS,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut png = Vec::new();
+    match small.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png) {
+        Ok(()) => ("image/png".to_owned(), png),
+        Err(_) => (content_type, bytes),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PIXELS, shrink};
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let picture = image::RgbaImage::new(width, height);
+        let mut bytes = Vec::new();
+        picture
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn big_pictures_are_shrunk_small_ones_kept() {
+        let (kind, bytes) = shrink("image/jpeg".into(), png(1000, 600));
+        assert_eq!(kind, "image/png");
+        let small = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((small.width(), small.height()), (MAX_PIXELS, MAX_PIXELS));
+
+        let original = png(48, 48);
+        assert_eq!(shrink("image/png".into(), original.clone()).1, original);
+        assert_eq!(
+            shrink("image/svg+xml".into(), b"<svg/>".to_vec()).1,
+            b"<svg/>"
+        );
+    }
 }

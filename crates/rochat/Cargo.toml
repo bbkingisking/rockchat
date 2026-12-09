@@ -7,6 +7,7 @@ edition.workspace = true
 dirs = "7.0.0"
 env_logger = "0.11.13"
 gpui-kit = "0.13.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jiff = { version = "1.1.0", features = ["serde"] }
 keyring = "4.2.0"
 log = "0.4.35"

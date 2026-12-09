@@ -29,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::room_list::RoomEntry;
 
 /// Bump when what's stored changes shape: an older file is then emptied.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
     CREATE TABLE stored (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -128,7 +128,12 @@ fn connect(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
     }
     // Fails here if the key is wrong: everything is encrypted, even this.
     let version: i32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
+    // Version 2 only shrank pictures: forget the old ones, keep the rest.
+    if version == 1 {
+        log::debug!("cache: dropping pictures stored before they were shrunk");
+        connection.execute_batch("DELETE FROM avatars;")?;
+        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    } else if version != SCHEMA_VERSION {
         log::debug!("cache: new file (or older layout {version}), setting it up");
         connection.execute_batch(
             "DROP TABLE IF EXISTS stored; DROP TABLE IF EXISTS messages;
