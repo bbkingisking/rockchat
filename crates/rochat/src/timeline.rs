@@ -33,7 +33,8 @@ pub enum Body<'a> {
 pub fn body(message: &Message) -> Body<'_> {
     let Some(kind) = message.system.as_deref() else {
         return Body::Text {
-            text: &message.text,
+            // Without the links Rocket.Chat adds for quotes.
+            text: message.shown_text(),
             edited: message.edited_at.is_some(),
         };
     };

@@ -335,6 +335,10 @@ impl World {
                 )
             });
             let attachment = crate::files::attachment(&message.id, quoting);
+            // As the real server does, a quote's link starts the text too.
+            if let Some(link) = attachment.get("message_link").and_then(Value::as_str) {
+                json["msg"] = json!(format!("[ ]({link}) {}", message.text));
+            }
             json["attachments"] = json!(vec![attachment; message.attachments]);
         }
         json

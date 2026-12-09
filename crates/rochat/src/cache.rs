@@ -156,7 +156,12 @@ fn remove_files(path: &Path) {
 }
 
 /// A stable hash (Rust's own may change between versions), for file names.
-fn fnv1a(text: &str) -> u64 {
+/// The folder of opened attachments that goes with a cache file.
+fn files_dir(path: &Path) -> PathBuf {
+    path.with_extension("files")
+}
+
+pub(crate) fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
@@ -174,6 +179,15 @@ impl Cache {
     /// Opens the cache with what [`open`] made.
     pub fn set(&self, opened: Opened) {
         *self.0.borrow_mut() = Some(opened);
+    }
+
+    /// Where opened attachments are saved: a folder next to the file,
+    /// deleted with it. `None` while closed.
+    pub fn files_dir(&self) -> Option<PathBuf> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(|opened| files_dir(&opened.path))
     }
 
     /// Runs `f` on the open file. Closed, or `f` failed: prints why and
@@ -461,6 +475,12 @@ impl Deletion {
     pub fn run(self) {
         log::debug!("cache: deleting {:?}", self.path);
         remove_files(&self.path);
+        let files = files_dir(&self.path);
+        if let Err(error) = std::fs::remove_dir_all(&files)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("couldn't delete {files:?}: {error}");
+        }
     }
 }
 

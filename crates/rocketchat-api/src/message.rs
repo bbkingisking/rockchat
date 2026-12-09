@@ -62,6 +62,33 @@ impl Message {
         self.attachments.len()
     }
 
+    /// The text to show: [`Message::text`] without the links Rocket.Chat
+    /// puts at its start when quoting other messages (`[ ](https://...)`,
+    /// one per quote, hidden by its own clients). The quotes themselves are
+    /// in [`Message::attachments`].
+    pub fn shown_text(&self) -> &str {
+        let mut text = self.text.as_str();
+        let mut stripped = false;
+        loop {
+            let rest = text.trim_start();
+            // An empty (or blank) label, then a link.
+            let Some(after_label) = rest
+                .strip_prefix('[')
+                .and_then(|r| r.split_once("]("))
+                .filter(|(label, _)| label.trim().is_empty())
+                .map(|(_, after)| after)
+            else {
+                // The space after the links is theirs, not the text's.
+                return if stripped { rest } else { text };
+            };
+            let Some((_, after_link)) = after_label.split_once(')') else {
+                return text;
+            };
+            text = after_link;
+            stripped = true;
+        }
+    }
+
     /// The attachments a client can show, in order: see [`Attachment`].
     pub fn attachments(&self) -> Vec<Attachment> {
         self.attachments
@@ -269,5 +296,30 @@ mod tests {
         assert_eq!(message.system.as_deref(), Some("uj"));
         assert_eq!(message.thread_id.as_deref(), Some("parent"));
         assert_eq!(message.attachment_count(), 1);
+    }
+
+    #[test]
+    fn quote_links_are_not_shown() {
+        let message = |text: &str| -> Message {
+            serde_json::from_value(json!({
+                "_id": "m", "rid": "r", "msg": text, "ts": "2026-01-01T00:00:00Z",
+                "u": { "_id": "u", "username": "ann" },
+            }))
+            .unwrap()
+        };
+        let shown = |text| message(text).shown_text().to_owned();
+        assert_eq!(
+            shown("[ ](https://chat/g?msg=1) yes, agreed"),
+            "yes, agreed"
+        );
+        assert_eq!(
+            shown("[ ](https://a?msg=1) [ ](https://a?msg=2)\nboth"),
+            "both"
+        );
+        assert_eq!(shown("[ ](https://a?msg=1)"), "");
+        // Real links and brackets stay.
+        assert_eq!(shown("[docs](https://a) here"), "[docs](https://a) here");
+        assert_eq!(shown("[ ] todo"), "[ ] todo");
+        assert_eq!(shown("plain"), "plain");
     }
 }

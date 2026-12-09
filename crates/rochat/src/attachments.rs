@@ -1,0 +1,588 @@
+//! Attachments as the timeline shows them:
+//! - pictures in the bubble, downloaded once, shrunk, kept for the session,
+//!   with the server's tiny preview standing in while they load;
+//! - videos, sound and other files as cards that open in the system's app;
+//! - quotes of other messages;
+//! - and the full-size picture viewer, a dialog over the window.
+//!
+//! One store for the whole workspace, like the avatars: the room view asks
+//! for the pictures of what's loaded and redraws as they arrive.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use rocketchat_api::Session;
+use rocketchat_api::attachment::{self, Attachment, File};
+use rocketchat_api::message::Message;
+
+use crate::cache::{self, Cache};
+use crate::tokio_bridge;
+
+/// The most a picture takes in a bubble, on its longest side.
+const SHOWN: f32 = 320.;
+/// What's kept of a picture for its bubble, on its longest side: twice what
+/// it's shown at, for Retina screens.
+const KEPT: u32 = 720;
+/// The most kept of a picture in the viewer: a whole photo, but not one
+/// that would take hundreds of megabytes decoded.
+const KEPT_FULL: u32 = 4096;
+/// The size assumed until a picture arrives, when the server doesn't say.
+const UNSIZED: (u32, u32) = (240, 180);
+
+pub struct Attachments {
+    session: Session,
+    cache: Rc<Cache>,
+    /// The pictures for bubbles, by URL.
+    pictures: HashMap<String, Picture>,
+    /// Files being downloaded to open, by URL.
+    opening: HashMap<String, Task<()>>,
+    /// Files that couldn't be downloaded, by URL; a click tries again.
+    failed: HashSet<String>,
+}
+
+pub enum Picture {
+    Loading { _task: Task<()> },
+    Loaded(Prepared),
+    Failed,
+}
+
+/// A picture ready to draw, and its size in pixels.
+#[derive(Clone)]
+pub struct Prepared {
+    image: Arc<Image>,
+    width: u32,
+    height: u32,
+}
+
+impl Attachments {
+    pub fn new(session: Session, cache: Rc<Cache>) -> Self {
+        Self {
+            session,
+            cache,
+            pictures: HashMap::new(),
+            opening: HashMap::new(),
+            failed: HashSet::new(),
+        }
+    }
+
+    /// Starts downloading the pictures of these messages that aren't
+    /// already here (or tried).
+    pub fn want<'a>(
+        &mut self,
+        messages: impl IntoIterator<Item = &'a Message>,
+        cx: &mut Context<Self>,
+    ) {
+        for message in messages {
+            for attachment in message.attachments() {
+                let Attachment::Image(image) = attachment else {
+                    continue;
+                };
+                let url = image.file.url;
+                if !self.pictures.contains_key(&url) {
+                    let task = self.fetch(url.clone(), cx);
+                    self.pictures.insert(url, Picture::Loading { _task: task });
+                }
+            }
+        }
+    }
+
+    fn fetch(&self, url: String, cx: &mut Context<Self>) -> Task<()> {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let wanted = url.clone();
+            let download = tokio_bridge::run(async move { session.download(&wanted).await }).await;
+            let prepared = match download {
+                Ok(download) => {
+                    let size = download.bytes.len();
+                    let prepared = cx
+                        .background_spawn(async move { prepare(download.bytes, KEPT) })
+                        .await;
+                    log::debug!(
+                        "picture {url}: {size} bytes, usable: {}",
+                        prepared.is_some()
+                    );
+                    prepared
+                }
+                Err(error) => {
+                    log::warn!("couldn't download a picture: {error}");
+                    None
+                }
+            };
+            _ = this.update(cx, |this, cx| {
+                let picture = prepared.map_or(Picture::Failed, Picture::Loaded);
+                this.pictures.insert(url, picture);
+                cx.notify();
+            });
+        })
+    }
+
+    /// The picture at `url` if it has arrived.
+    fn prepared(&self, url: &str) -> Option<&Prepared> {
+        match self.pictures.get(url) {
+            Some(Picture::Loaded(prepared)) => Some(prepared),
+            _ => None,
+        }
+    }
+
+    /// Whether a picture without a size from the server has arrived since
+    /// `messages` were laid out: their rows have a new height.
+    pub fn sized_any(&self, messages: &[Message]) -> bool {
+        messages
+            .iter()
+            .flat_map(Message::attachments)
+            .any(|a| match a {
+                Attachment::Image(image) => {
+                    (image.width.is_none() || image.height.is_none())
+                        && self.prepared(&image.file.url).is_some()
+                }
+                _ => false,
+            })
+    }
+
+    /// Opens a file in the system's app for it, downloading it first into
+    /// the cache's folder (or finding it there).
+    fn open_file(&mut self, file: &File, cx: &mut Context<Self>) {
+        if self.opening.contains_key(&file.url) {
+            return;
+        }
+        // The cache's folder goes when logging out; if it isn't open, a
+        // temporary one.
+        let folder = self
+            .cache
+            .files_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("rochat"));
+        let name = file.title.as_deref().unwrap_or("file");
+        let path = folder.join(format!(
+            "{:016x}-{}",
+            cache::fnv1a(&file.url),
+            safe_name(name)
+        ));
+        if path.exists() {
+            log::debug!("opening {path:?}, downloaded before");
+            return cx.open_with_system(&path);
+        }
+
+        self.failed.remove(&file.url);
+        let session = self.session.clone();
+        let url = file.url.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let wanted = url.clone();
+            let download = tokio_bridge::run(async move { session.download(&wanted).await }).await;
+            let saved = match download {
+                Ok(download) => {
+                    let path = path.clone();
+                    cx.background_spawn(async move {
+                        std::fs::create_dir_all(&folder)?;
+                        std::fs::write(&path, download.bytes)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            _ = this.update(cx, |this, cx| {
+                this.opening.remove(&url);
+                match saved {
+                    Ok(()) => {
+                        log::debug!("opening {path:?}");
+                        cx.open_with_system(&path);
+                    }
+                    Err(error) => {
+                        log::warn!("couldn't download a file to open: {error}");
+                        this.failed.insert(url);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.opening.insert(file.url.clone(), task);
+        cx.notify();
+    }
+}
+
+/// A file name that's safe on any disk: no folders, nothing odd.
+fn safe_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "._- ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let name = name.trim_start_matches('.');
+    if name.is_empty() {
+        "file".to_owned()
+    } else {
+        name.chars().take(100).collect()
+    }
+}
+
+/// A picture ready to draw, at most `max` pixels on its longest side. Kept
+/// as sent if small enough (and GIFs always, so they keep moving); else
+/// scaled down, as PNG. `None` if it isn't a picture GPUI can draw.
+fn prepare(bytes: Vec<u8>, max: u32) -> Option<Prepared> {
+    let format = image::guess_format(&bytes).ok()?;
+    let drawn = match format {
+        image::ImageFormat::Png => ImageFormat::Png,
+        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+        image::ImageFormat::Gif => ImageFormat::Gif,
+        image::ImageFormat::WebP => ImageFormat::Webp,
+        _ => return None,
+    };
+    let picture = image::load_from_memory_with_format(&bytes, format).ok()?;
+    let (width, height) = (picture.width(), picture.height());
+    if (width <= max && height <= max) || format == image::ImageFormat::Gif {
+        return Some(Prepared {
+            image: Arc::new(Image::from_bytes(drawn, bytes)),
+            width,
+            height,
+        });
+    }
+    let small = picture.resize(max, max, image::imageops::FilterType::Lanczos3);
+    let mut png = Vec::new();
+    small
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(Prepared {
+        image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+        width: small.width(),
+        height: small.height(),
+    })
+}
+
+/// The server's tiny preview, to draw blown up (and so blurred) until the
+/// picture comes. Usually JPEG.
+fn preview(image: &attachment::Image) -> Option<Arc<Image>> {
+    let bytes = image.preview.as_ref()?;
+    let format = match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => ImageFormat::Png,
+        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+        image::ImageFormat::Gif => ImageFormat::Gif,
+        image::ImageFormat::WebP => ImageFormat::Webp,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes.clone())))
+}
+
+/// The size to draw `width`×`height` at, fitting within `max_width`×`max_height`
+/// and never larger than it is.
+fn fit(width: u32, height: u32, max_width: f32, max_height: f32) -> (f32, f32) {
+    let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+    let scale = (max_width / width).min(max_height / height).min(1.);
+    (width * scale, height * scale)
+}
+
+/// Bytes as people say them: "820 KB", "1.2 MB".
+fn human_size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.),
+    }
+}
+
+/// A message's attachments as they go in its bubble.
+pub struct Rendered {
+    /// Quoted messages: above the text, which answers them.
+    pub quotes: Vec<AnyElement>,
+    /// Pictures and files, with what was written about them: below it.
+    pub files: Vec<AnyElement>,
+    /// How many couldn't be understood.
+    pub unknown: usize,
+}
+
+pub fn render(message: &Message, store: &Entity<Attachments>, cx: &App) -> Rendered {
+    let attachments = message.attachments();
+    let unknown = message.attachment_count() - attachments.len();
+    let mut quotes = Vec::new();
+    let mut elements = Vec::new();
+    for (index, attachment) in attachments.into_iter().enumerate() {
+        let id = ElementId::Name(format!("{}-{index}", message.id).into());
+        let description = match &attachment {
+            Attachment::Image(image) => image.file.description.clone(),
+            Attachment::Video(file) | Attachment::Audio(file) | Attachment::File(file) => {
+                file.description.clone()
+            }
+            Attachment::Quote(_) => None,
+        };
+        elements.push(match attachment {
+            Attachment::Quote(quote) => {
+                quotes.push(quote_block(quote, cx));
+                continue;
+            }
+            Attachment::Image(image) => picture(id, image, store, cx),
+            Attachment::Video(file) => card(id, file, IconName::Film, "Video", store, cx),
+            Attachment::Audio(file) => card(id, file, IconName::Music, "Audio", store, cx),
+            Attachment::File(file) => {
+                let icon = file_icon(file.format.as_deref());
+                card(id, file, icon, "File", store, cx)
+            }
+        });
+        // What the sender wrote with it.
+        if let Some(description) = description {
+            elements.push(div().child(description).into_any_element());
+        }
+    }
+    Rendered {
+        quotes,
+        files: elements,
+        unknown,
+    }
+}
+
+/// A picture in a bubble: its own size up to `SHOWN`, kept to its shape as
+/// the bubble narrows. Clicking it opens the viewer.
+fn picture(
+    id: ElementId,
+    image: attachment::Image,
+    store: &Entity<Attachments>,
+    cx: &App,
+) -> AnyElement {
+    let prepared = store.read(cx).prepared(&image.file.url).cloned();
+    let (width, height) = match (image.width, image.height, &prepared) {
+        (Some(width), Some(height), _) => (width, height),
+        (_, _, Some(prepared)) => (prepared.width, prepared.height),
+        _ => UNSIZED,
+    };
+    let (shown_width, _) = fit(width, height, SHOWN, SHOWN);
+    let drawn = prepared.map(|p| p.image).or_else(|| preview(&image));
+    let store = store.clone();
+    div()
+        .id(id)
+        .my_1()
+        .w(px(shown_width))
+        .max_w_full()
+        .aspect_ratio(width.max(1) as f32 / height.max(1) as f32)
+        .rounded(px(8.))
+        .overflow_hidden()
+        .bg(black().opacity(0.15))
+        .cursor_pointer()
+        .when_some(drawn, |frame, drawn| {
+            frame.child(img(drawn).size_full().object_fit(ObjectFit::Cover))
+        })
+        .on_click(move |_, window, cx| show_full(image.clone(), store.clone(), window, cx))
+        .into_any_element()
+}
+
+/// A file's icon by its format, as the server names it (`PDF`, `ZIP`...).
+fn file_icon(format: Option<&str>) -> IconName {
+    match format.map(str::to_ascii_uppercase).as_deref() {
+        Some("ZIP" | "RAR" | "7Z" | "TAR" | "GZ" | "TGZ" | "BZ2" | "XZ") => IconName::FileArchive,
+        Some("XLS" | "XLSX" | "CSV" | "ODS" | "NUMBERS") => IconName::FileSpreadsheet,
+        Some("PDF" | "DOC" | "DOCX" | "TXT" | "MD" | "RTF" | "ODT" | "PAGES") => IconName::FileText,
+        _ => IconName::File,
+    }
+}
+
+/// A file as a card: icon, name, and what it is; clicking downloads it and
+/// opens it in the system's app for it.
+fn card(
+    id: ElementId,
+    file: File,
+    icon: IconName,
+    kind: &str,
+    store: &Entity<Attachments>,
+    cx: &App,
+) -> AnyElement {
+    let attachments = store.read(cx);
+    let detail = if attachments.opening.contains_key(&file.url) {
+        "Opening…".to_owned()
+    } else if attachments.failed.contains(&file.url) {
+        "Couldn't download it; click to try again".to_owned()
+    } else {
+        let what = file.format.clone().unwrap_or_else(|| kind.to_owned());
+        match file.size {
+            Some(size) => format!("{what} · {}", human_size(size)),
+            None => what,
+        }
+    };
+    let name = file.title.clone().unwrap_or_else(|| kind.to_owned());
+    let store = store.clone();
+    div()
+        .id(id)
+        .my_1()
+        .flex()
+        .items_center()
+        .gap_3()
+        .min_w_0()
+        .px_3()
+        .py_2()
+        .rounded(px(8.))
+        // Darker than the bubble, whichever colour it is.
+        .bg(black().opacity(0.15))
+        .hover(|card| card.bg(black().opacity(0.25)))
+        .cursor_pointer()
+        .child(Icon::new(icon).size_5().flex_none())
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(div().text_xs().opacity(0.7).child(detail)),
+        )
+        .on_click(move |_, _, cx| store.update(cx, |store, cx| store.open_file(&file, cx)))
+        .into_any_element()
+}
+
+/// Another message, quoted: a bar in the accent colour, who, and a few
+/// lines of what they wrote.
+fn quote_block(quote: attachment::Quote, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .my_1()
+        .pl_2()
+        .border_l_2()
+        .border_color(theme.primary)
+        .flex()
+        .flex_col()
+        .when_some(quote.author, |block, author| {
+            block.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.primary)
+                    .child(author),
+            )
+        })
+        .child(div().text_sm().opacity(0.8).line_clamp(3).child(quote.text))
+        .into_any_element()
+}
+
+/// Shows a picture full size in a dialog: what the bubble has (or the
+/// preview) at once, the whole picture as it arrives. Escape or a click
+/// outside closes it.
+fn show_full(
+    image: attachment::Image,
+    store: Entity<Attachments>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let session = store.read(cx).session.clone();
+    let viewer = cx.new(|cx| Viewer::new(session, image.file.url.clone(), cx));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let full = match &viewer.read(cx).full {
+            Some(prepared) => Some(prepared.clone()),
+            None => store.read(cx).prepared(&image.file.url).cloned(),
+        };
+        let (width, height) = match (image.width, image.height, &full) {
+            (Some(width), Some(height), _) => (width, height),
+            (_, _, Some(full)) => (full.width, full.height),
+            _ => UNSIZED,
+        };
+        let viewport = window.viewport_size();
+        // Room for the dialog's padding and the caption.
+        let (shown_width, shown_height) = fit(
+            width,
+            height,
+            f32::from(viewport.width) * 0.9 - 32.,
+            f32::from(viewport.height) * 0.8 - 40.,
+        );
+        let drawn = full.map(|p| p.image).or_else(|| preview(&image));
+        let caption = image.file.title.clone().unwrap_or_default();
+        dialog
+            .close_button(false)
+            .w(px(shown_width + 32.))
+            .content(move |content, _, cx| {
+                content
+                    .child(
+                        div().flex().justify_center().child(
+                            div()
+                                .w(px(shown_width))
+                                .h(px(shown_height))
+                                .rounded(px(8.))
+                                .overflow_hidden()
+                                .bg(black().opacity(0.15))
+                                .when_some(drawn.clone(), |frame, drawn| {
+                                    frame.child(
+                                        img(drawn).size_full().object_fit(ObjectFit::Contain),
+                                    )
+                                }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .pt_2()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(caption.clone()),
+                    )
+            })
+    });
+}
+
+/// The whole picture for the viewer. Lives as long as the dialog; closing
+/// it drops this, which stops the download and frees the picture.
+struct Viewer {
+    full: Option<Prepared>,
+    _task: Task<()>,
+}
+
+impl Viewer {
+    fn new(session: Session, url: String, cx: &mut Context<Self>) -> Self {
+        let task = cx.spawn(async move |this, cx| {
+            let download = tokio_bridge::run(async move { session.download(&url).await }).await;
+            let prepared = match download {
+                Ok(download) => {
+                    cx.background_spawn(async move { prepare(download.bytes, KEPT_FULL) })
+                        .await
+                }
+                Err(error) => {
+                    log::warn!("couldn't download a picture to view: {error}");
+                    None
+                }
+            };
+            _ = this.update(cx, |this, cx| {
+                this.full = prepared;
+                cx.notify();
+            });
+        });
+        Self {
+            full: None,
+            _task: task,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit, human_size, safe_name};
+
+    #[test]
+    fn fits_without_growing() {
+        assert_eq!(fit(640, 400, 320., 320.), (320., 200.));
+        let (width, height) = fit(184, 360, 320., 320.);
+        assert_eq!(height, 320.);
+        assert!((width - 163.6).abs() < 0.1);
+        assert_eq!(fit(100, 50, 320., 320.), (100., 50.));
+    }
+
+    #[test]
+    fn names_and_sizes() {
+        assert_eq!(safe_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe_name("Q3 report.xlsx"), "Q3 report.xlsx");
+        assert_eq!(safe_name(""), "file");
+        assert_eq!(human_size(999), "999 B");
+        assert_eq!(human_size(563_424), "563 KB");
+        assert_eq!(human_size(1_260_000), "1.3 MB");
+    }
+}

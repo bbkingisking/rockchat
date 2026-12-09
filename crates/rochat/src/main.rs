@@ -1,3 +1,4 @@
+mod attachments;
 mod avatars;
 mod cache;
 mod icons;

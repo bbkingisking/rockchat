@@ -19,6 +19,7 @@ use rocketchat_api::message::Message;
 use rocketchat_api::room::RoomKind;
 use rocketchat_api::{Realtime, Session};
 
+use crate::attachments::{self, Attachments};
 use crate::avatars::Avatars;
 use crate::cache::Cache;
 use crate::room_list::RoomEntry;
@@ -126,6 +127,9 @@ pub struct RoomView {
     /// Everyone's pictures, shared with the rest of the workspace.
     avatars: Entity<Avatars>,
     _avatars_arrive: Subscription,
+    /// Pictures and files sent in rooms, shared likewise.
+    attachments: Entity<Attachments>,
+    _attachments_arrive: Subscription,
     /// The signed-in user, whose own messages don't need reading.
     my_id: String,
     reading: Reading,
@@ -156,6 +160,7 @@ impl RoomView {
         realtime: Option<Realtime>,
         cache: Rc<Cache>,
         avatars: Entity<Avatars>,
+        attachments: Entity<Attachments>,
         my_id: String,
         room: RoomEntry,
         window: &mut Window,
@@ -223,12 +228,24 @@ impl RoomView {
 
         // A picture came in: redraw, it may be on screen.
         let _avatars_arrive = cx.observe(&avatars, |_, _, cx| cx.notify());
+        // Likewise for attachments' pictures. One without a size from the
+        // server changes its row's height when it comes.
+        let _attachments_arrive = cx.observe(&attachments, |this, attachments, cx| {
+            if let Messages::Loaded { messages, .. } = &this.messages
+                && attachments.read(cx).sized_any(messages)
+            {
+                this.list.remeasure();
+            }
+            cx.notify();
+        });
 
         let mut this = Self {
             session,
             cache,
             avatars,
             _avatars_arrive,
+            attachments,
+            _attachments_arrive,
             my_id,
             reading: Reading::Idle,
             room,
@@ -518,8 +535,9 @@ impl RoomView {
         }
     }
 
-    /// Asks for the pictures of everyone who wrote in what's loaded. Those
-    /// already fetched (or tried) aren't asked for again.
+    /// Asks for the pictures of everyone who wrote in what's loaded, and of
+    /// the pictures sent in it. Those already fetched (or tried) aren't
+    /// asked for again.
     fn want_avatars(&self, cx: &mut Context<Self>) {
         let Messages::Loaded { messages, .. } = &self.messages else {
             return;
@@ -528,6 +546,8 @@ impl RoomView {
         self.avatars.update(cx, |avatars, cx| {
             avatars.want(messages.iter().map(|m| m.author.username.as_str()), cx)
         });
+        self.attachments
+            .update(cx, |attachments, cx| attachments.want(messages.iter(), cx));
     }
 
     /// A new message in this room, or a change to one we may have.
@@ -766,6 +786,7 @@ impl RoomView {
         let older = older.clone();
         let this = cx.entity().downgrade();
         let avatars = self.avatars.clone();
+        let attachments = self.attachments.clone();
         let my_id = self.my_id.clone();
         // In a DM it's plain who wrote: no names on bubbles.
         let names = self.room.subscription.kind != RoomKind::Direct;
@@ -790,6 +811,7 @@ impl RoomView {
                         mine,
                         names,
                         avatars.read(cx),
+                        &attachments,
                         today,
                         cx,
                     )
@@ -918,6 +940,7 @@ fn bubble_row(
     mine: bool,
     names: bool,
     avatars: &Avatars,
+    attachments: &Entity<Attachments>,
     today: Date,
     cx: &App,
 ) -> AnyElement {
@@ -993,7 +1016,14 @@ fn bubble_row(
     } else {
         theme::bubble_theirs(cx)
     };
-    let attachments = message.attachment_count();
+    let attachments::Rendered {
+        quotes,
+        files,
+        unknown,
+    } = attachments::render(message, attachments, cx);
+    // Only attachments: no empty line of text with them.
+    let alone = message.shown_text().is_empty() && !(quotes.is_empty() && files.is_empty());
+    let content = (!alone).then_some(content);
     let bubble = div()
         .relative()
         // Long messages wrap at three quarters of the width.
@@ -1024,9 +1054,12 @@ fn bubble_row(
                     .child(timeline::author_name(message).to_owned()),
             )
         })
-        .child(content)
-        .when(attachments > 0, |bubble| {
-            let label = match attachments {
+        .children(quotes)
+        .children(content)
+        .children(files)
+        // Any the library couldn't make sense of.
+        .when(unknown > 0, |bubble| {
+            let label = match unknown {
                 1 => "1 attachment".to_owned(),
                 n => format!("{n} attachments"),
             };

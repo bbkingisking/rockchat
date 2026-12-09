@@ -19,6 +19,7 @@ use rocketchat_api::room::RoomKind;
 use rocketchat_api::user::User;
 use rocketchat_api::{Events, Realtime, Session};
 
+use crate::attachments::Attachments;
 use crate::avatars::Avatars;
 use crate::cache::{self, Cache};
 use crate::presence::Online;
@@ -142,6 +143,8 @@ pub struct Workspace {
     live: Live,
     /// Everyone's pictures, fetched once for every room that shows them.
     avatars: Entity<Avatars>,
+    /// Pictures and files sent in rooms, shared by every room opened.
+    attachments: Entity<Attachments>,
     /// The open room, if any.
     open: Option<Entity<RoomView>>,
     /// A message for the user, e.g. from logging in.
@@ -178,6 +181,7 @@ impl Workspace {
         // Opens in the background; until then, everything comes from the network.
         let cache = Rc::new(Cache::default());
         let avatars = cx.new(|_| Avatars::new(session.clone(), cache.clone()));
+        let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
         let mut this = Self {
             session,
             user,
@@ -185,6 +189,7 @@ impl Workspace {
             filter: Filter::All,
             live,
             avatars,
+            attachments,
             open: None,
             notice,
             logging_out: false,
@@ -458,6 +463,7 @@ impl Workspace {
                 realtime,
                 self.cache.clone(),
                 self.avatars.clone(),
+                self.attachments.clone(),
                 self.user.id.clone(),
                 room,
                 window,
