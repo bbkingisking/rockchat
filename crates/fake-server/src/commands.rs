@@ -13,6 +13,7 @@ pub const HELP: &str = "\
 commands:
   say [room]         someone writes, in that room (by name) or a random one
   chatter <seconds>  someone writes every so often; `chatter 0` stops
+  status <user> <s>  someone's status becomes online, away, busy or offline
   drop               close every websocket (clients should reconnect)
   silence            go quiet on every websocket (clients should notice in ~60 s)
   revoke             every login token stops working (fake-pat survives)
@@ -27,6 +28,13 @@ pub async fn run(world: Shared) {
         match (words.next(), words.next()) {
             (None, _) => {}
             (Some("say"), room) => say(&world, room),
+            (Some("status"), Some(user)) => {
+                let status = words.next().unwrap_or_default();
+                match world.lock().unwrap().set_status(user, status) {
+                    Ok(what) => println!("status: {what}"),
+                    Err(problem) => println!("status: {problem}"),
+                }
+            }
             (Some("chatter"), seconds) => {
                 if let Some(task) = chatter.take() {
                     task.abort();

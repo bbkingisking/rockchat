@@ -41,6 +41,7 @@ use crate::ddp::{self, Fields, Incoming, MethodError};
 use crate::error::Error;
 use crate::message::Message;
 use crate::room::{Room, Subscription};
+use crate::user::Presence;
 
 /// How long to wait for the handshake, login, or an answer.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,6 +74,9 @@ pub enum Event {
     RoomChanged(Room),
     /// A room was deleted. Needs [`Realtime::subscribe_room_list`].
     RoomRemoved { room_id: String },
+    /// Someone's status changed (online, away...). Needs
+    /// [`Realtime::subscribe_presence`].
+    UserStatus(Presence),
     /// The server pinged and was answered. Shows the connection is alive.
     Ping,
     /// A message this library doesn't understand, as received. Useful for
@@ -201,6 +205,12 @@ impl Realtime {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Starts [`Event::UserStatus`] events: everyone's status changes.
+    pub async fn subscribe_presence(&self) -> Result<(), Error> {
+        self.subscribe(("stream-notify-logged", "user-status".to_owned()))
+            .await
     }
 
     /// Subscribes to one stream event, waiting until the server confirms.
@@ -556,6 +566,11 @@ fn to_event(collection: &str, fields: Fields) -> Option<Event> {
                 _ => None,
             }
         }
+        // eventName: "user-status"; args: [userId, username, code, text],
+        // perhaps inside another list.
+        "stream-notify-logged" if fields.event_name == "user-status" => {
+            Presence::from_event_args(&args.collect::<Vec<_>>()).map(Event::UserStatus)
+        }
         _ => None,
     }
 }
@@ -567,6 +582,17 @@ mod tests {
     fn event(collection: &str, event_name: &str, args: Value) -> Option<Event> {
         let fields = serde_json::from_value(json!({ "eventName": event_name, "args": args }));
         to_event(collection, fields.unwrap())
+    }
+
+    #[test]
+    fn user_status() {
+        let args = json!([["u", "alice", 2]]);
+        let Some(Event::UserStatus(presence)) = event("stream-notify-logged", "user-status", args)
+        else {
+            panic!("not a status");
+        };
+        assert_eq!(presence.username, "alice");
+        assert!(event("stream-notify-logged", "roles-change", json!([{}])).is_none());
     }
 
     #[test]

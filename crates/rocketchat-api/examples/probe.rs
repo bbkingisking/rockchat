@@ -13,7 +13,7 @@
 //!   your own note-to-self DM, and deletes what it sent. Without it, the probe
 //!   changes nothing on the server.
 //! - RC_REALTIME=1: also open the realtime websocket, log in, and listen to
-//!   room-list changes for 40 seconds (or RC_LISTEN seconds). Read-only. Prints what kind of event
+//!   room-list and status changes for 40 seconds (or RC_LISTEN seconds). Read-only. Prints what kind of event
 //!   arrived, not its content. With RC_WRITE=1 too: instead of waiting, it
 //!   subscribes to your note-to-self DM and sends, edits and deletes a message
 //!   there over REST, to show each change arriving over the websocket.
@@ -29,6 +29,7 @@ use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
+use rocketchat_api::user::UserStatus;
 use rocketchat_api::{Client, Error, Events, Realtime, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
@@ -119,6 +120,7 @@ async fn run_checks(session: &Session) {
         Err(_) => None,
     };
     check_avatars(session, &me.username, group.as_ref()).await;
+    check_presence(session).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
@@ -127,6 +129,26 @@ async fn run_checks(session: &Session) {
         // The realtime check does the writes itself, watching them arrive.
         (_, true) => check_realtime(session, &me.username, write).await,
         (false, false) => {}
+    }
+}
+
+/// Everyone's statuses, as counts: who is online is nobody else's business.
+async fn check_presence(session: &Session) {
+    match session.presence().await {
+        Ok(users) => {
+            let count = |status| users.iter().filter(|u| u.status == status).count();
+            println!(
+                "GET /api/v1/users.presence → {} users: {} online, {} away, {} busy, \
+                 {} offline, {} unknown status",
+                users.len(),
+                count(UserStatus::Online),
+                count(UserStatus::Away),
+                count(UserStatus::Busy),
+                count(UserStatus::Offline),
+                count(UserStatus::Unknown),
+            );
+        }
+        Err(error) => println!("GET /api/v1/users.presence → {}", describe(&error)),
     }
 }
 
@@ -197,6 +219,10 @@ async fn check_realtime(session: &Session, username: &str, write: bool) {
     match realtime.subscribe_room_list().await {
         Ok(()) => println!("subscribe to room list → ok"),
         Err(error) => println!("subscribe to room list → {}", describe(&error)),
+    }
+    match realtime.subscribe_presence().await {
+        Ok(()) => println!("subscribe to presence → ok"),
+        Err(error) => println!("subscribe to presence → {}", describe(&error)),
     }
 
     let room = if write {
@@ -311,6 +337,8 @@ async fn print_events(mut events: Events, started: Instant, own_room: Option<Str
                     .unwrap_or("none".into())
             ),
             Event::RoomRemoved { .. } => println!("  {at:>5.1?} room removed"),
+            // The status, not whose it is.
+            Event::UserStatus(p) => println!("  {at:>5.1?} someone's status: {:?}", p.status),
             Event::Raw(text) => {
                 // Only where it came from: its content may be private.
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();

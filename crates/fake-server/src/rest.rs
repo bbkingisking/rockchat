@@ -37,6 +37,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/chat.update", post(update_message))
         .route("/api/v1/chat.delete", post(delete_message))
         .route("/api/v1/subscriptions.read", post(mark_read))
+        .route("/api/v1/users.presence", get(presence))
         .route("/websocket", get(crate::ws::websocket))
         .route("/avatar/{username}", get(user_avatar))
         .route("/avatar/room/{room_id}", get(room_avatar))
@@ -144,6 +145,19 @@ async fn logout(State(world): State<Shared>, headers: HeaderMap) -> Response {
 
 async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
     with_auth(&world, &headers, |world| ok(world.user_json(0)))
+}
+
+async fn presence(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        let users: Vec<Value> = world
+            .users
+            .iter()
+            // As the real server: only those who are around.
+            .filter(|u| u.status != "offline")
+            .map(|u| json!({ "_id": u.id, "username": u.username, "name": u.name, "status": u.status }))
+            .collect();
+        ok(json!({ "users": users, "full": true }))
+    })
 }
 
 async fn subscriptions(State(world): State<Shared>, headers: HeaderMap) -> Response {

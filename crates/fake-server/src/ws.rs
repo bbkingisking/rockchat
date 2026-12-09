@@ -176,6 +176,7 @@ fn allowed(world: &Shared, stream: &str, event: &str) -> bool {
         "stream-notify-user" => {
             event == format!("{me}/subscriptions-changed") || event == format!("{me}/rooms-changed")
         }
+        "stream-notify-logged" => event == "user-status",
         _ => false,
     }
 }

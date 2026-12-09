@@ -18,7 +18,7 @@ use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
 };
 use crate::server::ServerInfo;
-use crate::user::User;
+use crate::user::{Presence, PresenceResponse, User};
 
 /// A connection to one Rocket.Chat server.
 ///
@@ -106,6 +106,16 @@ impl Session {
     /// The logged-in user. Also a cheap way to check that the credentials still work.
     pub async fn me(&self) -> Result<User, Error> {
         send(self.authenticate(self.client.get("/api/v1/me"))).await
+    }
+
+    /// Users' statuses (online, away, busy). Servers list only users who are
+    /// around: anyone missing is offline. Keep up with changes through
+    /// [`crate::Realtime::subscribe_presence`]. Empty if the server has
+    /// presence turned off.
+    pub async fn presence(&self) -> Result<Vec<Presence>, Error> {
+        let response: PresenceResponse =
+            send(self.authenticate(self.client.get("/api/v1/users.presence"))).await?;
+        Ok(response.users)
     }
 
     /// Every room the user belongs to, hidden ones included (see

@@ -19,7 +19,12 @@ pub struct User {
     pub id: String,
     pub username: String,
     pub name: String,
+    /// "online", "away", "busy" or "offline".
+    pub status: &'static str,
 }
+
+/// The statuses there are, by the number realtime events use for each.
+pub const STATUSES: [&str; 4] = ["offline", "online", "away", "busy"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -246,6 +251,25 @@ impl World {
             event_name,
             args,
         });
+    }
+
+    /// Someone's status changes (the `status` command), and everyone hears.
+    pub fn set_status(&mut self, username: &str, status: &str) -> Result<String, String> {
+        let Some(code) = STATUSES.iter().position(|&s| s == status) else {
+            return Err(format!(
+                "no status {status:?}; one of {}",
+                STATUSES.join(", ")
+            ));
+        };
+        let Some(user) = self.users.iter_mut().find(|u| u.username == username) else {
+            return Err(format!("nobody called {username:?}"));
+        };
+        user.status = STATUSES[code];
+        // As the docs show it: the fields inside another list.
+        let args = json!([[user.id, user.username, code, ""]]);
+        let what = format!("{username} is {status}");
+        self.announce("stream-notify-logged", "user-status".to_owned(), args);
+        Ok(what)
     }
 
     pub fn mark_read(&mut self, room_id: &str) {
@@ -475,6 +499,7 @@ pub fn generate() -> World {
         id,
         username: USERNAME.to_owned(),
         name: "Test User".to_owned(),
+        status: "online",
     });
     for i in 0..40 {
         let first = FIRST_NAMES[i % FIRST_NAMES.len()];
@@ -484,6 +509,14 @@ pub fn generate() -> World {
             id,
             username: format!("{}.{}", first.to_lowercase(), i),
             name: format!("{first} {last}"),
+            // A mix, without the dice: rolling them here would change the
+            // rest of the world.
+            status: match i % 6 {
+                0 | 1 => "online",
+                2 => "away",
+                3 => "busy",
+                _ => "offline",
+            },
         });
     }
 
