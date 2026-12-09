@@ -125,6 +125,7 @@ async fn run_checks(session: &Session) {
     check_avatars(session, &me.username, group.as_ref()).await;
     check_presence(session).await;
     check_my_status(session).await;
+    check_public_settings(session.client()).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
@@ -137,6 +138,24 @@ async fn run_checks(session: &Session) {
 }
 
 /// Everyone's statuses, as counts: who is online is nobody else's business.
+/// The server's name, address, logo and icon, as anyone can read them.
+async fn check_public_settings(client: &Client) {
+    let ids = ["Site_Name", "Site_Url", "Assets_logo", "Assets_favicon"];
+    match client.public_settings(&ids).await {
+        Ok(settings) => {
+            println!(
+                "GET /api/v1/settings.public → {} of {} asked for",
+                settings.len(),
+                ids.len()
+            );
+            for setting in settings {
+                println!("  {} = {}", setting.id, setting.value);
+            }
+        }
+        Err(error) => println!("GET /api/v1/settings.public → {}", describe(&error)),
+    }
+}
+
 async fn check_my_status(session: &Session) {
     match session.my_status().await {
         Ok(status) => println!("GET /api/v1/users.getStatus → {status:?}"),

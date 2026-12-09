@@ -38,6 +38,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/chat.delete", post(delete_message))
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
+        .route("/api/v1/settings.public", get(public_settings))
         .route("/api/v1/users.getStatus", get(my_status))
         .route("/api/v1/users.setStatus", post(set_my_status))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
@@ -154,6 +155,37 @@ async fn logout(State(world): State<Shared>, headers: HeaderMap) -> Response {
 
 async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
     with_auth(&world, &headers, |world| ok(world.user_json(0)))
+}
+
+/// Settings anyone may read, without logging in; `_id` picks some
+/// (comma-separated), as on servers since 7.0. Shaped like the real
+/// server's: an admin-set name, and a logo and icon left as they came.
+async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response {
+    let address = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .map(|host| format!("http://{host}"))
+        .unwrap_or_default();
+    let all = [
+        ("Site_Name", json!("Pretend Chat")),
+        ("Site_Url", json!(address)),
+        (
+            "Assets_logo",
+            json!({ "defaultUrl": "images/logo/logo.svg" }),
+        ),
+        (
+            "Assets_favicon",
+            json!({ "defaultUrl": "images/logo/icon.svg" }),
+        ),
+    ];
+    let wanted: Option<Vec<&str>> = params.get("_id").map(|ids| ids.split(',').collect());
+    let settings: Vec<Value> = all
+        .iter()
+        .filter(|(id, _)| wanted.as_ref().is_none_or(|wanted| wanted.contains(id)))
+        .map(|(id, value)| json!({ "_id": id, "value": value }))
+        .collect();
+    let count = settings.len();
+    ok(json!({ "settings": settings, "count": count, "offset": 0, "total": count }))
 }
 
 /// Your own status.

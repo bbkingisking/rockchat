@@ -279,6 +279,28 @@ impl Cache {
         });
     }
 
+    /// The server's name, as last fetched.
+    pub fn site_name(&self) -> Option<String> {
+        self.with("read the server's name", |db| {
+            db.query_row(
+                "SELECT value FROM stored WHERE key = 'site_name'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn save_site_name(&self, name: &str) {
+        self.with("save the server's name", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO stored (key, value) VALUES ('site_name', ?1)",
+                [name],
+            )
+            .map(drop)
+        });
+    }
+
     // Messages.
 
     pub fn stored_room(&self, room_id: &str) -> StoredRoom {

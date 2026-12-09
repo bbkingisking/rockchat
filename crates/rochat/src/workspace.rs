@@ -187,6 +187,9 @@ pub struct Workspace {
     /// What the finder lists for what's typed, best first.
     found: Vec<RoomEntry>,
     _open_cache: Option<Task<()>>,
+    /// The server's name as its admin set it, for the top bar.
+    site_name: Option<String>,
+    _load_site_name: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
     _log_out: Option<Task<()>>,
@@ -226,13 +229,44 @@ impl Workspace {
             finder: None,
             found: Vec::new(),
             _open_cache: None,
+            site_name: None,
+            _load_site_name: None,
             _load_rooms: None,
             _load_presence: None,
             _log_out: None,
         };
         this.load_rooms(cx);
         this._open_cache = Some(this.open_cache(cx));
+        this.load_site_name(cx);
         this
+    }
+
+    /// The server's name, which anyone may read. Kept in the cache, so the
+    /// top bar has it at once next time.
+    fn load_site_name(&mut self, cx: &mut Context<Self>) {
+        let client = self.session.client().clone();
+        self._load_site_name = Some(cx.spawn(async move |this, cx| {
+            let result =
+                tokio_bridge::run(async move { client.public_settings(&["Site_Name"]).await })
+                    .await;
+            let name = match result {
+                Ok(settings) => settings
+                    .into_iter()
+                    .find_map(|setting| setting.value.as_str().map(str::to_owned)),
+                Err(error) => {
+                    log::warn!("couldn't fetch the server's name: {error}");
+                    return;
+                }
+            };
+            log::debug!("the server's name: {name:?}");
+            _ = this.update(cx, |this, cx| {
+                if let Some(name) = name {
+                    this.cache.save_site_name(&name);
+                    this.site_name = Some(name);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Opens the cache off the main thread (unlocking it takes a moment),
@@ -248,6 +282,15 @@ impl Workspace {
             _ = this.update(cx, |this, cx| match opened {
                 Ok(opened) => {
                     this.cache.set(opened);
+                    // Fetched already: keep it for next time. If not, the
+                    // stored one until it comes.
+                    match &this.site_name {
+                        Some(name) => this.cache.save_site_name(name),
+                        None => {
+                            this.site_name = this.cache.site_name();
+                            cx.notify();
+                        }
+                    }
                     if let Rooms::Loading = this.rooms
                         && let Some(rooms) = this.cache.room_list()
                     {
@@ -787,12 +830,7 @@ impl Workspace {
             .child(SidebarMenu::new().children(items));
 
         // The server's name on top, in a bar as tall as the open room's.
-        let server = self.session.client().server();
-        let server = server
-            .split_once("://")
-            .map_or(server, |(_, host)| host)
-            .trim_end_matches('/')
-            .to_owned();
+        let server = top_bar_name(self.site_name.as_deref(), self.session.client().server());
         let top_bar = div()
             .w(SIDEBAR_WIDTH)
             .h(TOP_BAR_HEIGHT)
@@ -1119,6 +1157,23 @@ fn news_dot(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// What the sidebar's top bar calls the server: the name its admin set, or
+/// its address (without `https://`) if there's none, or it's still the
+/// default, which says less than the address.
+fn top_bar_name(site_name: Option<&str>, address: &str) -> String {
+    let name = site_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "Rocket.Chat");
+    match name {
+        Some(name) => name.to_owned(),
+        None => address
+            .split_once("://")
+            .map_or(address, |(_, host)| host)
+            .trim_end_matches('/')
+            .to_owned(),
+    }
+}
+
 /// The statuses you can choose, as Rocket.Chat names them.
 const STATUSES: [(UserStatus, &str); 4] = [
     (UserStatus::Online, "Online"),
@@ -1291,6 +1346,19 @@ fn settings_form(settings: &Settings, cx: &App) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_server_is_called_by_its_name() {
+        use super::top_bar_name;
+        let address = "https://chat.example.com/";
+        assert_eq!(top_bar_name(Some("Example Chat"), address), "Example Chat");
+        assert_eq!(
+            top_bar_name(Some("Rocket.Chat"), address),
+            "chat.example.com"
+        );
+        assert_eq!(top_bar_name(Some("  "), address), "chat.example.com");
+        assert_eq!(top_bar_name(None, address), "chat.example.com");
+    }
+
     #[test]
     fn key_bindings_parse() {
         assert!(!super::key_bindings().is_empty());

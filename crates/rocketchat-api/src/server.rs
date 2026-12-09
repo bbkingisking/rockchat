@@ -1,6 +1,7 @@
 //! Information about the server itself.
 
 use serde::Deserialize;
+use serde_json::Value;
 
 /// The answer of `GET /api/info`, which needs no login. Not in the official docs;
 /// Ruqola uses it to read the server version.
@@ -8,6 +9,23 @@ use serde::Deserialize;
 pub struct ServerInfo {
     /// e.g. "7.10.0".
     pub version: String,
+}
+
+/// One of the settings anyone may read, from [`crate::Client::public_settings`].
+/// Their values are of many shapes: text, numbers, flags, or objects (an
+/// uploaded logo is `{"url": ..., "defaultUrl": ...}`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PublicSetting {
+    /// e.g. `Site_Name`.
+    #[serde(rename = "_id")]
+    pub id: String,
+    #[serde(default)]
+    pub value: Value,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PublicSettingsResponse {
+    pub settings: Vec<PublicSetting>,
 }
 
 #[cfg(test)]

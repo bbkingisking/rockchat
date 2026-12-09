@@ -19,7 +19,7 @@ use crate::message::{HistoryResponse, Message, MessageChanges, MessageResponse, 
 use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
 };
-use crate::server::ServerInfo;
+use crate::server::{PublicSetting, PublicSettingsResponse, ServerInfo};
 use crate::user::{Presence, PresenceResponse, User, UserStatus};
 
 /// A connection to one Rocket.Chat server.
@@ -68,6 +68,21 @@ impl Client {
     /// really points at a Rocket.Chat server.
     pub async fn server_info(&self) -> Result<ServerInfo, Error> {
         send(self.get("/api/info")).await
+    }
+
+    /// Some of the settings anyone may read, by ID (e.g. `Site_Name`, the
+    /// server's name as its admin set it). Needs no login. Only those asked
+    /// for are returned, even from a server too old (before 7.0) to filter.
+    pub async fn public_settings(&self, ids: &[&str]) -> Result<Vec<PublicSetting>, Error> {
+        let request = self
+            .get("/api/v1/settings.public")
+            .query(&[("_id", ids.join(","))]);
+        let response: PublicSettingsResponse = send(request).await?;
+        Ok(response
+            .settings
+            .into_iter()
+            .filter(|setting| ids.contains(&setting.id.as_str()))
+            .collect())
     }
 
     /// An authenticated session, from a login or from a personal access token.
