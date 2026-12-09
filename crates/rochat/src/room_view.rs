@@ -1,5 +1,5 @@
 //! The open room: its messages, newest at the bottom, older ones fetched
-//! as you scroll up, new ones arriving live.
+//! as you scroll up, new ones arriving live; and the box to write in.
 
 use std::rc::Rc;
 
@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -69,6 +70,17 @@ enum Following {
     Failed(SharedString),
 }
 
+/// The message being sent from the composer, if any.
+enum Outbox {
+    Idle,
+    /// One at a time keeps messages in the order they were written.
+    Sending {
+        _task: Task<()>,
+    },
+    /// The text went back into the composer; this says why.
+    Failed(SharedString),
+}
+
 pub struct RoomView {
     session: Session,
     room: RoomEntry,
@@ -80,6 +92,11 @@ pub struct RoomView {
     /// scrolled to. Bottom-aligned, so it starts at the newest message.
     /// Row 0 says what's above (`Older`); row `i` is message `i - 1`.
     list: ListState,
+    /// Where you write. Grows with the text; Enter sends, Shift+Enter
+    /// starts a new line.
+    composer: Entity<TextareaState>,
+    outbox: Outbox,
+    _composer_events: Subscription,
 }
 
 impl RoomView {
@@ -87,6 +104,7 @@ impl RoomView {
         session: Session,
         realtime: Option<Realtime>,
         room: RoomEntry,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Bottom, px(500.));
@@ -112,6 +130,21 @@ impl RoomView {
             },
             None => Following::Off,
         };
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+                .placeholder(format!("Message {}", room.name()))
+        });
+        let _composer_events = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
+            // Shift+Enter is a new line; the textarea inserts it itself.
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                this.send(window, cx);
+            }
+        });
+        // Ready to type as soon as the room opens.
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+
         Self {
             session,
             room,
@@ -119,7 +152,92 @@ impl RoomView {
             following,
             messages,
             list,
+            composer,
+            outbox: Outbox::Idle,
+            _composer_events,
         }
+    }
+
+    /// Sends what's in the composer, and empties it. If sending fails, the
+    /// text goes back in (unless something new was typed meanwhile).
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Outbox::Sending { .. } = self.outbox {
+            return;
+        }
+        let text = self.composer.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.set_value("", window, cx));
+
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let sent = text.clone();
+            let result =
+                tokio_bridge::run(async move { session.send(&room_id, &sent).await }).await;
+
+            _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(message) => {
+                        this.outbox = Outbox::Idle;
+                        // Realtime brings it too; whichever is second replaces the first.
+                        this.on_message(message, cx);
+                    }
+                    Err(error) => {
+                        this.outbox = Outbox::Failed(format!("Couldn't send: {error}").into());
+                        if this.composer.read(cx).value().is_empty() {
+                            this.composer
+                                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.outbox = Outbox::Sending { _task: task };
+        cx.notify();
+    }
+
+    /// The box at the bottom: floats on the room, a step lighter, like Cinny's.
+    fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let problem = match &self.outbox {
+            Outbox::Failed(error) => Some(error.clone()),
+            Outbox::Idle | Outbox::Sending { .. } => None,
+        };
+        div()
+            .flex_none()
+            .px_4()
+            .pb_4()
+            .children(
+                problem.map(|error| div().pb_1().text_sm().text_color(theme.danger).child(error)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_1()
+                    .p_1()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(theme.input)
+                    .rounded(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Textarea::new(&self.composer).appearance(false)),
+                    )
+                    .child(
+                        Button::new("send")
+                            .ghost()
+                            .icon(IconName::SendHorizontal)
+                            .loading(matches!(self.outbox, Outbox::Sending { .. }))
+                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                    ),
+            )
     }
 
     /// Asks the server for this room's messages as they happen; they come
@@ -388,6 +506,7 @@ impl Render for RoomView {
             .flex_col()
             .child(header)
             .child(body)
+            .child(self.composer(cx))
     }
 }
 

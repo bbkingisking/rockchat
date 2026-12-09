@@ -201,7 +201,7 @@ impl Workspace {
     }
 
     /// Opens `room` on the right, unless it's open already.
-    fn open(&mut self, room: RoomEntry, cx: &mut Context<Self>) {
+    fn open(&mut self, room: RoomEntry, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_id(cx).as_deref() == Some(room.id()) {
             return;
         }
@@ -212,7 +212,7 @@ impl Workspace {
         };
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
-        self.open = Some(cx.new(|cx| RoomView::new(session, realtime, room, cx)));
+        self.open = Some(cx.new(|cx| RoomView::new(session, realtime, room, window, cx)));
         cx.notify();
     }
 
@@ -354,7 +354,7 @@ impl Workspace {
             .when(news && unread == 0, |item| {
                 item.suffix(|_, cx| news_dot(cx))
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.open(entry.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(entry.clone(), window, cx)))
     }
 
     /// A word on the realtime connection, unless all is well.
