@@ -29,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::room_list::RoomEntry;
 
 /// Bump when what's stored changes shape: an older file is then emptied.
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 const SCHEMA: &str = "
     CREATE TABLE stored (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -50,6 +50,13 @@ const SCHEMA: &str = "
         content_type TEXT NOT NULL,
         bytes BLOB NOT NULL,
         fetched_at INTEGER NOT NULL
+    );
+    CREATE TABLE pictures (
+        url TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL,
+        bytes BLOB NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL
     );
 ";
 
@@ -75,6 +82,14 @@ pub struct StoredRoom {
 }
 
 /// A stored picture.
+/// An attachment's picture as its bubble shows it (already shrunk).
+pub struct StoredPicture {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct StoredAvatar {
     pub content_type: String,
     pub bytes: Vec<u8>,
@@ -128,16 +143,33 @@ fn connect(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
     }
     // Fails here if the key is wrong: everything is encrypted, even this.
     let version: i32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    // Version 2 only shrank pictures: forget the old ones, keep the rest.
-    if version == 1 {
-        log::debug!("cache: dropping pictures stored before they were shrunk");
-        connection.execute_batch("DELETE FROM avatars;")?;
+    // An older layout: step by step to this one, keeping what's stored.
+    if (1..SCHEMA_VERSION).contains(&version) {
+        if version < 2 {
+            // Avatars are shrunk since: forget the old ones.
+            log::debug!("cache: dropping pictures stored before they were shrunk");
+            connection.execute_batch("DELETE FROM avatars;")?;
+        }
+        if version < 3 {
+            log::debug!("cache: adding room for attachments' pictures");
+            connection.execute_batch(
+                "CREATE TABLE pictures (
+                    url TEXT PRIMARY KEY,
+                    content_type TEXT NOT NULL,
+                    bytes BLOB NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL
+                );",
+            )?;
+        }
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if version != SCHEMA_VERSION {
-        log::debug!("cache: new file (or older layout {version}), setting it up");
+        // New, or from a newer rochat: start afresh.
+        log::debug!("cache: new file (or unknown layout {version}), setting it up");
         connection.execute_batch(
             "DROP TABLE IF EXISTS stored; DROP TABLE IF EXISTS messages;
-             DROP TABLE IF EXISTS rooms; DROP TABLE IF EXISTS avatars;",
+             DROP TABLE IF EXISTS rooms; DROP TABLE IF EXISTS avatars;
+             DROP TABLE IF EXISTS pictures;",
         )?;
         connection.execute_batch(SCHEMA)?;
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -444,6 +476,44 @@ impl Cache {
         })
     }
 
+    /// An attachment's picture, by its URL. Uploads never change, so a
+    /// stored one is good for ever.
+    pub fn picture(&self, url: &str) -> Option<StoredPicture> {
+        self.with("read an attachment's picture", |db| {
+            db.query_row(
+                "SELECT content_type, bytes, width, height FROM pictures WHERE url = ?1",
+                [url],
+                |row| {
+                    Ok(StoredPicture {
+                        content_type: row.get(0)?,
+                        bytes: row.get(1)?,
+                        width: row.get(2)?,
+                        height: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub fn save_picture(&self, url: &str, picture: &StoredPicture) {
+        log::debug!("cache: storing a picture, {} bytes", picture.bytes.len());
+        self.with("save an attachment's picture", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO pictures (url, content_type, bytes, width, height)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    url,
+                    picture.content_type,
+                    picture.bytes,
+                    picture.width,
+                    picture.height
+                ],
+            )
+            .map(drop)
+        });
+    }
+
     pub fn save_avatar(&self, username: &str, content_type: &str, bytes: &[u8]) {
         self.with("save a picture", |db| {
             db.execute(
@@ -596,6 +666,57 @@ mod tests {
         connect(&path.0, &Key::Passphrase("token-one")).unwrap();
         assert!(connect(&path.0, &Key::Passphrase("token-two")).is_err());
         assert!(connect(&path.0, &Key::Passphrase("token-one")).is_ok());
+    }
+
+    #[test]
+    fn pictures_are_kept_by_url() {
+        let (cache, _file) = cache();
+        assert!(cache.picture("/file-upload/a/x.png").is_none());
+        let picture = StoredPicture {
+            content_type: "image/png".into(),
+            bytes: vec![1, 2, 3],
+            width: 320,
+            height: 200,
+        };
+        cache.save_picture("/file-upload/a/x.png", &picture);
+        let stored = cache.picture("/file-upload/a/x.png").unwrap();
+        assert_eq!(
+            (
+                stored.content_type.as_str(),
+                stored.bytes,
+                stored.width,
+                stored.height
+            ),
+            ("image/png", vec![1, 2, 3], 320, 200)
+        );
+        assert!(cache.picture("/file-upload/b/x.png").is_none());
+    }
+
+    #[test]
+    fn older_layouts_keep_what_they_can() {
+        let path = tempfile_path::TempPath::new();
+        let key = "00".repeat(32);
+        // A version-2 file with a stored room list.
+        {
+            let connection = connect(&path.0, &Key::Raw(&key)).unwrap();
+            connection
+                .execute_batch(
+                    "DROP TABLE pictures; PRAGMA user_version = 2;
+                     INSERT INTO stored (key, value) VALUES ('kept', 'yes');",
+                )
+                .unwrap();
+        }
+        let connection = connect(&path.0, &Key::Raw(&key)).unwrap();
+        let kept: String = connection
+            .query_row("SELECT value FROM stored WHERE key = 'kept'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept, "yes");
+        let pictures: i64 = connection
+            .query_row("SELECT COUNT(*) FROM pictures", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(pictures, 0);
     }
 
     #[test]

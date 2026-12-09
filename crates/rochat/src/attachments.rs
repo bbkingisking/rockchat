@@ -20,7 +20,7 @@ use rocketchat_api::Session;
 use rocketchat_api::attachment::{self, Attachment, File};
 use rocketchat_api::message::Message;
 
-use crate::cache::{self, Cache};
+use crate::cache::{self, Cache, StoredPicture};
 use crate::tokio_bridge;
 use crate::uploads::human_size;
 
@@ -60,6 +60,33 @@ pub struct Prepared {
     height: u32,
 }
 
+impl Prepared {
+    fn to_stored(&self) -> StoredPicture {
+        StoredPicture {
+            content_type: self.image.format.mime_type().to_owned(),
+            bytes: self.image.bytes.clone(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    /// `None` for a kind of picture this rochat doesn't draw.
+    fn from_stored(stored: StoredPicture) -> Option<Self> {
+        let format = match stored.content_type.as_str() {
+            "image/png" => ImageFormat::Png,
+            "image/jpeg" => ImageFormat::Jpeg,
+            "image/gif" => ImageFormat::Gif,
+            "image/webp" => ImageFormat::Webp,
+            _ => return None,
+        };
+        Some(Self {
+            image: Arc::new(Image::from_bytes(format, stored.bytes)),
+            width: stored.width,
+            height: stored.height,
+        })
+    }
+}
+
 impl Attachments {
     pub fn new(session: Session, cache: Rc<Cache>) -> Self {
         Self {
@@ -84,10 +111,17 @@ impl Attachments {
                     continue;
                 };
                 let url = image.file.url;
-                if !self.pictures.contains_key(&url) {
-                    let task = self.fetch(url.clone(), cx);
-                    self.pictures.insert(url, Picture::Loading { _task: task });
+                if self.pictures.contains_key(&url) {
+                    continue;
                 }
+                // Uploads never change: a stored copy is as good as new.
+                if let Some(stored) = self.cache.picture(&url).and_then(Prepared::from_stored) {
+                    log::debug!("picture {url}: from the cache");
+                    self.pictures.insert(url, Picture::Loaded(stored));
+                    continue;
+                }
+                let task = self.fetch(url.clone(), cx);
+                self.pictures.insert(url, Picture::Loading { _task: task });
             }
         }
     }
@@ -115,6 +149,9 @@ impl Attachments {
                 }
             };
             _ = this.update(cx, |this, cx| {
+                if let Some(prepared) = &prepared {
+                    this.cache.save_picture(&url, &prepared.to_stored());
+                }
                 let picture = prepared.map_or(Picture::Failed, Picture::Loaded);
                 this.pictures.insert(url, picture);
                 cx.notify();
