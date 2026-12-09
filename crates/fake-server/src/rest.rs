@@ -38,6 +38,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/chat.delete", post(delete_message))
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
+        .route("/api/v1/users.getStatus", get(my_status))
+        .route("/api/v1/users.setStatus", post(set_my_status))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
         .route("/api/v1/rooms.media/{rid}", post(upload_media))
         .route(
@@ -152,6 +154,32 @@ async fn logout(State(world): State<Shared>, headers: HeaderMap) -> Response {
 
 async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
     with_auth(&world, &headers, |world| ok(world.user_json(0)))
+}
+
+/// Your own status.
+async fn my_status(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        let me = world.me();
+        ok(json!({ "_id": me.id, "status": me.status, "connectionStatus": "online" }))
+    })
+}
+
+/// Sets your own status, and everyone hears, as with the `status` command.
+async fn set_my_status(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let Some(status) = body["status"].as_str() else {
+            return bad_request("The 'status' or 'message' param is required");
+        };
+        let me = world.me().username.clone();
+        match world.set_status(&me, status) {
+            Ok(_) => ok(json!({})),
+            Err(problem) => bad_request(&problem),
+        }
+    })
 }
 
 async fn presence(State(world): State<Shared>, headers: HeaderMap) -> Response {

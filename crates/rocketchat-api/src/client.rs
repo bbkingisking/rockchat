@@ -7,6 +7,7 @@
 
 use jiff::Timestamp;
 use reqwest::{RequestBuilder, Response};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
@@ -19,7 +20,7 @@ use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
 };
 use crate::server::ServerInfo;
-use crate::user::{Presence, PresenceResponse, User};
+use crate::user::{Presence, PresenceResponse, User, UserStatus};
 
 /// A connection to one Rocket.Chat server.
 ///
@@ -113,6 +114,30 @@ impl Session {
     /// around: anyone missing is offline. Keep up with changes through
     /// [`crate::Realtime::subscribe_presence`]. Empty if the server has
     /// presence turned off.
+    /// Your own status, as you set it (the server may still show you as
+    /// offline while nothing of yours is connected).
+    pub async fn my_status(&self) -> Result<UserStatus, Error> {
+        #[derive(Deserialize)]
+        struct StatusResponse {
+            status: UserStatus,
+        }
+        let response: StatusResponse =
+            send(self.authenticate(self.client.get("/api/v1/users.getStatus"))).await?;
+        Ok(response.status)
+    }
+
+    /// Sets your own status. Offline ("invisible") may be refused: servers
+    /// can switch it off.
+    pub async fn set_status(&self, status: UserStatus) -> Result<(), Error> {
+        let status = status.as_str().ok_or(Error::UnknownStatus)?;
+        let request = self
+            .client
+            .post("/api/v1/users.setStatus")
+            .json(&json!({ "status": status }));
+        send_raw(self.authenticate(request)).await?;
+        Ok(())
+    }
+
     pub async fn presence(&self) -> Result<Vec<Presence>, Error> {
         let response: PresenceResponse =
             send(self.authenticate(self.client.get("/api/v1/users.presence"))).await?;

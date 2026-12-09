@@ -57,6 +57,10 @@ pub enum Error {
     #[error("not a URL on this server: {0}")]
     ForeignUrl(String),
 
+    /// [`crate::user::UserStatus::Unknown`] can't be set: it isn't a status.
+    #[error("can't set an unknown status")]
+    UnknownStatus,
+
     /// This library can't do that for this kind of room, e.g. fetch the
     /// history of a livechat room, which uses a different API.
     #[error("not supported for {0:?} rooms")]

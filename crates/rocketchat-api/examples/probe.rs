@@ -124,6 +124,7 @@ async fn run_checks(session: &Session) {
     };
     check_avatars(session, &me.username, group.as_ref()).await;
     check_presence(session).await;
+    check_my_status(session).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
@@ -136,6 +137,26 @@ async fn run_checks(session: &Session) {
 }
 
 /// Everyone's statuses, as counts: who is online is nobody else's business.
+async fn check_my_status(session: &Session) {
+    match session.my_status().await {
+        Ok(status) => println!("GET /api/v1/users.getStatus → {status:?}"),
+        Err(error) => println!("GET /api/v1/users.getStatus → {}", describe(&error)),
+    }
+}
+
+/// Sets your status to what it already is: accepted, and nothing changes
+/// for anyone watching.
+async fn check_set_status(session: &Session) {
+    let status = match session.my_status().await {
+        Ok(UserStatus::Unknown) | Err(_) => return,
+        Ok(status) => status,
+    };
+    match session.set_status(status).await {
+        Ok(()) => println!("set your status to {status:?} again → ok"),
+        Err(error) => println!("set your status to {status:?} again → {}", describe(&error)),
+    }
+}
+
 async fn check_presence(session: &Session) {
     match session.presence().await {
         Ok(users) => {
@@ -409,6 +430,7 @@ async fn check_writes(session: &Session, username: &str) {
     print_latest(session, &room, &sent.id, "history after delete").await;
 
     check_upload(session, &room).await;
+    check_set_status(session).await;
 
     let before = last_seen(session, &room.id).await;
     match session.mark_read(&room.id).await {

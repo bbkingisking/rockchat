@@ -29,6 +29,17 @@ pub enum UserStatus {
 }
 
 impl UserStatus {
+    /// The name the REST API uses; `None` for [`UserStatus::Unknown`].
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            UserStatus::Online => Some("online"),
+            UserStatus::Away => Some("away"),
+            UserStatus::Busy => Some("busy"),
+            UserStatus::Offline => Some("offline"),
+            UserStatus::Unknown => None,
+        }
+    }
+
     /// From the number realtime events use: 0 offline, 1 online, 2 away, 3 busy.
     pub fn from_code(code: u64) -> Self {
         match code {
