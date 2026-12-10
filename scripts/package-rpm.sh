@@ -1,14 +1,17 @@
 #!/bin/sh
 # Builds rockchat for this Linux machine and packages it as an RPM (Fedora and
-# the like): the binary, a .desktop entry, and the icon.
+# the like): the binary, a .desktop entry, and the icon. The same stripped
+# binary is also put on its own in a .tar.gz, for other distributions.
 #
 #   scripts/package-rpm.sh
 #
-# Needs rpmbuild (dnf install rpm-build). The .rpm ends up in target/rpm/.
+# Needs rpmbuild (dnf install rpm-build). The .rpm and the .tar.gz end up in
+# target/rpm/.
 set -eu
 
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rockchat/Cargo.toml | head -1)
+ARCH=$(uname -m)
 TOP="$PWD/target/rpm"
 
 echo "==> building rockchat $VERSION (release)"
@@ -26,4 +29,6 @@ rpmbuild -bb \
     --define "version $VERSION" \
     crates/rockchat/linux/rockchat.spec
 find "$TOP/RPMS" -name '*.rpm' -exec mv {} "$TOP/" \;
-echo "==> done: $(ls "$TOP"/*.rpm)"
+# A tarball rather than the bare file, so it keeps its executable bit.
+tar -czf "$TOP/rockchat-$VERSION-linux-$ARCH.tar.gz" -C "$TOP/SOURCES" rockchat
+echo "==> done: $(ls "$TOP"/*.rpm "$TOP"/*.tar.gz)"

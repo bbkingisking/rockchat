@@ -1,7 +1,7 @@
-# Builds rockchat's packages: a macOS .dmg (Apple silicon only) and
-# a Fedora RPM for 64-bit ARM. Run it by hand from the Actions tab (the
-# packages are kept with the run), or push a tag like v0.1.0 to also attach
-# them to a GitHub release.
+# Builds rockchat's packages: a macOS .dmg (Apple silicon only), and for
+# Linux on x86_64 and 64-bit ARM a Fedora RPM plus the plain binary (.tar.gz).
+# Run it by hand from the Actions tab (the packages are kept with the run), or
+# push a tag like v0.1.0 to also attach them to a GitHub release.
 name: Release
 
 on:
@@ -33,15 +33,22 @@ jobs:
           path: target/bundle/*.dmg
           if-no-files-found: error
 
-  fedora:
-    name: Fedora RPM (aarch64)
-    runs-on: ubuntu-24.04-arm
+  linux:
+    name: Linux RPM + binary (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     container: fedora:42
     steps:
       - name: Install build tools and libraries
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            git gcc gcc-c++ clang cmake make perl pkgconf-pkg-config rpm-build \
+            git gcc gcc-c++ clang cmake make perl pkgconf-pkg-config rpm-build tar gzip \
             fontconfig-devel freetype-devel wayland-devel \
             libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel \
             openssl-devel vulkan-loader-devel alsa-lib-devel
@@ -51,18 +58,22 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
+      # One build: the stripped binary goes into the RPM and, on its own,
+      # into a .tar.gz.
       - name: Build and package
         run: scripts/package-rpm.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: rockchat-fedora-aarch64
-          path: target/rpm/*.rpm
+          name: rockchat-linux-${{ matrix.arch }}
+          path: |
+            target/rpm/*.rpm
+            target/rpm/*.tar.gz
           if-no-files-found: error
 
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, fedora]
+    needs: [macos, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
