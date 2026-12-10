@@ -424,6 +424,21 @@ impl Session {
         Ok(())
     }
 
+    /// Adds (`on`) or takes back your reaction to a message. `emoji` is a
+    /// short name, with or without its colons (`thumbsup`, `:thumbsup:`),
+    /// and must exist: an ordinary emoji's JoyPixels name, or a custom one's.
+    /// Setting what's already set changes nothing.
+    pub async fn react(&self, message_id: &str, emoji: &str, on: bool) -> Result<(), Error> {
+        let request = self.client.post("/api/v1/chat.react").json(&json!({
+            "messageId": message_id,
+            "emoji": emoji,
+            "shouldReact": on,
+        }));
+        // Only success matters: the body is just `{"success": true}`.
+        send_raw(self.authenticate(request)).await?;
+        Ok(())
+    }
+
     /// Channels in the server's directory whose name matches `text` (all
     /// of them if it's empty), at most `count`, the most members first.
     pub async fn find_channels(
