@@ -1831,6 +1831,7 @@ impl RoomView {
                 edits: overrides.clone(),
             };
             dialog
+                .font(crate::fonts::ui(cx))
                 .title(server_name.clone())
                 .w(px(420.))
                 .min_h_0()

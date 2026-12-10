@@ -588,6 +588,7 @@ fn show_full(
         let drawn = full.map(|p| p.image).or_else(|| preview(&image));
         let caption = image.file.title.clone().unwrap_or_default();
         dialog
+            .font(crate::fonts::ui(cx))
             .close_button(false)
             .w(px(shown_width + 32.))
             .content(move |content, _, cx| {

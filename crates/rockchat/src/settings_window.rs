@@ -824,6 +824,7 @@ impl Render for SettingsWindow {
         }
         div()
             .size_full()
+            .font(crate::fonts::ui(cx))
             .flex()
             .overflow_hidden()
             .bg(cx.theme().background)

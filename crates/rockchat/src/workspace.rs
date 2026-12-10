@@ -1205,10 +1205,11 @@ impl Workspace {
         state.update(cx, |state, cx| state.set_query("", window, cx));
         let this = cx.entity().downgrade();
         // Built again on every frame the dialog shows, from what's found now.
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let state = state.clone();
             let this = this.clone();
             dialog
+                .font(crate::fonts::ui(cx))
                 .close_button(false)
                 .p_0()
                 // Dialogs are at least 6 rem tall; the finder fits its rows,
@@ -1623,27 +1624,31 @@ impl Workspace {
     fn show_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.open_dialog(cx, |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
-            dialog.title("Vim mode").w(px(420.)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pb_2()
-                    .children(VIM_KEYS.iter().map(|(keys, what)| {
-                        div()
-                            .flex()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .w(px(120.))
-                                    .flex_none()
-                                    .font_family("monospace")
-                                    .text_sm()
-                                    .child(*keys),
-                            )
-                            .child(div().text_sm().text_color(muted).child(*what))
-                    })),
-            )
+            dialog
+                .font(crate::fonts::ui(cx))
+                .title("Vim mode")
+                .w(px(420.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pb_2()
+                        .children(VIM_KEYS.iter().map(|(keys, what)| {
+                            div()
+                                .flex()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .font_family("monospace")
+                                        .text_sm()
+                                        .child(*keys),
+                                )
+                                .child(div().text_sm().text_color(muted).child(*what))
+                        })),
+                )
         });
     }
 
