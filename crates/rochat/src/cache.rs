@@ -276,6 +276,28 @@ impl Cache {
         });
     }
 
+    /// The room open when the app was last used.
+    pub fn last_room(&self) -> Option<String> {
+        self.with("read the last room", |db| {
+            db.query_row(
+                "SELECT value FROM stored WHERE key = 'last_room'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn save_last_room(&self, room_id: &str) {
+        self.with("save the last room", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO stored (key, value) VALUES ('last_room', ?1)",
+                [room_id],
+            )
+            .map(drop)
+        });
+    }
+
     /// The server's name, as last fetched.
     pub fn site_name(&self) -> Option<String> {
         self.with("read the server's name", |db| {

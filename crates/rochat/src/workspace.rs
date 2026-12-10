@@ -411,7 +411,7 @@ impl Workspace {
             _log_out: None,
         };
         this.load_rooms(cx);
-        this._open_cache = Some(this.open_cache(cx));
+        this._open_cache = Some(this.open_cache(window, cx));
         this.load_site_name(cx);
         this.emoji.update(cx, |emoji, cx| emoji.load(cx));
         this
@@ -447,15 +447,15 @@ impl Workspace {
 
     /// Opens the cache off the main thread (unlocking it takes a moment),
     /// then shows the stored room list if the fresh one isn't in yet.
-    fn open_cache(&self, cx: &mut Context<Self>) -> Task<()> {
+    fn open_cache(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let server = self.session.client().server().to_owned();
         let user_id = self.user.id.clone();
         let token = self.session.credentials().auth_token.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let opened = cx
                 .background_spawn(async move { cache::open(&server, &user_id, &token) })
                 .await;
-            _ = this.update(cx, |this, cx| match opened {
+            _ = this.update_in(cx, |this, window, cx| match opened {
                 Ok(opened) => {
                     this.cache.set(opened);
                     this.emoji.update(cx, |emoji, cx| emoji.use_stored(cx));
@@ -468,7 +468,8 @@ impl Workspace {
                             cx.notify();
                         }
                     }
-                    if let Rooms::Loading = this.rooms
+                    // Also over a failed fetch (e.g. offline): stale beats nothing.
+                    if let Rooms::Loading | Rooms::Failed(_) = this.rooms
                         && let Some(rooms) = this.cache.room_list()
                     {
                         log::debug!(
@@ -478,6 +479,7 @@ impl Workspace {
                         this.rooms = Rooms::Loaded(rooms);
                         cx.notify();
                     }
+                    this.reopen_last_room(window, cx);
                 }
                 Err(error) => log::warn!("no cache this time: {error}"),
             });
@@ -802,6 +804,9 @@ impl Workspace {
         if self.open_id(cx).as_deref() == Some(room.id()) {
             return;
         }
+        if !preview {
+            self.cache.save_last_room(room.id());
+        }
         let session = self.session.clone();
         let realtime = match &self.live {
             Live::Connected { realtime, .. } => Some(realtime.clone()),
@@ -828,6 +833,27 @@ impl Workspace {
         }));
         self.show_presence_in_header(cx);
         cx.notify();
+    }
+
+    /// Opens the room that was open last time, if it's still in the list
+    /// and nothing's open yet.
+    fn reopen_last_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_some() {
+            return;
+        }
+        let Some(room_id) = self.cache.last_room() else {
+            return;
+        };
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return;
+        };
+        match rooms.iter().find(|room| room.id() == room_id) {
+            Some(room) => {
+                log::debug!("reopening the last room, {}", room.subscription.name);
+                self.open(room.clone(), window, cx);
+            }
+            None => log::debug!("the last room isn't in the list any more"),
+        }
     }
 
     /// The server, as the top bar calls it.

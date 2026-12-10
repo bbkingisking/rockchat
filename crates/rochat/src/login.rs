@@ -148,6 +148,22 @@ impl Login {
                 },
             };
 
+            // Saved with whose it is: straight in, with what's cached. The
+            // workspace's first requests check the session; if the server
+            // refuses it, it sends us back here.
+            let key = server.clone();
+            if let Ok(Some(saved)) = cx
+                .background_spawn(async move { SavedSession::load(&key) })
+                .await
+                && let Some(user) = saved.user.clone()
+                && let Ok(client) = Client::new(server.clone())
+            {
+                log::debug!("login: opening {server}'s saved session straight away, checked as it loads");
+                let session = client.session(saved.credentials());
+                _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
+                return;
+            }
+
             match resume(server.clone(), cx).await {
                 Ok(Some((session, user))) => {
                     _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
@@ -230,6 +246,16 @@ impl Login {
             if let Ok((client, _)) = &result {
                 match resume(client.server().to_owned(), cx).await {
                     Ok(Some((session, user))) => {
+                        // Chosen here: the one to open next time too (a fresh
+                        // login notes it when saving; resuming must say so).
+                        let server = client.server().to_owned();
+                        log::debug!("login: resumed the saved session for {server}; it's the last server now");
+                        if let Err(error) = cx
+                            .background_spawn(async move { SavedSession::remember_last(&server) })
+                            .await
+                        {
+                            log::warn!("login: couldn't note the last server: {error}");
+                        }
                         _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
                         return;
                     }
@@ -313,7 +339,7 @@ impl Login {
             // Save for next launch *before* announcing the login: whoever hears
             // `LoggedIn` may drop this view, which would cancel a save still running.
             let session = client.session(login.credentials());
-            let saved = SavedSession::from_session(&session);
+            let saved = SavedSession::from_session(&session, &login.me);
             let notice = match cx.background_spawn(async move { saved.save() }).await {
                 Ok(()) => None,
                 Err(error) => Some(format!("Couldn't save the login for next time: {error}")),
@@ -411,7 +437,16 @@ async fn resume(
     .await;
 
     match result {
-        Ok(found) => Ok(Some(found)),
+        Ok((session, user)) => {
+            // Keep whose it is too (older saves lack it): next launch opens at once.
+            if saved.user.as_ref() != Some(&user) {
+                let resaved = SavedSession::from_session(&session, &user);
+                if let Err(error) = cx.background_spawn(async move { resaved.save() }).await {
+                    log::warn!("login: couldn't update the saved session: {error}");
+                }
+            }
+            Ok(Some((session, user)))
+        }
         // Logged out elsewhere, expired, or revoked: forget it.
         Err(error) if error.is_logged_out() => {
             _ = cx
@@ -513,7 +548,11 @@ impl Render for Login {
 
             // While checking: just a message. If the check failed (busy is over),
             // the error shows below, with a way to retry or to log in afresh.
-            Stage::Restoring if self.busy => Label::new("Signing in…").into_any_element(),
+            Stage::Restoring if self.busy => div()
+                .flex()
+                .justify_center()
+                .child(Label::new("Signing in…"))
+                .into_any_element(),
             Stage::Restoring => div()
                 .flex()
                 .gap_2()

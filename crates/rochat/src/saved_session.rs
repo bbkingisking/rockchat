@@ -11,6 +11,7 @@
 use keyring::Entry;
 use rocketchat_api::Session;
 use rocketchat_api::auth::Credentials;
+use rocketchat_api::user::User;
 use serde::{Deserialize, Serialize};
 
 /// Shown in Keychain Access as "rochat". Each entry's account is a server's
@@ -21,7 +22,8 @@ const LAST_SERVER: &str = "last-server";
 /// Where older versions kept their single session; moved on first use.
 const OLD_SINGLE_SESSION: &str = "session";
 
-/// What we save: enough to make authenticated requests without logging in again.
+/// What we save: enough to make authenticated requests without logging in
+/// again, and whose they are, to open the app before the server answers.
 ///
 /// No `Debug`, because it holds the auth token.
 #[derive(Serialize, Deserialize)]
@@ -29,15 +31,19 @@ pub struct SavedSession {
     pub server: String,
     pub user_id: String,
     pub auth_token: String,
+    /// Who's logged in, as last seen. Missing in sessions saved before it was kept.
+    #[serde(default)]
+    pub user: Option<User>,
 }
 
 impl SavedSession {
-    pub fn from_session(session: &Session) -> Self {
+    pub fn from_session(session: &Session, user: &User) -> Self {
         let credentials = session.credentials();
         Self {
             server: session.client().server().to_owned(),
             user_id: credentials.user_id.clone(),
             auth_token: credentials.auth_token.clone(),
+            user: Some(user.clone()),
         }
     }
 
@@ -63,6 +69,11 @@ impl SavedSession {
         let json = serde_json::to_string(self).expect("strings always serialize");
         Entry::new(SERVICE, &self.server)?.set_password(&json)?;
         Entry::new(SERVICE, LAST_SERVER)?.set_password(&self.server)
+    }
+
+    /// Notes `server` as the last one used, so the app opens it next time.
+    pub fn remember_last(server: &str) -> keyring::Result<()> {
+        Entry::new(SERVICE, LAST_SERVER)?.set_password(server)
     }
 
     /// Removes the saved session for `server`. Nothing saved is fine too.
