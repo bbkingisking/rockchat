@@ -202,6 +202,9 @@ pub struct SettingsWindow {
     /// What's typed in the search, lowercase and trimmed.
     query: String,
     workspace: WeakEntity<Workspace>,
+    /// The window's own focus, given at opening: keys reach it (Escape
+    /// closes) before anything inside is clicked.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -250,7 +253,10 @@ impl SettingsWindow {
             let logo = entity.read(cx).server_logo().clone();
             subscriptions.push(cx.observe(&logo, |_, _, cx| cx.notify()));
         }
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         Self {
+            focus,
             page,
             search,
             query: String::new(),
@@ -823,6 +829,17 @@ impl Render for SettingsWindow {
             self.page = Page::Appearance;
         }
         div()
+            .track_focus(&self.focus)
+            // Escape closes it, as a floating window (it floats on tiling
+            // compositors) is expected to; caught on its way in, before the
+            // search field gets it.
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() {
+                    log::debug!("settings window: Escape closes it");
+                    window.remove_window();
+                }
+            }))
             .size_full()
             .flex()
             .overflow_hidden()
