@@ -1,4 +1,4 @@
-# Builds rochat's packages: a macOS .dmg (Apple silicon and Intel in one) and
+# Builds rochat's packages: a macOS .dmg (Apple silicon only) and
 # a Fedora RPM for 64-bit ARM. Run it by hand from the Actions tab (the
 # packages are kept with the run), or push a tag like v0.1.0 to also attach
 # them to a GitHub release.
@@ -18,16 +18,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      # The runner is an Apple silicon Mac: a native build is an arm64 one.
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Install the icon renderer
         run: brew install librsvg
       # No certificate here: signed ad hoc. macOS asks once before opening
       # a downloaded copy (right-click → Open).
       - name: Build the app and the .dmg
-        run: scripts/bundle-macos.sh --dmg --universal
+        run: scripts/bundle-macos.sh --dmg
       - uses: actions/upload-artifact@v4
         with:
           name: rochat-macos

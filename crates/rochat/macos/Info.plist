@@ -25,6 +25,10 @@
     <string>public.app-category.social-networking</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <key>LSArchitecturePriority</key>
+    <array>
+        <string>arm64</string>
+    </array>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

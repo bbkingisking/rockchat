@@ -1,10 +1,10 @@
 #!/bin/sh
 # Wraps a release build of rochat into rochat.app, and optionally a .dmg.
 #
-#   scripts/bundle-macos.sh [--dmg] [--universal]
+#   scripts/bundle-macos.sh [--dmg]
 #
-# The app ends up in target/bundle/rochat.app (the .dmg next to it).
-# --universal builds for Apple silicon and Intel and joins the two.
+# The app ends up in target/bundle/rochat.app (the .dmg next to it). It's
+# for Apple silicon Macs only, built on one.
 #
 # The icon is made here from crates/rochat/assets/icon.svg, with rsvg-convert
 # (brew install librsvg) or Inkscape, whichever is installed. Without that
@@ -19,11 +19,9 @@ set -eu
 
 cd "$(dirname "$0")/.."
 DMG=no
-UNIVERSAL=no
 for arg in "$@"; do
     case "$arg" in
         --dmg) DMG=yes ;;
-        --universal) UNIVERSAL=yes ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -34,18 +32,12 @@ APP="$OUT/rochat.app"
 SIGN_IDENTITY="${SIGN_IDENTITY:-rochat dev}"
 
 echo "==> building rochat $VERSION (release)"
-if [ "$UNIVERSAL" = yes ]; then
-    rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
-    cargo build --release -p rochat --target aarch64-apple-darwin
-    cargo build --release -p rochat --target x86_64-apple-darwin
-    BIN="$OUT/rochat-universal"
-    mkdir -p "$OUT"
-    lipo -create -output "$BIN" \
-        target/aarch64-apple-darwin/release/rochat target/x86_64-apple-darwin/release/rochat
-else
-    cargo build --release -p rochat
-    BIN=target/release/rochat
+if [ "$(uname -m)" != arm64 ]; then
+    echo "rochat's Mac app is for Apple silicon: build it on one" >&2
+    exit 1
 fi
+cargo build --release -p rochat
+BIN=target/release/rochat
 
 echo "==> assembling $APP"
 rm -rf "$APP"
