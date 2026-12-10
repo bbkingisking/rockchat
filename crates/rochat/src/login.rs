@@ -340,7 +340,10 @@ impl Login {
 
             // Save for next launch *before* announcing the login: whoever hears
             // `LoggedIn` may drop this view, which would cancel a save still running.
-            log::debug!("login: logged in as {}; saving the session", login.me.username);
+            log::debug!(
+                "login: logged in as {}; saving the session",
+                login.me.username
+            );
             let session = client.session(login.credentials());
             let saved = SavedSession::from_session(&session, &login.me);
             let notice = match cx.background_spawn(async move { saved.save() }).await {

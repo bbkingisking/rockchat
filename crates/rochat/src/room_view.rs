@@ -2410,11 +2410,7 @@ fn bubble_row(
         });
 
     // ...or at three quarters of the room, when that's narrower.
-    let bubble = div()
-        .flex()
-        .max_w(relative(0.75))
-        .min_w_0()
-        .child(bubble);
+    let bubble = div().flex().max_w(relative(0.75)).min_w_0().child(bubble);
 
     let row = div()
         .group("message")

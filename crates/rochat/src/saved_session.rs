@@ -1,32 +1,45 @@
-//! Remembering logged-in sessions between launches, in the OS's secure storage:
-//! the macOS Keychain, or the Secret Service (GNOME Keyring, KWallet, ...) on Linux.
+//! Remembering logged-in sessions between launches: in the macOS Keychain;
+//! elsewhere in a file only you can read (`~/.local/share/rochat/sessions.json`,
+//! mode 0600), or, built with the `secret-service` feature, in the Secret
+//! Service (GNOME Keyring, KeePassXC, ...).
+//!
+//! The file, as quill and others do: the Secret Service is often missing,
+//! locked with no way to unlock it, or taken over by something else on a
+//! minimal desktop. It keeps the sessions from other users of the machine,
+//! though not from programs running as you.
 //!
 //! One session per server, so switching servers (e.g. to a test server and
 //! back) doesn't mean logging in again. Plus a note of the server used last,
 //! to restore at launch.
 //!
 //! Every function here can block, e.g. while macOS asks the user for permission,
-//! so call them off the main thread (`cx.background_spawn`). Off macOS each
-//! call also gives up after [`PATIENCE`]: a Secret Service that wants to show
-//! an unlock prompt it has no way to show (a minimal desktop) never answers.
+//! so call them off the main thread (`cx.background_spawn`).
 
-use keyring::Entry;
 use rocketchat_api::Session;
 use rocketchat_api::auth::Credentials;
 use rocketchat_api::user::User;
 use serde::{Deserialize, Serialize};
 
-/// Shown in Keychain Access as "rochat". Each entry's account is a server's
-/// URL, or one of the names below.
-const SERVICE: &str = "rochat";
-/// The URL of the server used last.
+#[cfg(not(any(target_os = "macos", feature = "secret-service")))]
+use file_store::{read, remove, write};
+#[cfg(any(target_os = "macos", feature = "secret-service"))]
+use keyring_store::{read, remove, write};
+
+/// Each entry's account is a server's URL, or this: where the URL of the
+/// server used last is kept.
 const LAST_SERVER: &str = "last-server";
-/// Where older versions kept their single session; moved on first use.
-const OLD_SINGLE_SESSION: &str = "session";
-/// How long a Secret Service call may take before it counts as failed: time
-/// enough to type a password into an unlock prompt.
-#[cfg(not(target_os = "macos"))]
-const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Why the saved sessions couldn't be read or written.
+#[derive(Debug)]
+pub struct StoreError(String);
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// What we save: enough to make authenticated requests without logging in
 /// again, and whose they are, to open the app before the server answers.
@@ -37,7 +50,7 @@ pub struct SavedSession {
     pub server: String,
     pub user_id: String,
     pub auth_token: String,
-    /// Who's logged in, as last seen. Missing in sessions saved before it was kept.
+    /// Who's logged in, as last seen.
     #[serde(default)]
     pub user: Option<User>,
 }
@@ -62,7 +75,7 @@ impl SavedSession {
 
     /// The saved session for `server`, or `None` if there is none (or it's
     /// unreadable garbage). `server` as [`rocketchat_api::Client::server`] gives it.
-    pub fn load(server: &str) -> keyring::Result<Option<Self>> {
+    pub fn load(server: &str) -> Result<Option<Self>> {
         match read(server)? {
             Some(json) => Ok(serde_json::from_str(&json).ok()),
             None => Ok(None),
@@ -70,7 +83,7 @@ impl SavedSession {
     }
 
     /// Saves this session for its server, and notes the server as the last one used.
-    pub fn save(&self) -> keyring::Result<()> {
+    pub fn save(&self) -> Result<()> {
         // Serializing a struct of strings can't fail.
         let json = serde_json::to_string(self).expect("strings always serialize");
         log::debug!("saved session: saving the one for {}", self.server);
@@ -81,81 +94,182 @@ impl SavedSession {
     }
 
     /// Notes `server` as the last one used, so the app opens it next time.
-    pub fn remember_last(server: &str) -> keyring::Result<()> {
+    pub fn remember_last(server: &str) -> Result<()> {
         write(LAST_SERVER, server.to_owned())
     }
 
     /// Removes the saved session for `server`. Nothing saved is fine too.
-    pub fn delete(server: &str) -> keyring::Result<()> {
+    pub fn delete(server: &str) -> Result<()> {
         remove(server)
     }
 
     /// The server used last, if any.
-    pub fn last_server() -> keyring::Result<Option<String>> {
-        if let Some(server) = read(LAST_SERVER)? {
-            return Ok(Some(server));
-        }
-        // Not saved by this version yet: move an older version's single
-        // session to its per-server place, so nobody has to log in again.
-        let Some(json) = read(OLD_SINGLE_SESSION)? else {
-            return Ok(None);
-        };
-        let Ok(old) = serde_json::from_str::<SavedSession>(&json) else {
-            remove(OLD_SINGLE_SESSION)?;
-            return Ok(None);
-        };
-        old.save()?;
-        remove(OLD_SINGLE_SESSION)?;
-        Ok(Some(old.server))
+    pub fn last_server() -> Result<Option<String>> {
+        read(LAST_SERVER)
     }
 }
 
-/// An entry's secret, or `None` if there's no such entry.
-fn read(account: &str) -> keyring::Result<Option<String>> {
-    let account = account.to_owned();
-    in_time(move || match Entry::new(SERVICE, &account)?.get_password() {
-        Ok(secret) => Ok(Some(secret)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(error),
-    })
+/// The Keychain on macOS; the Secret Service elsewhere (the feature).
+#[cfg(any(target_os = "macos", feature = "secret-service"))]
+mod keyring_store {
+    use super::{Result, StoreError};
+    use keyring::Entry;
+
+    /// Shown in Keychain Access as "rochat".
+    const SERVICE: &str = "rochat";
+
+    /// How long a Secret Service call may take before it counts as failed:
+    /// one that wants an unlock prompt it can't show never answers. Time
+    /// enough to type a password into a prompt that does show.
+    #[cfg(not(target_os = "macos"))]
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn failed(error: keyring::Error) -> StoreError {
+        StoreError(error.to_string())
+    }
+
+    /// An entry's secret, or `None` if there's no such entry.
+    pub fn read(account: &str) -> Result<Option<String>> {
+        let account = account.to_owned();
+        in_time(
+            move || match Entry::new(SERVICE, &account)?.get_password() {
+                Ok(secret) => Ok(Some(secret)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(error) => Err(error),
+            },
+        )
+    }
+
+    /// Sets an entry's secret, making the entry if need be.
+    pub fn write(account: &str, secret: String) -> Result<()> {
+        let account = account.to_owned();
+        in_time(move || Entry::new(SERVICE, &account)?.set_password(&secret))
+    }
+
+    /// Deletes an entry. Nothing there is fine too.
+    pub fn remove(account: &str) -> Result<()> {
+        let account = account.to_owned();
+        in_time(
+            move || match Entry::new(SERVICE, &account)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(error) => Err(error),
+            },
+        )
+    }
+
+    /// Runs one call. On macOS as it is: the Keychain answers, if only after
+    /// its permission prompt. Elsewhere on a thread of its own, given up on
+    /// after [`PATIENCE`] (the thread is left to finish, or not, by itself).
+    #[cfg(target_os = "macos")]
+    fn in_time<T>(call: impl FnOnce() -> keyring::Result<T>) -> Result<T> {
+        call().map_err(failed)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn in_time<T: Send + 'static>(
+        call: impl FnOnce() -> keyring::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || _ = answer.send(call()));
+        match answered.recv_timeout(PATIENCE) {
+            Ok(result) => result.map_err(failed),
+            Err(_) => {
+                log::warn!(
+                    "saved session: the Secret Service didn't answer in {} s",
+                    PATIENCE.as_secs()
+                );
+                Err(StoreError(
+                    "the Secret Service didn't answer (is a keyring running and unlocked?)".into(),
+                ))
+            }
+        }
+    }
 }
 
-/// Sets an entry's secret, making the entry if need be.
-fn write(account: &str, secret: String) -> keyring::Result<()> {
-    let account = account.to_owned();
-    in_time(move || Entry::new(SERVICE, &account)?.set_password(&secret))
-}
+/// A JSON file of account → secret, readable and writable by you only.
+#[cfg(not(any(target_os = "macos", feature = "secret-service")))]
+mod file_store {
+    use super::{Result, StoreError};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
 
-/// Deletes an entry. Nothing there is fine too.
-fn remove(account: &str) -> keyring::Result<()> {
-    let account = account.to_owned();
-    in_time(move || match Entry::new(SERVICE, &account)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(error),
-    })
-}
+    /// One read-change-write at a time, within the app.
+    static LOCK: Mutex<()> = Mutex::new(());
 
-/// Runs one storage call. On macOS as it is: the Keychain answers, if only
-/// after its permission prompt. Elsewhere on a thread of its own, given up on
-/// after [`PATIENCE`] (the thread is left to finish, or not, by itself).
-#[cfg(target_os = "macos")]
-fn in_time<T>(call: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
-    call()
-}
+    /// `~/.local/share/rochat/sessions.json`: data, not settings, so it
+    /// doesn't travel with a synced `~/.config`.
+    fn path() -> Result<PathBuf> {
+        dirs::data_dir()
+            .map(|dir| dir.join("rochat").join("sessions.json"))
+            .ok_or_else(|| StoreError("there's no folder for rochat's data".into()))
+    }
 
-#[cfg(not(target_os = "macos"))]
-fn in_time<T: Send + 'static>(
-    call: impl FnOnce() -> keyring::Result<T> + Send + 'static,
-) -> keyring::Result<T> {
-    let (answer, answered) = std::sync::mpsc::channel();
-    std::thread::spawn(move || _ = answer.send(call()));
-    answered.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-        log::warn!(
-            "saved session: the Secret Service didn't answer in {} s (is it running, and unlocked?)",
-            PATIENCE.as_secs()
-        );
-        Err(keyring::Error::NoStorageAccess(
-            "the Secret Service didn't answer (is a keyring running and unlocked?)".into(),
-        ))
-    })
+    fn load() -> Result<BTreeMap<String, String>> {
+        let path = path()?;
+        match std::fs::read(&path) {
+            // Garbage counts as nothing saved: logging in again mends it.
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(StoreError(format!(
+                "couldn't read {}: {error}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Writes the whole file anew: to a temporary file made 0600 from the
+    /// start (in a 0700 folder), then moved over the old one.
+    fn store(entries: &BTreeMap<String, String>) -> Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+
+        let path = path()?;
+        let failed = |error: std::io::Error| {
+            StoreError(format!("couldn't write {}: {error}", path.display()))
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(failed)?;
+        }
+        let temporary = path.with_extension("json.new");
+        let json = serde_json::to_vec_pretty(entries).expect("strings always serialize");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(failed)?;
+        file.write_all(&json).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        std::fs::rename(&temporary, &path).map_err(failed)
+    }
+
+    /// An entry's secret, or `None` if there's no such entry.
+    pub fn read(account: &str) -> Result<Option<String>> {
+        let _held = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(load()?.remove(account))
+    }
+
+    /// Sets an entry's secret, making the entry if need be.
+    pub fn write(account: &str, secret: String) -> Result<()> {
+        let _held = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut entries = load()?;
+        entries.insert(account.to_owned(), secret);
+        store(&entries)
+    }
+
+    /// Deletes an entry. Nothing there is fine too.
+    pub fn remove(account: &str) -> Result<()> {
+        let _held = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut entries = load()?;
+        if entries.remove(account).is_some() {
+            store(&entries)?;
+        }
+        Ok(())
+    }
 }

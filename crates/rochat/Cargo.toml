@@ -10,7 +10,6 @@ env_logger = "0.11.13"
 gpui-kit = "0.13.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
 jiff = { version = "1.1.0", features = ["serde"] }
-keyring = "4.2.0"
 log = "0.4.35"
 logo = { path = "../logo" }
 reqwest = "0.13.5"
@@ -21,8 +20,19 @@ serde-saphyr = "3"
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 
-# For the Dock icon's badge, which GPUI doesn't offer (already in the build, via GPUI).
+[features]
+# Off macOS, keep saved logins in the Secret Service (GNOME Keyring,
+# KeePassXC, ...) instead of a file only you can read. See saved_session.rs.
+secret-service = ["dep:keyring"]
+
+# Off macOS, only with the secret-service feature.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = { version = "4.2.0", optional = true }
+
+# The Keychain, for saved logins; and for the Dock icon's badge, which GPUI
+# doesn't offer (already in the build, via GPUI).
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = "4.2.0"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
