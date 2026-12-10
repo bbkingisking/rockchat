@@ -23,6 +23,11 @@
     <string>6.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.social-networking</string>
+    <!-- Every file the app writes is quarantined, as a browser's downloads are:
+         an attachment opened from a chat (say, a .terminal or .app) then gets
+         Gatekeeper's check instead of running unasked. -->
+    <key>LSFileQuarantineEnabled</key>
+    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
     <key>LSArchitecturePriority</key>
