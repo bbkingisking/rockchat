@@ -44,7 +44,7 @@ use crate::notification::Notification;
 use crate::room::{Room, Subscription};
 use crate::user::Presence;
 
-/// How long to wait for the handshake, login, or an answer.
+/// How long to wait for connecting (with the handshake and login), or an answer.
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The server pings every 30 seconds; hearing nothing for this long means
 /// the connection is dead, even if the network hasn't said so.
@@ -259,19 +259,23 @@ struct Server {
 }
 
 impl Server {
-    /// Connects, says hello, and logs in. Returns the socket and the user's ID.
+    /// Connects, says hello, and logs in, all within [`TIMEOUT`]. Returns
+    /// the socket and the user's ID.
     async fn open(&self) -> Result<(Socket, String), Error> {
-        let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
-            &self.url,
-            None,
-            false,
-            Some(tls_connector()?),
-        )
-        .await?;
-        let user_id = tokio::time::timeout(TIMEOUT, self.greet(&mut socket))
+        let open = async {
+            let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
+                &self.url,
+                None,
+                false,
+                Some(tls_connector()?),
+            )
+            .await?;
+            let user_id = self.greet(&mut socket).await?;
+            Ok((socket, user_id))
+        };
+        tokio::time::timeout(TIMEOUT, open)
             .await
-            .map_err(|_| Error::Timeout)??;
-        Ok((socket, user_id))
+            .map_err(|_| Error::Timeout)?
     }
 
     /// The handshake, then the login, before the task takes over the socket.

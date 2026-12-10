@@ -5,6 +5,8 @@
 //!
 //! Keeping them separate means an authenticated call without credentials can't compile.
 
+use std::time::Duration;
+
 use jiff::Timestamp;
 use reqwest::{RequestBuilder, Response};
 use serde::Deserialize;
@@ -51,6 +53,8 @@ impl Client {
                 // A stable User-Agent matters: the server trusts a device for a while after
                 // a 2FA check, recognizing it partly by this header.
                 .user_agent(concat!("rocketchat-api/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(CONNECT_TIMEOUT)
+                .timeout(REQUEST_TIMEOUT)
         };
         let http = builder().redirect(same_server_redirects()).build()?;
         let files = builder().build()?;
@@ -120,9 +124,21 @@ impl Client {
     }
 
     fn get_file(&self, path: &str) -> RequestBuilder {
-        self.files.get(format!("{}{path}", self.server))
+        self.files
+            .get(format!("{}{path}", self.server))
+            .timeout(FILE_TIMEOUT)
     }
 }
+
+/// How long to wait for a connection to the server.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long an API request may take, from connecting to the last byte of
+/// the answer.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a file upload or download may take: files can be big.
+const FILE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Follows redirects (up to 10, as reqwest does by default) only while they
 /// stay on the same scheme, host and port as the request.
@@ -339,7 +355,11 @@ impl Session {
             .mime_str(content_type)?;
         let form = reqwest::multipart::Form::new().part("file", file);
         let path = format!("/api/v1/rooms.media/{}", avatar::encode(room_id));
-        let request = self.client.post(&path).multipart(form);
+        let request = self
+            .client
+            .post(&path)
+            .multipart(form)
+            .timeout(FILE_TIMEOUT);
         let response: UploadResponse = send(self.authenticate(request)).await?;
         Ok(response.file)
     }
