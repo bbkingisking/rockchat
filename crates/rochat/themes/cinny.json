@@ -53,7 +53,7 @@
         "scrollbar.background": "#00000000",
         "scrollbar.thumb.background": "#BBBBBB",
         "base.red": "#9D0F0F",
-        "base.green": "#017343",
+        "base.green": "#047857",
         "base.yellow": "#864300"
       }
     },
@@ -108,7 +108,7 @@
         "scrollbar.background": "#00000000",
         "scrollbar.thumb.background": "#595959",
         "base.red": "#E69D9D",
-        "base.green": "#85E0BA",
+        "base.green": "#34D399",
         "base.yellow": "#E3BA91"
       }
     }
