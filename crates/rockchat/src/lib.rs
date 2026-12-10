@@ -17,6 +17,7 @@ mod overrides;
 mod paths;
 mod presence;
 mod previews;
+mod reactions;
 mod room_list;
 mod room_view;
 mod saved_session;

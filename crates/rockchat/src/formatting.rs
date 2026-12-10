@@ -442,7 +442,7 @@ fn word(id: &ElementId, index: usize, range: Range<usize>, flat: &Flat, look: &L
 
 /// A custom emoji's picture, `size` each way; an empty space while it
 /// loads. One that moves loops.
-fn emoji_picture(id: String, picture: Option<EmojiPicture>, size: Rems) -> AnyElement {
+pub fn emoji_picture(id: String, picture: Option<EmojiPicture>, size: Rems) -> AnyElement {
     let Some(picture) = picture else {
         return div().flex_none().size(size).into_any_element();
     };

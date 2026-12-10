@@ -1,7 +1,7 @@
 //! The open room: its messages, newest at the bottom, older ones fetched
 //! as you scroll up, new ones arriving live; and the box to write in.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +32,7 @@ use crate::emoji::CustomEmojis;
 use crate::formatting;
 use crate::overrides::{Overrides, Subject};
 use crate::previews::Previews;
+use crate::reactions;
 use crate::room_list::RoomEntry;
 use crate::scrolling;
 use crate::settings::Settings;
@@ -215,6 +216,8 @@ pub struct RoomView {
     picture_error: Option<String>,
     /// The signed-in user, whose own messages don't need reading.
     my_id: String,
+    /// And their username: reactions list who reacted by username.
+    my_username: String,
     reading: Reading,
     room: RoomEntry,
     /// For a DM: whether the other person is online, which turns the
@@ -281,6 +284,7 @@ impl RoomView {
         emoji: Entity<CustomEmojis>,
         previews: Entity<Previews>,
         my_id: String,
+        my_username: String,
         room: RoomEntry,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -399,6 +403,7 @@ impl RoomView {
             attachments,
             _attachments_arrive,
             my_id,
+            my_username,
             reading: Reading::Idle,
             room,
             online: false,
@@ -1025,6 +1030,8 @@ impl RoomView {
             .iter()
             .filter_map(Message::markup)
             .flat_map(|blocks| formatting::emoji_codes(&blocks))
+            // And those reacted with.
+            .chain(messages.iter().flat_map(reactions::custom_codes))
             .collect();
         self.emoji.update(cx, |emoji, cx| emoji.want(codes, cx));
         let pictures: Vec<String> = messages
@@ -1306,6 +1313,65 @@ impl RoomView {
                     log::warn!("couldn't delete a message: {error}");
                     window.push_notification(format!("Couldn't delete it: {error}"), cx);
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Adds your reaction `emoji` (a short name, no colons) to a message,
+    /// or takes it back if it's there. Shown at once; if the server refuses,
+    /// put back as it was, with a notice.
+    pub fn toggle_reaction(
+        &mut self,
+        message_id: String,
+        emoji: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = format!(":{emoji}:");
+        let Some(mut message) = self
+            .loaded()
+            .and_then(|messages| messages.iter().rev().find(|m| m.id == message_id))
+            .cloned()
+        else {
+            return;
+        };
+        let me = self.my_username.clone();
+        let on = !message
+            .reactions
+            .iter()
+            .any(|r| r.emoji == name && r.by(&me));
+        log::debug!(
+            "room {}: {} {name} on a message",
+            self.room.name(),
+            if on { "reacting with" } else { "taking back" }
+        );
+        reactions::set(&mut message, &name, &me, on);
+        self.apply(message);
+        cx.notify();
+
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (id, code) = (message_id.clone(), emoji.clone());
+            let result =
+                tokio_bridge::run(async move { session.react(&id, &code, on).await }).await;
+            let Err(error) = result else {
+                // Realtime brings the server's own copy, which replaces ours.
+                return;
+            };
+            log::warn!("couldn't react with {name}: {error}");
+            _ = this.update_in(cx, |this, window, cx| {
+                // Undo just this change, keeping anything that came since.
+                let current = this
+                    .loaded()
+                    .and_then(|messages| messages.iter().rev().find(|m| m.id == message_id))
+                    .cloned();
+                if let Some(mut message) = current {
+                    reactions::set(&mut message, &name, &me, !on);
+                    this.apply(message);
+                    cx.notify();
+                }
+                window.push_notification(format!("Couldn't react: {error}"), cx);
             });
         })
         .detach();
@@ -2065,6 +2131,25 @@ impl RoomView {
         let emoji = self.emoji.clone();
         let previews = self.previews.clone();
         let my_id = self.my_id.clone();
+        let my_username = self.my_username.clone();
+        // Display names for reactions' usernames: those who wrote here, by
+        // your names for them if you gave any. Only if anything has reactions.
+        let people: Rc<HashMap<String, String>> =
+            Rc::new(if messages.iter().any(|m| !m.reactions.is_empty()) {
+                let overrides = self.overrides.read(cx);
+                messages
+                    .iter()
+                    .map(|m| {
+                        let name = overrides
+                            .person_name(&m.author.id)
+                            .unwrap_or(timeline::author_name(m))
+                            .to_owned();
+                        (m.author.username.clone(), name)
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            });
         let flash = self.flash.clone();
         // Vim mode's cursor, in normal mode only.
         let cursor = self.vim.filter(|normal| *normal).and(self.cursor.clone());
@@ -2098,9 +2183,18 @@ impl RoomView {
                         .as_ref()
                         .filter(|(id, _)| *id == message.id)
                         .map_or(0., |(_, offset)| *offset);
+                    let reacted = reactions::chips(
+                        message,
+                        &my_username,
+                        &people,
+                        emoji.read(cx),
+                        this.clone(),
+                        cx,
+                    );
                     let row = bubble_row(
                         message,
                         answers,
+                        reacted,
                         flash.as_deref() == Some(message.id.as_str())
                             || cursor.as_deref() == Some(message.id.as_str()),
                         previous,
@@ -2481,11 +2575,13 @@ fn parent_quote(
 /// One message as a chat bubble: yours on the right, others' on the left
 /// beside their avatar. A group's first bubble has a tail pointing at its
 /// author, and, in rooms with several people, their name. Hovering shows
-/// the time beside the bubble.
+/// the time beside the bubble. Reactions go on their own line under it,
+/// lined up with the bubble's edge, so the avatar and tail stay at its foot.
 #[allow(clippy::too_many_arguments)]
 fn bubble_row(
     message: &Message,
     answers: Option<AnyElement>,
+    reactions: Option<AnyElement>,
     flash: bool,
     previous: Option<&Message>,
     next: Option<&Message>,
@@ -2721,7 +2817,25 @@ fn bubble_row(
                     .child(time)
             }
         });
-    div().children(separator).child(row).into_any_element()
+    // Under the bubble, from its edge: past the avatar's column (and the
+    // tail's room) for others', against the right for yours.
+    let reactions = reactions.map(|chips| {
+        div()
+            .flex()
+            .px_4()
+            .pt(px(2.))
+            .pb(px(2.))
+            .when(mine, |line| line.justify_end())
+            .when(!mine, |line| {
+                line.pl(px(16.) + AVATAR_SIZE + TAIL_WIDTH + px(8.))
+            })
+            .child(div().max_w(BUBBLE_MAX_WIDTH).child(chips))
+    });
+    div()
+        .children(separator)
+        .child(row)
+        .children(reactions)
+        .into_any_element()
 }
 
 /// Which side of a bubble its tail sticks out of.
