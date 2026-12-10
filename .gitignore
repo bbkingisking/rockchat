@@ -4,5 +4,7 @@ references/
 AGENTS.md
 CLAUDE.md
 /docs/
-# Your server and token for `make probe` (RC_URL, RC_USER, RC_PAT): secret.
+# Your server and token for the probe (RC_URL, RC_USER, RC_PAT): secret.
 /.env
+# A local convenience only (make app, make probe, ...): not part of the project.
+/Makefile

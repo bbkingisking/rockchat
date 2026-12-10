@@ -2,7 +2,7 @@
 //! stream follows the user's preferences: DMs, mentions, ...); we show it
 //! through the OS, and clicking it opens the room.
 //!
-//! macOS shows them only for an app bundle (`make app`); `cargo run` logs
+//! macOS shows them only for an app bundle (`scripts/bundle-macos.sh`); `cargo run` logs
 //! that they're off.
 
 use gpui_kit::{App, SharedString, SystemNotification};
