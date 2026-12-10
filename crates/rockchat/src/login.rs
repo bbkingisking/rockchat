@@ -173,9 +173,9 @@ impl Login {
                     "login: opening {server}'s saved session straight away, checked as it loads"
                 );
                 let session = client.session(saved.credentials());
-                // Unlocking the cache takes a moment (key stretching): here,
-                // while the window is still empty, rather than behind
-                // "Loading rooms…" in the workspace.
+                // The cache too, while the window is still empty, so the
+                // workspace has the stored rooms for its first frame rather
+                // than "Loading rooms…".
                 let (key, user_id, token) = (
                     server.clone(),
                     session.credentials().user_id.clone(),

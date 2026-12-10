@@ -3,9 +3,11 @@
 //! and people's pictures. Never who's online: that's stale in seconds.
 //!
 //! One SQLite file per server and user, in the OS's cache folder, encrypted
-//! with SQLCipher. The key comes from the login's token, which is kept in
-//! the OS's secure storage (see `saved_session`): no secret of its own, so no
-//! second keychain prompt. A new token (a new login) can't read the old file,
+//! with SQLCipher. The key is the login's token, hashed to the key's size;
+//! the token is kept in the OS's secure storage (see `saved_session`): no
+//! secret of its own, so no second keychain prompt. The token is already a
+//! long random secret, so SQLCipher's key stretching (meant for passwords
+//! people choose) would only slow down every launch; it's skipped. A new token (a new login) can't read the old file,
 //! which is then started afresh. Logging out deletes the file.
 //!
 //! A room's stored messages are always one unbroken stretch: from the newest
@@ -16,8 +18,8 @@
 //! It's only a cache: anything going wrong (no key, an unreadable file, a
 //! full disk) is printed and the app carries on as if nothing were stored.
 //! The calls are quick enough (a millisecond or so) to make on the main
-//! thread, except opening, which turns the token into a key slowly on
-//! purpose (SQLCipher's key stretching).
+//! thread, except opening, which is on the disk and sets the file up if
+//! it's new.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,7 @@ use jiff::Timestamp;
 use rocketchat_api::markup::CustomEmoji;
 use rocketchat_api::message::Message;
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use crate::room_list::RoomEntry;
 
@@ -113,13 +116,13 @@ pub struct StoredAvatar {
 }
 
 /// Opens (or makes) the cache for a user on a server, locked with their
-/// login token. Slow (key stretching) and on the disk: call off the main thread.
+/// login token. On the disk: call off the main thread.
 pub fn open(server: &str, user_id: &str, auth_token: &str) -> Result<Opened, String> {
     let folder = dirs::cache_dir().ok_or("no cache folder")?.join("rockchat");
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {folder:?}: {e}"))?;
     // A name that doesn't spell out the server or the user.
     let path = folder.join(format!("{:016x}.db", fnv1a(&format!("{server}|{user_id}"))));
-    let key = Key::Passphrase(auth_token);
+    let key = key_for(auth_token);
 
     let started = std::time::Instant::now();
     let connection = match connect(&path, &key) {
@@ -136,27 +139,21 @@ pub fn open(server: &str, user_id: &str, auth_token: &str) -> Result<Opened, Str
     Ok(Opened { connection, path })
 }
 
-/// What a cache file is locked with.
-enum Key<'a> {
-    /// Stretched into a key by SQLCipher: slow to open, on purpose.
-    Passphrase(&'a str),
-    /// Already a key, 64 hex digits: quick, for tests.
-    #[cfg(test)]
-    Raw(&'a str),
+/// The cache's key for a login token: its SHA-256, as the 64 hex digits
+/// SQLCipher takes as a key itself, with no stretching.
+fn key_for(auth_token: &str) -> String {
+    Sha256::digest(auth_token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
-fn connect(path: &Path, key: &Key) -> rusqlite::Result<Connection> {
+/// Opens the file at `path` with `key`, 64 hex digits (see [`key_for`]).
+fn connect(path: &Path, key: &str) -> rusqlite::Result<Connection> {
     let connection = Connection::open(path)?;
-    match key {
-        // SQLite can't take a parameter here, so the passphrase is quoted
-        // by hand (any ' doubled).
-        Key::Passphrase(passphrase) => connection.execute_batch(&format!(
-            "PRAGMA key = '{}';",
-            passphrase.replace('\'', "''")
-        ))?,
-        #[cfg(test)]
-        Key::Raw(hex) => connection.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?,
-    }
+    // SQLite can't take a parameter here; hex digits need no quoting.
+    debug_assert!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    connection.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))?;
     // Fails here if the key is wrong: everything is encrypted, even this.
     let version: i32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     // Any other layout (or a new file) starts afresh: the cache is only a
@@ -664,7 +661,7 @@ mod tests {
     fn cache() -> (Cache, tempfile_path::TempPath) {
         let path = tempfile_path::TempPath::new();
         let key = "00".repeat(32);
-        let connection = connect(&path.0, &Key::Raw(&key)).unwrap();
+        let connection = connect(&path.0, &key).unwrap();
         let cache = Cache::default();
         cache.set(Opened {
             connection,
@@ -764,9 +761,9 @@ mod tests {
     #[test]
     fn wrong_key_is_noticed() {
         let path = tempfile_path::TempPath::new();
-        connect(&path.0, &Key::Passphrase("token-one")).unwrap();
-        assert!(connect(&path.0, &Key::Passphrase("token-two")).is_err());
-        assert!(connect(&path.0, &Key::Passphrase("token-one")).is_ok());
+        connect(&path.0, &key_for("token-one")).unwrap();
+        assert!(connect(&path.0, &key_for("token-two")).is_err());
+        assert!(connect(&path.0, &key_for("token-one")).is_ok());
     }
 
     #[test]

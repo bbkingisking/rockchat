@@ -540,7 +540,7 @@ impl Workspace {
         }));
     }
 
-    /// Opens the cache off the main thread (unlocking it takes a moment),
+    /// Opens the cache off the main thread (it's on the disk),
     /// then uses it ([`Self::use_cache`]).
     fn open_cache(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let server = self.session.client().server().to_owned();
