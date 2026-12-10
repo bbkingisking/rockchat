@@ -23,6 +23,7 @@ use std::time::Duration;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::*;
+use jiff::Timestamp;
 use semver::Version;
 
 use crate::settings::{self, Settings};
@@ -221,6 +222,9 @@ impl Updater {
             let result = Self::update(this.clone(), target, repo, ready.clone(), cx).await;
             _ = this.update(cx, |this, cx| {
                 this.work = None;
+                if result.is_ok() {
+                    State::update(cx, |state| state.updates_checked = Some(Timestamp::now()));
+                }
                 match result {
                     Ok(Some(version)) => {
                         log::info!("updates: {version} installed; runs from the next start");

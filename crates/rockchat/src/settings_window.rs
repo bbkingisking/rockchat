@@ -20,8 +20,10 @@ use gpui_kit::*;
 use crate::settings::{
     self, Appearance, FONT_SIZES, FileProblem, ReduceMotion, Settings, Updates as UpdatesChoice,
 };
+use crate::state::State;
 use crate::updates::{self, Status, Updater};
 use crate::workspace::Workspace;
+use jiff::{Timestamp, tz::TimeZone};
 
 /// The width of a row of choices (System / Light / Dark), whatever their
 /// names: each gets an equal share, and a name too long for it is cut
@@ -152,7 +154,7 @@ impl Setting {
             Setting::ReduceMotion => "Reduce motion",
             Setting::VimMode => "Vim mode",
             Setting::ServerLogo => "Server logo",
-            Setting::Updates => "Version",
+            Setting::Updates => "Check for updates",
             Setting::AutoUpdates => "Automatic updates",
         }
     }
@@ -172,13 +174,11 @@ impl Setting {
                 "For {server}, on this computer only. A WebAssembly file that draws \
                  itself; it plays while you hover the server's name."
             ),
-            Setting::Updates => format!(
-                "rockchat {}. Newer versions are looked for every hour and \
-                 installed in the background, ready for the next start.",
-                updates::current()
-            ),
-            Setting::AutoUpdates => "Notify says when one is ready to restart into; quiet \
-                 says nothing, and it runs from the next start. Off doesn't look."
+            // "Last checked" follows, where it's drawn (see `last_checked`).
+            Setting::Updates => format!("Current version: {}.", updates::current()),
+            Setting::AutoUpdates => "Notify: Automatically install updates and prompt for an \
+                 application restart. Quiet: Automatically install updates in the background, \
+                 without any UI notifications. Off: Never automatically check or install updates."
                 .into(),
         }
     }
@@ -557,12 +557,16 @@ impl SettingsWindow {
                             .min_w_0()
                             .max_w(relative(0.66))
                             .child(title)
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(setting.description(server)),
-                            ),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                match setting {
+                                    Setting::Updates => format!(
+                                        "{} {}",
+                                        setting.description(server),
+                                        last_checked(cx)
+                                    ),
+                                    _ => setting.description(server),
+                                },
+                            )),
                     )
                     .child(div().flex_none().child(self.control(setting, cx))),
             )
@@ -731,6 +735,25 @@ impl SettingsWindow {
 
 /// The Version row's control: what the updater is doing, and a button to
 /// look now, or to restart into what it installed.
+/// "Last checked: today at 14:05.", from when a look last got an answer.
+fn last_checked(cx: &App) -> String {
+    let Some(checked) = State::get(cx).updates_checked else {
+        return "Last checked: never.".into();
+    };
+    let checked = checked.to_zoned_datetime(TimeZone::system());
+    let today = Timestamp::now()
+        .to_zoned_datetime(TimeZone::system())
+        .date();
+    let day = if checked.date() == today {
+        "today".to_owned()
+    } else if checked.date().tomorrow().is_ok_and(|next| next == today) {
+        "yesterday".to_owned()
+    } else {
+        checked.strftime("%B %-d").to_string()
+    };
+    format!("Last checked: {day} at {}.", checked.strftime("%H:%M"))
+}
+
 fn updates_control(cx: &App) -> AnyElement {
     let Some(updater) = Updater::get(cx) else {
         return div().into_any_element();
