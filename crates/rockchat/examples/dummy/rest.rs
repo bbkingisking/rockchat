@@ -38,6 +38,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/chat.sendMessage", post(send_message))
         .route("/api/v1/chat.update", post(update_message))
         .route("/api/v1/chat.delete", post(delete_message))
+        .route("/api/v1/chat.react", post(react))
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
         .route("/api/v1/settings.public", get(public_settings))
@@ -525,6 +526,50 @@ async fn delete_message(
             "ts": world::iso(now),
             "message": { "_id": message.id, "rid": room_id, "u": user },
         }))
+    })
+}
+
+/// Reacts or takes it back. Like the real server, `emoji` or `reaction`
+/// names it; without `shouldReact`, it toggles.
+async fn react(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let message_id = body["messageId"].as_str().unwrap_or_default().to_owned();
+        let emoji = body["emoji"]
+            .as_str()
+            .or(body["reaction"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let on = match body["shouldReact"].as_bool() {
+            Some(on) => on,
+            None => {
+                let name = format!(":{}:", emoji.trim_matches(':'));
+                !world.rooms.iter().any(|room| {
+                    room.messages.iter().any(|m| {
+                        m.id == message_id
+                            && m.reactions
+                                .iter()
+                                .any(|(e, who)| *e == name && who.contains(&0))
+                    })
+                })
+            }
+        };
+        match world.react(&message_id, &emoji, on) {
+            Ok(()) => ok(json!({})),
+            // As the probe saw it: a method's error, the sentence and code
+            // together in `error`, no `message`.
+            Err(why) => {
+                let body = json!({
+                    "success": false,
+                    "error": format!("{why} [error-not-allowed]"),
+                    "errorType": "error-not-allowed",
+                });
+                (StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
+            }
+        }
     })
 }
 

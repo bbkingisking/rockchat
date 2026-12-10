@@ -94,6 +94,19 @@ impl CustomEmojis {
         }));
     }
 
+    /// The server's emoji by name, each with its aliases, sorted by name.
+    pub fn names(&self) -> Vec<(String, Vec<String>)> {
+        let mut names: Vec<(String, Vec<String>)> = self
+            .by_name
+            .iter()
+            // Each once, under its own name rather than an alias.
+            .filter(|(key, emoji)| **key == emoji.name)
+            .map(|(_, emoji)| (emoji.name.clone(), emoji.aliases.clone()))
+            .collect();
+        names.sort();
+        names
+    }
+
     /// Whether `code` (from `:code:`) is one of the server's.
     pub fn is_custom(&self, code: &str) -> bool {
         self.by_name.contains_key(code)

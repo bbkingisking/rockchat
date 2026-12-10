@@ -79,6 +79,9 @@ pub struct Message {
     /// A file the user sent: its ID in `World::uploads`.
     pub upload: Option<String>,
     pub updated_at: Timestamp,
+    /// Each emoji (`:name:`) with who reacted (indexes into `World::users`),
+    /// in the order they were first added.
+    pub reactions: Vec<(String, Vec<usize>)>,
 }
 
 /// A file uploaded with `rooms.media`, sent or not yet.
@@ -303,6 +306,7 @@ impl World {
             attachments: 0,
             upload: None,
             updated_at: now,
+            reactions: Vec::new(),
         });
         Some(room.messages.len() - 1)
     }
@@ -436,6 +440,17 @@ impl World {
         }
         if let Some(system) = message.system {
             json["t"] = json!(system);
+        }
+        if !message.reactions.is_empty() {
+            let mut reactions = serde_json::Map::new();
+            for (emoji, who) in &message.reactions {
+                let usernames: Vec<&str> = who
+                    .iter()
+                    .map(|&u| self.users[u].username.as_str())
+                    .collect();
+                reactions.insert(emoji.clone(), json!({ "usernames": usernames }));
+            }
+            json["reactions"] = Value::Object(reactions);
         }
         if let Some(edited_at) = message.edited_at {
             json["editedAt"] = dates.of(edited_at);
@@ -795,6 +810,7 @@ pub fn generate() -> World {
                 attachments: 0,
                 upload: None,
                 updated_at: sent_at,
+                reactions: Vec::new(),
             };
             match dice.below(100) {
                 0..=2 if kind != Kind::Direct => {
@@ -854,8 +870,159 @@ pub fn generate() -> World {
             messages,
         });
     }
+    add_reactions(&mut world);
+    react_with_everything(&mut world);
     world.tokens.insert(PAT.to_owned());
     world
+}
+
+/// Emoji people react with here, most liked first.
+const REACTIONS: &[&str] = &[
+    ":thumbsup:",
+    ":thumbsup:",
+    ":heart:",
+    ":joy:",
+    ":tada:",
+    ":eyes:",
+    ":pray:",
+    ":fire:",
+    ":100:",
+    ":rocket:",
+    ":open_mouth:",
+    ":white_check_mark:",
+    ":partyparrot:",
+];
+
+/// Reactions on some of the messages, from people who talk in the room,
+/// you among them now and then. Its own dice, after everything else, so the
+/// rooms and messages come out as they did before reactions existed.
+fn add_reactions(world: &mut World) {
+    let mut dice = Dice(0x00C0_FFEE_D00D_5EED);
+    for room in &mut world.rooms {
+        let speakers: Vec<usize> = {
+            let mut seen: Vec<usize> = room.messages.iter().map(|m| m.author).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            seen
+        };
+        for message in &mut room.messages {
+            if message.system.is_some() || !dice.chance(12) {
+                continue;
+            }
+            for _ in 0..1 + dice.below(3) {
+                let emoji = dice.pick(REACTIONS).to_string();
+                let mut who: Vec<usize> = (0..1 + dice.below(4))
+                    .map(|_| *dice.pick(&speakers))
+                    .collect();
+                if dice.chance(20) {
+                    who.push(0);
+                }
+                who.sort_unstable();
+                who.dedup();
+                match message.reactions.iter_mut().find(|(e, _)| *e == emoji) {
+                    Some((_, already)) => {
+                        already.extend(who);
+                        already.sort_unstable();
+                        already.dedup();
+                    }
+                    None => message.reactions.push((emoji, who)),
+                }
+            }
+        }
+    }
+}
+
+/// The newest message in #random gets every emoji there is, the custom ones
+/// too, from someone each: the server sets no limit, so the app must cope.
+fn react_with_everything(world: &mut World) {
+    let people = world.users.len();
+    let Some(message) = world
+        .rooms
+        .iter_mut()
+        .find(|room| room.name == "random")
+        .and_then(|room| room.messages.iter_mut().rev().find(|m| m.system.is_none()))
+    else {
+        return;
+    };
+    let standard = include_str!("../../data/joypixels-picker.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split('\t').nth(1));
+    let custom = crate::markup::CUSTOM_EMOJI.iter().map(|(name, _, _)| *name);
+    message.reactions = custom
+        .chain(standard)
+        .enumerate()
+        .map(|(index, name)| {
+            // You're among a few, so some show as yours; a few have many.
+            let mut who = vec![1 + index % (people - 1).max(1)];
+            if index % 7 == 0 {
+                who.push(0);
+            }
+            if index % 50 == 0 {
+                who.extend(1..people.min(12));
+            }
+            who.sort_unstable();
+            who.dedup();
+            (format!(":{name}:"), who)
+        })
+        .collect();
+}
+
+/// Whether the real server would take `name` (no colons) as an emoji: a
+/// JoyPixels short name, or one of the custom emoji or their aliases.
+pub fn emoji_exists(name: &str) -> bool {
+    static NAMES: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+        std::sync::LazyLock::new(|| {
+            include_str!("../../data/joypixels-shortcodes.tsv")
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split('\t').next())
+                .collect()
+        });
+    NAMES.contains(name)
+        || crate::markup::CUSTOM_EMOJI
+            .iter()
+            .any(|(custom, aliases, _)| *custom == name || aliases.contains(&name))
+}
+
+impl World {
+    /// Adds (`on`) or takes back the logged-in user's reaction with `emoji`
+    /// (a short name, colons optional) to a message, telling the websocket.
+    pub fn react(&mut self, message_id: &str, emoji: &str, on: bool) -> Result<(), &'static str> {
+        let name = emoji.trim_matches(':');
+        if !emoji_exists(name) {
+            return Err("Invalid emoji provided.");
+        }
+        let emoji = format!(":{name}:");
+        let (room_id, index) = self
+            .rooms
+            .iter()
+            .find_map(|room| {
+                let index = room.messages.iter().position(|m| m.id == message_id)?;
+                Some((room.id.clone(), index))
+            })
+            .ok_or("The required \"messageId\" param is invalid.")?;
+        let message = &mut self.room_mut(&room_id).unwrap().messages[index];
+        let at = message.reactions.iter().position(|(e, _)| *e == emoji);
+        let mine = at.is_some_and(|at| message.reactions[at].1.contains(&0));
+        if mine == on {
+            return Ok(());
+        }
+        match (at, on) {
+            (Some(at), true) => message.reactions[at].1.push(0),
+            (None, true) => message.reactions.push((emoji, vec![0])),
+            (Some(at), false) => {
+                message.reactions[at].1.retain(|&u| u != 0);
+                if message.reactions[at].1.is_empty() {
+                    message.reactions.remove(at);
+                }
+            }
+            (None, false) => {}
+        }
+        message.updated_at = Timestamp::now();
+        self.message_changed(&room_id, index);
+        Ok(())
+    }
 }
 
 /// Where login tokens are kept between runs: the system's temporary folder.

@@ -961,6 +961,7 @@ impl Workspace {
                 self.emoji.clone(),
                 self.previews.clone(),
                 self.user.id.clone(),
+                self.user.username.clone(),
                 room,
                 window,
                 cx,

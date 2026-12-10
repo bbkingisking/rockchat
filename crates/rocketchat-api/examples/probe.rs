@@ -9,7 +9,7 @@
 //!   Account → Personal Access Tokens). With both set, no login is needed.
 //!   Otherwise the probe asks for username, password and 2FA code, and logs that
 //!   session out at the end. A token is never logged out: that would delete it.
-//! - RC_WRITE=1: also check sending, editing and deleting. This only touches
+//! - RC_WRITE=1: also check sending, editing, reacting and deleting. This only touches
 //!   your own note-to-self DM, and deletes what it sent. Without it, the probe
 //!   changes nothing on the server.
 //! - RC_REALTIME=1: also open the realtime websocket, log in, and listen to
@@ -540,6 +540,7 @@ async fn check_writes(session: &Session, username: &str) {
         Err(error) => println!("edit → {}", describe(&error)),
     }
     print_latest(session, &room, &sent.id, "history after edit").await;
+    check_reactions(session, &room, &sent.id, username).await;
 
     // A reply: a label-less link to the message before the text, which
     // the server should turn into a quote of it.
@@ -599,6 +600,49 @@ async fn check_writes(session: &Session, username: &str) {
         ),
         Err(error) => println!("mark read → {}", describe(&error)),
     }
+}
+
+/// Reacts to the probe's message and takes it back, printing what the
+/// history says each time: names with and without colons, setting what's
+/// already set, and whether a plain emoji character is taken.
+async fn check_reactions(session: &Session, room: &Room, message_id: &str, username: &str) {
+    let show = |label: &'static str| async move {
+        match session.history(&room.id, room.kind, 5, None).await {
+            Ok(messages) => match messages.iter().find(|m| m.id == message_id) {
+                Some(m) => {
+                    let list: Vec<String> = m
+                        .reactions
+                        .iter()
+                        .map(|r| {
+                            let mine = if r.by(username) { " (mine)" } else { "" };
+                            format!("{} ×{}{mine}", r.emoji, r.usernames.len())
+                        })
+                        .collect();
+                    println!("  {label} → reactions: [{}]", list.join(", "));
+                }
+                None => println!("  {label} → not among the latest 5"),
+            },
+            Err(error) => println!("  {label} → {}", describe(&error)),
+        }
+    };
+    let react = |emoji: &'static str, on: bool| async move {
+        let result = session.react(message_id, emoji, on).await;
+        let verb = if on { "react" } else { "unreact" };
+        match result {
+            Ok(()) => println!("{verb} {emoji:?} → ok"),
+            Err(error) => println!("{verb} {emoji:?} → {}", describe(&error)),
+        }
+    };
+    react("thumbsup", true).await;
+    react(":tada:", true).await;
+    show("after two").await;
+    react("thumbsup", true).await;
+    show("thumbsup again (should change nothing)").await;
+    react("👍", true).await;
+    react("not_an_emoji_at_all", true).await;
+    react("thumbsup", false).await;
+    react(":tada:", false).await;
+    show("after taking both back").await;
 }
 
 /// Prints what the room's history says about the probe's message.

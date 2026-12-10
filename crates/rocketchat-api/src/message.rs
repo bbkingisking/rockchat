@@ -78,6 +78,92 @@ pub struct Message {
     /// [`Message::link_previews`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     urls: Vec<Value>,
+    /// Its reactions, one per emoji, in the order they were first added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "reactions")]
+    pub reactions: Vec<Reaction>,
+}
+
+/// One emoji's reactions to a message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reaction {
+    /// The emoji as the server names it, colons included: `:thumbsup:` for
+    /// an ordinary emoji (its JoyPixels short name), `:party_parrot:` for a
+    /// custom one.
+    pub emoji: String,
+    /// Who reacted with it, by username, in the order they did.
+    pub usernames: Vec<String>,
+    /// Their display names, in the same order, when the server sends them
+    /// (it does with its "use real name" setting on); else empty.
+    pub names: Vec<String>,
+}
+
+impl Reaction {
+    /// Whether `username` is one of those who reacted.
+    pub fn by(&self, username: &str) -> bool {
+        self.usernames.iter().any(|u| u == username)
+    }
+}
+
+/// `reactions` as the server sends it: an object keyed by emoji,
+/// `{":thumbsup:": {"usernames": [...], "names": [...]}}`. Read into a
+/// list so the order survives (a JSON object's keys have none of their own
+/// in serde_json, unless a feature says so), and written back the same way.
+mod reactions {
+    use super::Reaction;
+    use serde::de::{MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize, Serialize)]
+    struct Who {
+        #[serde(default)]
+        usernames: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
+    }
+
+    pub fn serialize<S: Serializer>(list: &[Reaction], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(list.len()))?;
+        for reaction in list {
+            let who = Who {
+                usernames: reaction.usernames.clone(),
+                names: reaction.names.clone(),
+            };
+            map.serialize_entry(&reaction.emoji, &who)?;
+        }
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Reaction>, D::Error> {
+        struct InOrder;
+        impl<'de> Visitor<'de> for InOrder {
+            type Value = Vec<Reaction>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object of reactions")
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut list = Vec::new();
+                while let Some((emoji, who)) = map.next_entry::<String, Who>()? {
+                    // The server leaves an emoji with no one when the last
+                    // person takes theirs back.
+                    if !who.usernames.is_empty() {
+                        list.push(Reaction {
+                            emoji,
+                            usernames: who.usernames,
+                            names: who.names,
+                        });
+                    }
+                }
+                Ok(list)
+            }
+        }
+        deserializer.deserialize_any(InOrder)
+    }
 }
 
 impl Message {
@@ -230,6 +316,46 @@ impl From<SyncResult> for MessageChanges {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reactions_keep_their_order_and_survive_storing() {
+        // Text, not a `json!` value: a value's keys may already be sorted.
+        let text = r#"{
+            "_id": "m", "rid": "r", "msg": "hi", "ts": "2024-01-01T00:00:00Z",
+            "u": {"_id": "u", "username": "ana"},
+            "reactions": {
+                ":tada:": {"usernames": ["ben", "me"]},
+                ":+1:": {"usernames": ["ana"], "names": ["Ana A."]},
+                ":heart:": {"usernames": []}
+            }
+        }"#;
+        let message: Message = serde_json::from_str(text).unwrap();
+        let emoji: Vec<&str> = message.reactions.iter().map(|r| r.emoji.as_str()).collect();
+        // In order, and the one nobody's left on is gone.
+        assert_eq!(emoji, [":tada:", ":+1:"]);
+        assert!(message.reactions[0].by("me"));
+        assert!(!message.reactions[1].by("me"));
+        assert_eq!(message.reactions[1].names, ["Ana A."]);
+
+        let stored = serde_json::to_string(&message).unwrap();
+        let again: Message = serde_json::from_str(&stored).unwrap();
+        assert_eq!(again, message);
+    }
+
+    #[test]
+    fn no_reactions_is_fine() {
+        let message: Message = serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "ts": "2024-01-01T00:00:00Z",
+            "u": {"_id": "u", "username": "ana"}, "reactions": null
+        }))
+        .unwrap();
+        assert!(message.reactions.is_empty());
+        assert!(
+            !serde_json::to_string(&message)
+                .unwrap()
+                .contains("reactions")
+        );
+    }
 
     #[test]
     fn survives_storing() {
