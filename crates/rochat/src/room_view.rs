@@ -2729,7 +2729,14 @@ impl RoomForm<'_> {
 /// bubbles (by the tail), as it is on the left in others'.
 fn to_my_side(element: AnyElement, mine: bool) -> AnyElement {
     if mine {
-        div().flex().justify_end().child(element).into_any_element()
+        // Allowed to shrink to the bubble's width: a card's text then wraps
+        // instead of running past the bubble's edge.
+        div()
+            .flex()
+            .justify_end()
+            .min_w_0()
+            .child(div().min_w_0().max_w_full().child(element))
+            .into_any_element()
     } else {
         element
     }
