@@ -2011,6 +2011,10 @@ impl Workspace {
 
         div()
             .flex_1()
+            // Never wider than its share: something that can't wrap (a long
+            // link in a quote above the composer) would otherwise widen the
+            // whole room, pushing your bubbles past the window's edge.
+            .min_w_0()
             .h_full()
             .flex()
             .flex_col()

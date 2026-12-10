@@ -530,6 +530,7 @@ pub fn quote_box(author: Option<SharedString>, text: SharedString, cx: &App) -> 
     let theme = cx.theme();
     div()
         .my_1()
+        .min_w_0()
         .pl_2()
         .border_l_2()
         .border_color(theme.primary)
@@ -544,7 +545,15 @@ pub fn quote_box(author: Option<SharedString>, text: SharedString, cx: &App) -> 
                     .child(author),
             )
         })
-        .child(div().text_sm().opacity(0.8).line_clamp(3).child(text))
+        .child(
+            div()
+                .text_sm()
+                .opacity(0.8)
+                .line_clamp(3)
+                // A long link in it is cut, not left to stretch the bubble.
+                .overflow_hidden()
+                .child(text),
+        )
 }
 
 /// Shows a picture full size in a dialog: what the bubble has (or the
