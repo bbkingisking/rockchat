@@ -93,11 +93,6 @@ impl SavedSession {
         Ok(())
     }
 
-    /// Notes `server` as the last one used, so the app opens it next time.
-    pub fn remember_last(server: &str) -> Result<()> {
-        write(LAST_SERVER, server.to_owned())
-    }
-
     /// Removes the saved session for `server`. Nothing saved is fine too.
     pub fn delete(server: &str) -> Result<()> {
         remove(server)

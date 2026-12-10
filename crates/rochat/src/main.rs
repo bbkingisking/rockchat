@@ -7,6 +7,7 @@ mod formatting;
 mod icons;
 mod login;
 mod menus;
+mod night_sky;
 mod notifications;
 mod overrides;
 mod presence;
@@ -153,14 +154,8 @@ impl Rochat {
 impl Render for Rochat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match &self.screen {
-            // The login form sits in the middle of the window...
-            Screen::Login(login) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(login.clone())
-                .into_any_element(),
+            // The login screen fills the window (its card on the night sky)...
+            Screen::Login(login) => login.clone().into_any_element(),
             // ...the workspace fills it.
             Screen::Workspace(workspace) => workspace.clone().into_any_element(),
         };
