@@ -59,10 +59,16 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
     cx.on_action(|_: &CloseWindow, cx| {
+        // The main window hides the app instead (see `set_main_window`).
+        if cx.active_window() == cx.try_global::<MainWindow>().map(|main| main.0) {
+            log::debug!("Cmd+W on the main window: hiding the app, still running");
+            cx.hide();
+            return;
+        }
         log::debug!("closing the window in front");
         in_front(cx, |window| window.remove_window());
     });
-    // Closing the last window quits, as a one-window app should.
+    // If every window does close after all, quit.
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             log::debug!("the last window closed: quitting");
@@ -107,6 +113,24 @@ pub fn install(cx: &mut App) {
 /// Does something to the window in front, if there is one. Just after
 /// the key that asked has been handled: until then GPUI is busy with that
 /// window, and reaching into it fails.
+/// The main window: closing it hides the app rather than ending it.
+struct MainWindow(AnyWindowHandle);
+
+impl Global for MainWindow {}
+
+pub fn set_main_window(window: AnyWindowHandle, cx: &mut App) {
+    cx.set_global(MainWindow(window));
+}
+
+/// Clicking the Dock icon (or opening the app again) while it runs: brings
+/// the main window back, even if it was minimized. For `Application::on_reopen`.
+pub fn reopened(cx: &mut App) {
+    log::debug!("reopened: showing the main window");
+    if let Some(main) = cx.try_global::<MainWindow>().map(|main| main.0) {
+        _ = cx.update_window(main, |_, window, _| window.activate_window());
+    }
+}
+
 fn in_front(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
     let Some(handle) = cx.active_window() else {
         log::debug!("no window in front");

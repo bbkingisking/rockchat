@@ -40,6 +40,7 @@ use crate::Session;
 use crate::ddp::{self, Fields, Incoming, MethodError};
 use crate::error::Error;
 use crate::message::Message;
+use crate::notification::Notification;
 use crate::room::{Room, Subscription};
 use crate::user::Presence;
 
@@ -80,6 +81,9 @@ pub enum Event {
     /// Someone's status changed (online, away...). Needs
     /// [`Realtime::subscribe_presence`].
     UserStatus(Presence),
+    /// Something the server says this user should be notified about, by its
+    /// notification preferences. Needs [`Realtime::subscribe_notifications`].
+    Notification(Notification),
     /// The server pinged and was answered. Shows the connection is alive.
     Ping,
     /// A message this library doesn't understand, as received. Useful for
@@ -208,6 +212,14 @@ impl Realtime {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Starts [`Event::Notification`] events: what the server would notify
+    /// this user about (DMs, mentions, ...), as its preferences say.
+    pub async fn subscribe_notifications(&self) -> Result<(), Error> {
+        let user = &self.inner.user_id;
+        self.subscribe(("stream-notify-user", format!("{user}/notification")))
+            .await
     }
 
     /// Starts [`Event::UserStatus`] events: everyone's status changes.
@@ -552,6 +564,10 @@ fn to_event(collection: &str, fields: Fields) -> Option<Event> {
         // args: ["inserted" | "updated" | "removed", record].
         "stream-notify-user" => {
             let (_, event) = fields.event_name.split_once('/')?;
+            // eventName: "<userId>/notification"; args: [notification].
+            if event == "notification" {
+                return Notification::from_json(args.next()?).map(Event::Notification);
+            }
             let action = args.next()?;
             let record = args.next()?;
             let removed = action.as_str()? == "removed";
@@ -671,8 +687,20 @@ mod tests {
     }
 
     #[test]
+    fn notifications() {
+        let notification = json!({ "title": "Alice", "text": "hi", "payload": { "rid": "ROOM" } });
+        let Some(Event::Notification(notification)) =
+            event("stream-notify-user", "ME/notification", json!([notification]))
+        else {
+            panic!("not a notification");
+        };
+        assert_eq!(notification.room_id, "ROOM");
+    }
+
+    #[test]
     fn unknown_events_are_none() {
         assert!(event("stream-notify-user", "ME/notification", json!([{}])).is_none());
+        assert!(event("stream-notify-user", "ME/webrtc", json!([{}])).is_none());
         assert!(
             event(
                 "stream-room-messages",

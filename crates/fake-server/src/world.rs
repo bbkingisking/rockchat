@@ -268,6 +268,10 @@ impl World {
         let text = self.dice.pick(LINES).to_string();
         let at = self.add_message(&room_id, author, &text).unwrap();
         self.message_changed(&room_id, at);
+        // The real server's default preferences: DMs notify, rooms don't.
+        if self.rooms[index].kind == Kind::Direct {
+            self.notify(&room_id, at);
+        }
         Ok(format!(
             "@{} in {}: {}",
             self.users[author].username,
@@ -308,6 +312,31 @@ impl World {
         };
         let message = self.message_json(&room.messages[index], Dates::Ejson);
         self.announce("stream-room-messages", room_id.to_owned(), json!([message]));
+    }
+
+    /// Tells the user about a message, as the real server's notification
+    /// stream does (shape as Ruqola reads it).
+    fn notify(&self, room_id: &str, index: usize) {
+        let Some(room) = self.room(room_id) else {
+            return;
+        };
+        let message = &room.messages[index];
+        let sender = &self.users[message.author];
+        let direct = room.kind == Kind::Direct;
+        let notification = json!({
+            "title": if direct { sender.name.clone() } else { format!("#{}", room.name) },
+            "text": if direct { message.text.clone() } else { format!("{}: {}", sender.username, message.text) },
+            "payload": {
+                "_id": message.id,
+                "rid": room_id,
+                "type": room.kind.code(),
+                "name": if direct { None } else { Some(room.name.clone()) },
+                "sender": { "_id": sender.id, "username": sender.username, "name": sender.name },
+                "message": { "msg": message.text },
+            },
+        });
+        let event = format!("{}/notification", self.me().id);
+        self.announce("stream-notify-user", event, json!([notification]));
     }
 
     /// The user's subscription to a room changed (and so may the room).

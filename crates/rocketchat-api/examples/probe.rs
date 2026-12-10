@@ -352,6 +352,10 @@ async fn check_realtime(session: &Session, username: &str, write: bool) {
         Ok(()) => println!("subscribe to presence → ok"),
         Err(error) => println!("subscribe to presence → {}", describe(&error)),
     }
+    match realtime.subscribe_notifications().await {
+        Ok(()) => println!("subscribe to notifications → ok"),
+        Err(error) => println!("subscribe to notifications → {}", describe(&error)),
+    }
 
     let room = if write {
         match session.direct_room(username).await {
@@ -467,6 +471,16 @@ async fn print_events(mut events: Events, started: Instant, own_room: Option<Str
             Event::RoomRemoved { .. } => println!("  {at:>5.1?} room removed"),
             // The status, not whose it is.
             Event::UserStatus(p) => println!("  {at:>5.1?} someone's status: {:?}", p.status),
+            // What it's about, not what it says.
+            Event::Notification(n) => println!(
+                "  {at:>5.1?} notification: room kind {:?}, title {}, text {}, message ID {}, sender {}, in a thread {}",
+                n.room_kind,
+                !n.title.is_empty(),
+                !n.text.is_empty(),
+                n.message_id.is_some(),
+                n.sender_username.is_some(),
+                n.thread_id.is_some()
+            ),
             Event::Raw(text) => {
                 // Only where it came from: its content may be private.
                 let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();

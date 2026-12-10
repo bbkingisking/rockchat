@@ -1,11 +1,13 @@
 mod attachments;
 mod avatars;
 mod cache;
+mod dock;
 mod emoji;
 mod formatting;
 mod icons;
 mod login;
 mod menus;
+mod notifications;
 mod overrides;
 mod presence;
 mod previews;
@@ -49,6 +51,15 @@ struct Rochat {
 
 impl Rochat {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Closing this window only hides the app: it keeps running, so the
+        // notifications and the Dock badge keep coming. Cmd+Q quits.
+        menus::set_main_window(window.window_handle(), cx);
+        window.on_window_should_close(cx, |_, cx| {
+            log::debug!("main window closed: hiding the app, still running");
+            cx.hide();
+            false
+        });
+
         // `init` starts in light mode; switch to the chosen one (or the
         // OS's), with the chosen text size...
         settings::apply(window, cx);
@@ -108,6 +119,8 @@ impl Rochat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Logged out: nothing unread to show.
+        dock::set_unread(0);
         let login = cx.new(|cx| Login::new(window, cx));
         if let Some(notice) = notice {
             login.update(cx, |login, cx| login.show_error(notice, cx));
@@ -158,29 +171,30 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("rochat=info"))
         .init();
     // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
-    gpui_kit::application()
-        .with_assets(icons::AppAssets)
-        .run(|cx| {
-            // Sets up themes and component state; must run before any window opens.
-            init(cx);
-            // Ours after GPUI Kit's, so ours win where both bind a key.
-            workspace::bind_keys(cx);
-            // The menu bar, and Cmd+W, Cmd+Q and the like.
-            menus::install(cx);
-            // Our colours, for when the window picks light or dark.
-            theme::install(cx);
-            // Light or dark, the text size and so on, as last chosen; and
-            // how the app was left.
-            settings::load(cx);
-            cx.set_global(state::State::load());
+    let app = gpui_kit::application().with_assets(icons::AppAssets);
+    app.on_reopen(menus::reopened);
+    app.run(|cx| {
+        // Sets up themes and component state; must run before any window opens.
+        init(cx);
+        // Ours after GPUI Kit's, so ours win where both bind a key.
+        workspace::bind_keys(cx);
+        // The menu bar, and Cmd+W, Cmd+Q and the like.
+        menus::install(cx);
+        notifications::on_click(cx);
+        // Our colours, for when the window picks light or dark.
+        theme::install(cx);
+        // Light or dark, the text size and so on, as last chosen; and
+        // how the app was left.
+        settings::load(cx);
+        cx.set_global(state::State::load());
 
-            // Wraps our view in a `Root`, which hosts dialogs and notifications.
-            open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Rochat::new(window, cx))
-            })
-            .detach_and_log_err(cx);
-            // To the front, with its menu bar: started from a terminal, the
-            // terminal would otherwise stay the active app.
-            cx.activate(true);
-        });
+        // Wraps our view in a `Root`, which hosts dialogs and notifications.
+        open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Rochat::new(window, cx))
+        })
+        .detach_and_log_err(cx);
+        // To the front, with its menu bar: started from a terminal, the
+        // terminal would otherwise stay the active app.
+        cx.activate(true);
+    });
 }

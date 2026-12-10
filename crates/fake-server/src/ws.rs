@@ -174,7 +174,9 @@ fn allowed(world: &Shared, stream: &str, event: &str) -> bool {
         "stream-room-messages" => member(event),
         "stream-notify-room" => event.strip_suffix("/deleteMessage").is_some_and(member),
         "stream-notify-user" => {
-            event == format!("{me}/subscriptions-changed") || event == format!("{me}/rooms-changed")
+            event == format!("{me}/subscriptions-changed")
+                || event == format!("{me}/rooms-changed")
+                || event == format!("{me}/notification")
         }
         "stream-notify-logged" => event == "user-status",
         _ => false,

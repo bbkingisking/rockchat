@@ -423,6 +423,8 @@ impl RoomView {
         if self.preview {
             return;
         }
+        // Read here: its notification has done its job.
+        crate::notifications::dismiss(self.room.id(), cx);
         match &mut self.reading {
             // One request at a time, and one more after it at most.
             Reading::Marking { again, .. } => *again = true,

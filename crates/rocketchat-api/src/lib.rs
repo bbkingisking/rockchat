@@ -12,6 +12,7 @@ pub mod directory;
 pub mod error;
 pub mod markup;
 pub mod message;
+pub mod notification;
 pub mod realtime;
 pub mod room;
 pub mod server;

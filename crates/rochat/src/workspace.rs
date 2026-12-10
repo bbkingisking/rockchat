@@ -99,7 +99,9 @@ enum Link {
 /// The workspace on screen, for clicks deep in a message (mentions) that
 /// can't reach it as actions: those travel up from the focused element,
 /// and the workspace isn't above it when nothing inside it has the focus.
-struct Current(WeakEntity<Workspace>);
+/// The workspace, and the window it's in (for what has no window at hand,
+/// like a click on a notification).
+struct Current(WeakEntity<Workspace>, AnyWindowHandle);
 
 impl Global for Current {}
 
@@ -143,6 +145,31 @@ const SERVER_SEARCH_DELAY: Duration = Duration::from_millis(250);
 const SERVER_RESULTS: u32 = 8;
 
 /// Opens what a clicked mention names: see [`Workspace::open_mention`].
+/// Opens the room with this ID (from a notification), bringing its window
+/// forward.
+pub fn open_room_by_id(room_id: SharedString, cx: &mut App) {
+    let Some((workspace, window)) = cx
+        .try_global::<Current>()
+        .and_then(|c| Some((c.0.upgrade()?, c.1)))
+    else {
+        log::debug!("open room: no workspace");
+        return;
+    };
+    _ = window.update(cx, |_, window, cx| {
+        window.activate_window();
+        workspace.update(cx, |workspace, cx| {
+            let Rooms::Loaded(rooms) = &workspace.rooms else {
+                log::debug!("open room: the room list isn't loaded yet");
+                return;
+            };
+            match rooms.iter().find(|room| room.id() == room_id.as_ref()) {
+                Some(room) => workspace.open(room.clone(), window, cx),
+                None => log::debug!("open room: {room_id} isn't in the list"),
+            }
+        });
+    });
+}
+
 pub fn open_mention(target: Target, window: &mut Window, cx: &mut App) {
     let Some(workspace) = cx.try_global::<Current>().and_then(|c| c.0.upgrade()) else {
         log::debug!("mention: no workspace");
@@ -359,7 +386,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.set_global(Current(cx.entity().downgrade()));
+        cx.set_global(Current(cx.entity().downgrade(), window.window_handle()));
         let live = Live::Connecting {
             _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
         };
@@ -477,6 +504,7 @@ impl Workspace {
                             rooms.len()
                         );
                         this.rooms = Rooms::Loaded(rooms);
+                        this.update_badge();
                         cx.notify();
                     }
                     this.reopen_last_room(window, cx);
@@ -502,6 +530,10 @@ impl Workspace {
                 // Without it the app still works, just with no green @s.
                 if let Err(error) = realtime.subscribe_presence().await {
                     log::warn!("couldn't follow who's online: {error}");
+                }
+                // Likewise: without it, just no desktop notifications.
+                if let Err(error) = realtime.subscribe_notifications().await {
+                    log::warn!("couldn't follow notifications: {error}");
                 }
                 Ok::<_, rocketchat_api::Error>((realtime, events))
             })
@@ -607,6 +639,22 @@ impl Workspace {
                 }
                 return;
             }
+            Event::Notification(notification) => {
+                // Not for the room you're looking at.
+                let looking = window.is_window_active()
+                    && self.open_id(cx).as_deref() == Some(notification.room_id.as_str());
+                if looking {
+                    log::debug!("notification: skipped, its room is open in front");
+                } else {
+                    let overrides = self.overrides.read(cx);
+                    let name = notification
+                        .sender_id
+                        .as_deref()
+                        .and_then(|id| overrides.person_name(id));
+                    crate::notifications::show(&notification, name, cx);
+                }
+                return;
+            }
             Event::MessageDeleted {
                 room_id,
                 message_id,
@@ -634,7 +682,15 @@ impl Workspace {
             }
             _ => return,
         }
+        self.update_badge();
         cx.notify();
+    }
+
+    /// The Dock icon's badge: how many rooms have something unread.
+    fn update_badge(&self) {
+        if let Rooms::Loaded(rooms) = &self.rooms {
+            crate::dock::set_unread(rooms.iter().filter(|room| room.has_news()).count());
+        }
     }
 
     fn set_link(&mut self, to: Link, cx: &mut Context<Self>) {
@@ -739,6 +795,7 @@ impl Workspace {
                         log::debug!("fresh room list from the server: {} rooms", rooms.len());
                         this.cache.save_room_list(&rooms);
                         this.rooms = Rooms::Loaded(rooms);
+                        this.update_badge();
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
                     Err(error) => match this.rooms {

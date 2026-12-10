@@ -158,7 +158,9 @@ impl Login {
                 && let Some(user) = saved.user.clone()
                 && let Ok(client) = Client::new(server.clone())
             {
-                log::debug!("login: opening {server}'s saved session straight away, checked as it loads");
+                log::debug!(
+                    "login: opening {server}'s saved session straight away, checked as it loads"
+                );
                 let session = client.session(saved.credentials());
                 _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
                 return;
