@@ -11,7 +11,6 @@ gpui-kit = "0.13.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
 jiff = { version = "1.1.0", features = ["serde"] }
 log = "0.4.35"
-logo = { path = "../logo" }
 reqwest = "0.13.5"
 rocketchat-api = { version = "0.1.0", path = "../rocketchat-api" }
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
@@ -20,6 +19,9 @@ serde-saphyr = "3"
 serde_json = "1.0.157"
 sha2 = "0.10"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+# Runs server logos (logo.rs). No `wat`: a logo is a binary module, and text
+# would be parsed as one. No `memory64`: logos have small 32-bit memories.
+wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 
 [features]
 # Off macOS, keep saved logins in the Secret Service (GNOME Keyring,
@@ -52,3 +54,5 @@ axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 png = "0.18.1"
 tokio = { version = "1.54.1", features = ["full"] }
+# logo.rs's tests write their logos as text.
+wat = "1"

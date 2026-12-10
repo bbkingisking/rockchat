@@ -1,10 +1,10 @@
-//! rockchat's logos: a WebAssembly module that, given a moment in its loop,
-//! returns the polygons to paint. The rules are `docs/logo-spec.md`; this is
-//! the reference for them. [`Logo::load`] checks a module against every one,
-//! [`Logo::frame`] runs it under the limits and checks what it returns.
+//! Server logos: a WebAssembly module that, given a moment in its loop,
+//! returns the polygons to paint. This is where the rules are: [`Logo::load`]
+//! checks a module against every one, [`Logo::frame`] runs it under the
+//! limits and checks what it returns.
 //!
-//! No drawing here: a [`Frame`] is polygons in a unit square, for the app to
-//! paint however it paints.
+//! No drawing here, nor GPUI: a [`Frame`] is polygons in a unit square, for
+//! `server_logo.rs` to paint.
 
 use std::fmt;
 
@@ -212,12 +212,8 @@ impl Logo {
         result
     }
 
-    /// The fuel the last call took.
-    pub fn fuel_used(&self) -> u64 {
-        FUEL - self.store.get_fuel().unwrap_or(FUEL)
-    }
-
-    /// The logo's memory now, in bytes.
+    /// The logo's memory now, in bytes: for the tests' checks of the limit.
+    #[cfg(test)]
     pub fn memory_size(&self) -> usize {
         self.memory.data(&self.store).len()
     }
@@ -358,15 +354,43 @@ mod tests {
         assert!(logo.memory_size() <= MAX_MEMORY);
     }
 
-    /// The spec's own example (docs/logo-spec.md, the first ```wat block)
-    /// must follow the spec: a red square, with a hole in the background's
-    /// colour.
+    /// The spec's minimal logo, as given to logo makers: a red square with
+    /// a square hole, which takes the background's colour.
+    const SPEC_EXAMPLE: &str = r#"(module
+  (memory (export "memory") 1)
+
+  (data (i32.const 0)
+    "\02\00\00\00"                 ;; 2 polygons
+    ;; The square: red, opaque (0xff0000ff), 4 points.
+    "\ff\00\00\ff" "\04\00\00\00"
+    "\00\00\00\00" "\00\00\00\00"  ;; (0, 0)
+    "\00\00\80\3f" "\00\00\00\00"  ;; (1, 0)
+    "\00\00\80\3f" "\00\00\80\3f"  ;; (1, 1)
+    "\00\00\00\00" "\00\00\80\3f"  ;; (0, 1)
+    ;; The hole: its colour at byte 44, set by logo_frame; 4 points.
+    "\00\00\00\00" "\04\00\00\00"
+    "\00\00\80\3e" "\00\00\80\3e"  ;; (0.25, 0.25)
+    "\00\00\40\3f" "\00\00\80\3e"  ;; (0.75, 0.25)
+    "\00\00\40\3f" "\00\00\40\3f"  ;; (0.75, 0.75)
+    "\00\00\80\3e" "\00\00\40\3f"  ;; (0.25, 0.75)
+  )
+
+  (func (export "logo_version") (result i32) (i32.const 1))
+  (func (export "logo_length") (result f32) (f32.const 0))
+
+  (func (export "logo_frame") (param $t f32) (param $background i32) (result i32)
+    ;; The hole is the background, opaque: 0x00RRGGBB becomes 0xRRGGBBff.
+    (i32.store (i32.const 44)
+      (i32.or (i32.shl (local.get $background) (i32.const 8)) (i32.const 0xff)))
+    ;; The frame is at the start of memory.
+    (i32.const 0))
+)
+"#;
+
+    /// The spec's own example must follow the spec.
     #[test]
     fn the_specs_example_is_a_logo() {
-        let spec = include_str!("../../../docs/logo-spec.md");
-        let start = spec.find("```wat\n").expect("a ```wat block") + "```wat\n".len();
-        let end = start + spec[start..].find("```").unwrap();
-        let bytes = wat::parse_str(&spec[start..end]).unwrap();
+        let bytes = wat::parse_str(SPEC_EXAMPLE).unwrap();
         let mut logo = Logo::load(&bytes).unwrap();
         assert_eq!(logo.length(), 0.);
         let frame = logo.frame(0., 0x1a2b3c).unwrap();

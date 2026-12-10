@@ -10,6 +10,7 @@ mod emoji;
 mod formatting;
 mod icons;
 mod login;
+mod logo;
 mod menus;
 mod night_sky;
 mod notifications;

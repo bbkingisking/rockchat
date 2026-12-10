@@ -1,6 +1,6 @@
 //! The server's logo in the sidebar's top bar, if you've given it one: a
-//! WebAssembly module that draws itself (`docs/logo-spec.md`, run by the
-//! `logo` crate). It rests on its first frame, plays its loop while the bar
+//! WebAssembly module that draws itself (the rules and running it:
+//! `logo.rs`). It rests on its first frame, plays its loop while the bar
 //! is hovered, and finishes the loop when it isn't.
 //!
 //! rockchat ships no logos and knows no servers': a logo is a file you put in
@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use logo::{Frame, Logo};
+
+use crate::logo::{Frame, Logo};
 
 /// How large it's drawn, a square.
 pub const SIZE: Pixels = px(28.);

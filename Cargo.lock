@@ -4392,14 +4392,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "logo"
-version = "0.1.0"
-dependencies = [
- "wasmi",
- "wat",
-]
-
-[[package]]
 name = "loop9"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6299,7 +6291,6 @@ dependencies = [
  "keyring",
  "ksni",
  "log",
- "logo",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6313,6 +6304,8 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "wasmi",
+ "wat",
 ]
 
 [[package]]
