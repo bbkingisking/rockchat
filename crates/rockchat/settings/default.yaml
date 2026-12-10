@@ -1,4 +1,4 @@
-# rochat's default settings: every setting, with its default and what it
+# rockchat's default settings: every setting, with its default and what it
 # does. This file is read-only, and part of the app: to change a setting,
 # copy its line into your own settings.yaml and change it there. Anything
 # your file doesn't mention keeps the default below.

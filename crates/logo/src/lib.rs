@@ -1,4 +1,4 @@
-//! rochat's logos: a WebAssembly module that, given a moment in its loop,
+//! rockchat's logos: a WebAssembly module that, given a moment in its loop,
 //! returns the polygons to paint. The rules are `docs/logo-spec.md`; this is
 //! the reference for them. [`Logo::load`] checks a module against every one,
 //! [`Logo::frame`] runs it under the limits and checks what it returns.

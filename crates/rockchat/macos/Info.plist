@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- rochat.app's Info.plist. scripts/bundle-macos.sh fills in @VERSION@ (from crates/rochat/Cargo.toml). -->
+<!-- rockchat.app's Info.plist. scripts/bundle-macos.sh fills in @VERSION@ (from crates/rockchat/Cargo.toml). -->
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>rochat</string>
+    <string>rockchat</string>
     <key>CFBundleDisplayName</key>
-    <string>rochat</string>
+    <string>rockchat</string>
     <key>CFBundleIdentifier</key>
-    <string>app.rochat.desktop</string>
+    <string>app.rockchat.desktop</string>
     <key>CFBundleExecutable</key>
-    <string>rochat</string>
+    <string>rockchat</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>

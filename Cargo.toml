@@ -6,7 +6,7 @@ members = ["crates/*"]
 exclude = ["references"]
 # What plain `cargo run` / `cargo build` / `cargo test` work on: the app. Use
 # `-p <crate>` for another (`cargo run -p fake-server`), or `--workspace` for all.
-default-members = ["crates/rochat"]
+default-members = ["crates/rockchat"]
 
 # Settings every crate in the workspace inherits with `edition.workspace = true`.
 [workspace.package]

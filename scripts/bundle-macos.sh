@@ -1,12 +1,12 @@
 #!/bin/sh
-# Wraps a release build of rochat into rochat.app, and optionally a .dmg.
+# Wraps a release build of rockchat into rockchat.app, and optionally a .dmg.
 #
 #   scripts/bundle-macos.sh [--dmg]
 #
-# The app ends up in target/bundle/rochat.app (the .dmg next to it). It's
+# The app ends up in target/bundle/rockchat.app (the .dmg next to it). It's
 # for Apple silicon Macs only, built on one.
 #
-# The icon is made here from crates/rochat/assets/icon.svg, with rsvg-convert
+# The icon is made here from crates/rockchat/assets/icon.svg, with rsvg-convert
 # (brew install librsvg) or Inkscape, whichever is installed. Without that
 # file, the app gets macOS's default icon.
 #
@@ -26,27 +26,27 @@ for arg in "$@"; do
     esac
 done
 
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rochat/Cargo.toml | head -1)
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rockchat/Cargo.toml | head -1)
 OUT=target/bundle
-APP="$OUT/rochat.app"
+APP="$OUT/rockchat.app"
 SIGN_IDENTITY="${SIGN_IDENTITY:-rochat dev}"
 
-echo "==> building rochat $VERSION (release)"
+echo "==> building rockchat $VERSION (release)"
 if [ "$(uname -m)" != arm64 ]; then
-    echo "rochat's Mac app is for Apple silicon: build it on one" >&2
+    echo "rockchat's Mac app is for Apple silicon: build it on one" >&2
     exit 1
 fi
-cargo build --release -p rochat
-BIN=target/release/rochat
+cargo build --release -p rockchat
+BIN=target/release/rockchat
 
 echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/rochat"
-sed "s/@VERSION@/$VERSION/g" crates/rochat/macos/Info.plist > "$APP/Contents/Info.plist"
+cp "$BIN" "$APP/Contents/MacOS/rockchat"
+sed "s/@VERSION@/$VERSION/g" crates/rockchat/macos/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-ICON_SVG=crates/rochat/assets/icon.svg
+ICON_SVG=crates/rockchat/assets/icon.svg
 if [ -f "$ICON_SVG" ]; then
 echo "==> making the icon"
 ICONSET="$OUT/AppIcon.iconset"
@@ -80,14 +80,14 @@ else
 fi
 
 if [ "$DMG" = yes ]; then
-    DMG_FILE="$OUT/rochat-$VERSION.dmg"
+    DMG_FILE="$OUT/rockchat-$VERSION.dmg"
     echo "==> making $DMG_FILE"
     STAGE="$OUT/dmg"
     rm -rf "$STAGE" "$DMG_FILE"
     mkdir -p "$STAGE"
     cp -R "$APP" "$STAGE/"
     ln -s /Applications "$STAGE/Applications"   # drag the app onto it to install
-    hdiutil create -volname "rochat $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_FILE" >/dev/null
+    hdiutil create -volname "rockchat $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG_FILE" >/dev/null
     rm -rf "$STAGE"
 fi
 echo "==> done: $APP"

@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn pictures_get_square_thumbnails() {
-        let dir = std::env::temp_dir().join(format!("rochat-thumb-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rockchat-thumb-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("wide.png");
         image::RgbaImage::new(400, 100).save(&path).unwrap();

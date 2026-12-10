@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub const CUSTOM_EMOJI: &[(&str, &[&str], [u8; 3])] = &[
     ("partyparrot", &["parrot"], [0xE0, 0x40, 0x90]),
     ("shipit", &[], [0x30, 0xA0, 0x60]),
-    ("rochat", &["rc"], [0x50, 0x70, 0xE0]),
+    ("rockchat", &["rc"], [0x50, 0x70, 0xE0]),
 ];
 
 pub fn custom_emoji_json() -> Value {

@@ -70,7 +70,7 @@ impl Prepared {
         }
     }
 
-    /// `None` for a kind of picture this rochat doesn't draw.
+    /// `None` for a kind of picture this rockchat doesn't draw.
     fn from_stored(stored: StoredPicture) -> Option<Self> {
         let format = match stored.content_type.as_str() {
             "image/png" => ImageFormat::Png,
@@ -193,7 +193,7 @@ impl Attachments {
         let folder = self
             .cache
             .files_dir()
-            .unwrap_or_else(|| std::env::temp_dir().join("rochat"));
+            .unwrap_or_else(|| std::env::temp_dir().join("rockchat"));
         let name = file.title.as_deref().unwrap_or("file");
         let path = folder.join(format!(
             "{:016x}-{}",

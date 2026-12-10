@@ -277,7 +277,7 @@ impl Overrides {
 fn save_picture(from: &Path, to: &Path) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(from).map_err(|e| format!("Can't read it: {e}"))?;
     let picture = image::load_from_memory(&bytes)
-        .map_err(|_| "Not a picture rochat can read (PNG, JPEG, GIF or WebP)".to_owned())?;
+        .map_err(|_| "Not a picture rockchat can read (PNG, JPEG, GIF or WebP)".to_owned())?;
     let small = picture.resize_to_fill(
         MAX_PIXELS,
         MAX_PIXELS,

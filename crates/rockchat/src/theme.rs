@@ -1,4 +1,4 @@
-//! rochat's look: a light and a dark theme after Cinny's colours, in
+//! rockchat's look: a light and a dark theme after Cinny's colours, in
 //! `themes/cinny.json`, in the OS's own interface font (`.SystemUIFont`,
 //! GPUI's name for it: San Francisco on macOS). Which theme shows, and the
 //! text size, are settings (`settings.rs`).

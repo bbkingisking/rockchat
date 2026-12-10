@@ -41,7 +41,7 @@ enum Screen {
 }
 
 /// The root view of the window.
-struct Rochat {
+struct Rockchat {
     screen: Screen,
     /// Listens to the current screen for "I'm done" (logged in / logged out).
     /// Replaced along with the screen; dropping it unsubscribes from the old one.
@@ -52,7 +52,7 @@ struct Rochat {
     _activation: Subscription,
 }
 
-impl Rochat {
+impl Rockchat {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // On macOS, closing this window only hides the app: it keeps
         // running, so the notifications and the Dock badge keep coming, and
@@ -151,7 +151,7 @@ impl Rochat {
     }
 }
 
-impl Render for Rochat {
+impl Render for Rockchat {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let screen = match &self.screen {
             // The login screen fills the window (its card on the night sky)...
@@ -173,15 +173,15 @@ impl Render for Rochat {
 pub(crate) fn open_main_window(cx: &mut App) {
     // Wraps our view in a `Root`, which hosts dialogs and notifications.
     open_window(WindowOptions::default(), cx, |window, cx| {
-        cx.new(|cx| Rochat::new(window, cx))
+        cx.new(|cx| Rockchat::new(window, cx))
     })
     .detach_and_log_err(cx);
 }
 
 fn main() {
-    // Problems are printed by default; `RUST_LOG=rochat=debug` shows what
+    // Problems are printed by default; `RUST_LOG=rockchat=debug` shows what
     // the app is doing too (where rooms and pictures come from, syncs...).
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("rochat=info"))
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("rockchat=info"))
         .init();
     // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
     let app = gpui_kit::application().with_assets(icons::AppAssets);

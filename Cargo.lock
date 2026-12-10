@@ -6284,7 +6284,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rochat"
+name = "rockchat"
 version = "0.1.0"
 dependencies = [
  "async-channel",

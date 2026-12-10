@@ -658,7 +658,7 @@ const LINES: &[&str] = &[
     "I'll take a look after lunch.",
     "Sounds good to me 👍",
     ":partyparrot: :shipit:",
-    "Released! :rochat: Thanks @everyone, and see #announcements for the notes.",
+    "Released! :rockchat: Thanks @everyone, and see #announcements for the notes.",
     "Use ~the old flag~ `--fast` instead, it's _much_ quicker.",
     "```rust\nfn main() {\n    println!(\"hello\");\n}\n```",
     "Can we move the meeting to 3pm?",
@@ -854,7 +854,7 @@ pub fn generate() -> World {
 
 /// Where login tokens are kept between runs: the system's temporary folder.
 fn tokens_file() -> std::path::PathBuf {
-    std::env::temp_dir().join("rochat-fake-server-tokens.txt")
+    std::env::temp_dir().join("rockchat-fake-server-tokens.txt")
 }
 
 impl World {

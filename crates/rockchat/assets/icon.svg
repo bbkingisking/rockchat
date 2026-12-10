@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- rochat's app icon: a low-poly wolf with a rocket on its back, leaping past a red moon, on a night sky.
+  <!-- rockchat's app icon: a low-poly wolf with a rocket on its back, leaping past a red moon, on a night sky.
        Started from rockets/01.svg; the wolf ("bushy"), the rocket and its flame ("tongues") redrawn in references/app-icon/experiments/wolf-shapes/.
        macOS layout: 1024 canvas, an 824 rounded square at 100,100. -->
   <defs>

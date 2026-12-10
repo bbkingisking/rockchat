@@ -24,7 +24,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// rather than anything about the user.
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
-        .user_agent("rochat (link previews)")
+        .user_agent("rockchat (link previews)")
         .timeout(Duration::from_secs(15))
         .build()
         .unwrap_or_default()

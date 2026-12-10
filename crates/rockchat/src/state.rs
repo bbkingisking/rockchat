@@ -65,10 +65,10 @@ impl State {
     }
 }
 
-/// rochat's folder for settings and state: `~/Library/Application
-/// Support/rochat` on macOS, `~/.config/rochat` on Linux.
+/// rockchat's folder for settings and state: `~/Library/Application
+/// Support/rockchat` on macOS, `~/.config/rockchat` on Linux.
 pub fn config_dir() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("rochat"))
+    Some(dirs::config_dir()?.join("rockchat"))
 }
 
 fn path() -> Option<PathBuf> {

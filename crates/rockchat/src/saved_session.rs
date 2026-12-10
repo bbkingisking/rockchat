@@ -1,5 +1,5 @@
 //! Remembering logged-in sessions between launches: in the macOS Keychain;
-//! elsewhere in a file only you can read (`~/.local/share/rochat/sessions.json`,
+//! elsewhere in a file only you can read (`~/.local/share/rockchat/sessions.json`,
 //! mode 0600), or, built with the `secret-service` feature, in the Secret
 //! Service (GNOME Keyring, KeePassXC, ...).
 //!
@@ -110,8 +110,8 @@ mod keyring_store {
     use super::{Result, StoreError};
     use keyring::Entry;
 
-    /// Shown in Keychain Access as "rochat".
-    const SERVICE: &str = "rochat";
+    /// Shown in Keychain Access as "rockchat".
+    const SERVICE: &str = "rockchat";
 
     /// How long a Secret Service call may take before it counts as failed:
     /// one that wants an unlock prompt it can't show never answers. Time
@@ -192,12 +192,12 @@ mod file_store {
     /// One read-change-write at a time, within the app.
     static LOCK: Mutex<()> = Mutex::new(());
 
-    /// `~/.local/share/rochat/sessions.json`: data, not settings, so it
+    /// `~/.local/share/rockchat/sessions.json`: data, not settings, so it
     /// doesn't travel with a synced `~/.config`.
     fn path() -> Result<PathBuf> {
         dirs::data_dir()
-            .map(|dir| dir.join("rochat").join("sessions.json"))
-            .ok_or_else(|| StoreError("there's no folder for rochat's data".into()))
+            .map(|dir| dir.join("rockchat").join("sessions.json"))
+            .ok_or_else(|| StoreError("there's no folder for rockchat's data".into()))
     }
 
     fn load() -> Result<BTreeMap<String, String>> {

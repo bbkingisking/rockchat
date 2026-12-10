@@ -383,12 +383,12 @@ async fn check_realtime(session: &Session, username: &str, write: bool) {
         Some(room) => {
             let step = Duration::from_secs(1);
             println!("  {:>5.1?} REST: send", started.elapsed());
-            match session.send(&room.id, "rochat realtime test").await {
+            match session.send(&room.id, "rockchat realtime test").await {
                 Ok(sent) => {
                     tokio::time::sleep(step).await;
                     println!("  {:>5.1?} REST: edit", started.elapsed());
                     if let Err(error) = session
-                        .edit(&room.id, &sent.id, "rochat realtime test (edited)")
+                        .edit(&room.id, &sent.id, "rockchat realtime test (edited)")
                         .await
                     {
                         println!("  edit → {}", describe(&error));
@@ -512,7 +512,7 @@ async fn check_writes(session: &Session, username: &str) {
     };
     println!("note-to-self room → {:?} room", room.kind);
 
-    let sent = match session.send(&room.id, "rochat probe test").await {
+    let sent = match session.send(&room.id, "rockchat probe test").await {
         Ok(message) => message,
         Err(error) => {
             println!("send → {}", describe(&error));
@@ -526,7 +526,7 @@ async fn check_writes(session: &Session, username: &str) {
 
     // From here on a message exists: whatever happens, try to delete it.
     match session
-        .edit(&room.id, &sent.id, "rochat probe test (edited)")
+        .edit(&room.id, &sent.id, "rockchat probe test (edited)")
         .await
     {
         Ok(edited) => println!(
@@ -550,7 +550,7 @@ async fn check_writes(session: &Session, username: &str) {
         sent.id
     );
     match session
-        .send(&room.id, &format!("[ ]({link}) rochat probe reply test"))
+        .send(&room.id, &format!("[ ]({link}) rockchat probe reply test"))
         .await
     {
         Ok(reply) => {
@@ -615,7 +615,7 @@ const ONE_PIXEL_PNG: &[u8] = &[
 /// deletes the message.
 async fn check_upload(session: &Session, room: &Room) {
     let with = FileMessage {
-        msg: Some("rochat probe file test".into()),
+        msg: Some("rockchat probe file test".into()),
         description: Some("a description".into()),
         thread_id: None,
     };

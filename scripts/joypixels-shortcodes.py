@@ -1,10 +1,10 @@
-"""Makes crates/rochat/data/joypixels-shortcodes.tsv: JoyPixels' emoji short
+"""Makes crates/rockchat/data/joypixels-shortcodes.tsv: JoyPixels' emoji short
 names (what Rocket.Chat's emoji picker writes, like :slight_smile:), each
 with its emoji, from Emoji Toolkit's emoji.json (its non-artwork files are
 MIT-licensed: https://github.com/joypixels/emoji-toolkit).
 
     curl -LO https://raw.githubusercontent.com/joypixels/emoji-toolkit/master/emoji.json
-    python3 -I scripts/joypixels-shortcodes.py emoji.json > crates/rochat/data/joypixels-shortcodes.tsv
+    python3 -I scripts/joypixels-shortcodes.py emoji.json > crates/rockchat/data/joypixels-shortcodes.tsv
 """
 import json
 import sys

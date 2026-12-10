@@ -1,5 +1,0 @@
-# rochat's settings: only what you changed. Anything missing has its default;
-# rochat's default-settings.yaml lists every setting and what it does.
-#
-# Edit away: rochat reads this file again when its window comes to the
-# front. Changing a setting in rochat rewrites the file, comments included.

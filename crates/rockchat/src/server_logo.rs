@@ -3,7 +3,7 @@
 //! `logo` crate). It rests on its first frame, plays its loop while the bar
 //! is hovered, and finishes the loop when it isn't.
 //!
-//! rochat ships no logos and knows no servers': a logo is a file you put in
+//! rockchat ships no logos and knows no servers': a logo is a file you put in
 //! the server's overrides folder, `logo.wasm` in [`overrides_dir`], put
 //! there from Settings → Server.
 
@@ -18,7 +18,7 @@ use logo::{Frame, Logo};
 pub const SIZE: Pixels = px(28.);
 
 /// Where your overrides for a server are kept:
-/// `~/Library/Application Support/rochat/overrides/<host>/` on macOS.
+/// `~/Library/Application Support/rockchat/overrides/<host>/` on macOS.
 /// Not the cache: they're your own, and stay when you log out.
 pub fn overrides_dir(server: &str) -> Option<PathBuf> {
     let host = server
@@ -28,7 +28,7 @@ pub fn overrides_dir(server: &str) -> Option<PathBuf> {
         .replace(['/', ':'], "_");
     Some(
         dirs::config_dir()?
-            .join("rochat")
+            .join("rockchat")
             .join("overrides")
             .join(host),
     )
@@ -255,8 +255,8 @@ mod tests {
     #[test]
     fn a_folder_per_server() {
         let dir = overrides_dir("https://chat.example.com/").unwrap();
-        assert!(dir.ends_with("rochat/overrides/chat.example.com"));
+        assert!(dir.ends_with("rockchat/overrides/chat.example.com"));
         let dir = overrides_dir("http://localhost:3000").unwrap();
-        assert!(dir.ends_with("rochat/overrides/localhost_3000"));
+        assert!(dir.ends_with("rockchat/overrides/localhost_3000"));
     }
 }

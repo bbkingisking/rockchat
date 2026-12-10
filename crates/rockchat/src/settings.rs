@@ -1,10 +1,10 @@
-//! What you can change about rochat: light or dark, the text size,
+//! What you can change about rockchat: light or dark, the text size,
 //! whether to reduce motion, and vim mode.
 //!
 //! As in Zed, the defaults come from a file that's part of the app
 //! (`settings/default.yaml`, every setting documented), and yours sit on
-//! top: `settings.yaml` in rochat's config folder (`~/Library/Application
-//! Support/rochat/` on macOS, `~/.config/rochat/` on Linux), holding only
+//! top: `settings.yaml` in rockchat's config folder (`~/Library/Application
+//! Support/rockchat/` on macOS, `~/.config/rockchat/` on Linux), holding only
 //! what differs from the defaults. Made to be
 //! edited by hand too: it's read again whenever the window comes to the
 //! front. It survives logging out, since nothing in it is about the account.
@@ -263,7 +263,7 @@ impl Settings {
             return;
         }
         settings.save();
-        // What rochat wrote is good, whatever the file said before.
+        // What rockchat wrote is good, whatever the file said before.
         cx.set_global(FileProblem(None));
         cx.set_global(settings);
         apply(window, cx);
@@ -271,7 +271,7 @@ impl Settings {
 }
 
 /// Opens `settings.yaml` in the OS's text editor (written first if it's
-/// missing). Changes made there apply when rochat comes to the front.
+/// missing). Changes made there apply when rockchat comes to the front.
 pub fn edit_file() {
     let Some(path) = path() else { return };
     if !path.exists() {
@@ -329,7 +329,7 @@ fn open_in_editor(path: &std::path::Path) {
     }
 }
 
-/// `settings.yaml` in rochat's config folder.
+/// `settings.yaml` in rockchat's config folder.
 pub fn path() -> Option<PathBuf> {
     Some(crate::state::config_dir()?.join("settings.yaml"))
 }

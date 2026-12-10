@@ -11,7 +11,7 @@
 //! The icon is drawn from the app's SVG at a few sizes and sent as pixels,
 //! so nothing needs installing in an icon theme. Started on a thread of its
 //! own: D-Bus must never delay the window, and without a tray host (or
-//! D-Bus) rochat just has no tray.
+//! D-Bus) rockchat just has no tray.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -70,7 +70,7 @@ pub fn start(cx: &mut App) {
     let shown = Arc::new(AtomicBool::new(false));
     let thread_shown = shown.clone();
     let started = std::thread::Builder::new()
-        .name("rochat-tray".into())
+        .name("rockchat-tray".into())
         .spawn(move || run(requests, attention_changes, thread_shown));
     if let Err(error) = started {
         log::warn!("tray: couldn't start its thread: {error}");
@@ -96,7 +96,7 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
-/// Whether a tray host shows rochat's icon now: only then does closing the
+/// Whether a tray host shows rockchat's icon now: only then does closing the
 /// window send it there.
 pub fn shown(cx: &App) -> bool {
     cx.try_global::<Tray>()
@@ -246,11 +246,11 @@ struct Icon {
 
 impl ksni::Tray for Icon {
     fn id(&self) -> String {
-        "rochat".into()
+        "rockchat".into()
     }
 
     fn title(&self) -> String {
-        "rochat".into()
+        "rockchat".into()
     }
 
     fn category(&self) -> ksni::Category {
@@ -276,7 +276,7 @@ impl ksni::Tray for Icon {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         vec![
             ksni::menu::StandardItem {
-                label: "Open rochat".into(),
+                label: "Open rockchat".into(),
                 activate: Box::new(|icon: &mut Self| {
                     _ = icon.requests.try_send(Request::Open);
                 }),

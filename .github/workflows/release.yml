@@ -1,4 +1,4 @@
-# Builds rochat's packages: a macOS .dmg (Apple silicon only) and
+# Builds rockchat's packages: a macOS .dmg (Apple silicon only) and
 # a Fedora RPM for 64-bit ARM. Run it by hand from the Actions tab (the
 # packages are kept with the run), or push a tag like v0.1.0 to also attach
 # them to a GitHub release.
@@ -29,7 +29,7 @@ jobs:
         run: scripts/bundle-macos.sh --dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: rochat-macos
+          name: rockchat-macos
           path: target/bundle/*.dmg
           if-no-files-found: error
 
@@ -55,7 +55,7 @@ jobs:
         run: scripts/package-rpm.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: rochat-fedora-aarch64
+          name: rockchat-fedora-aarch64
           path: target/rpm/*.rpm
           if-no-files-found: error
 
@@ -74,4 +74,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" packages/* \
-            --repo "$GITHUB_REPOSITORY" --title "rochat $GITHUB_REF_NAME" --generate-notes
+            --repo "$GITHUB_REPOSITORY" --title "rockchat $GITHUB_REF_NAME" --generate-notes

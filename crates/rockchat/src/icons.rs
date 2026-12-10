@@ -1,4 +1,4 @@
-//! The icons rochat draws itself, bundled into the app.
+//! The icons rockchat draws itself, bundled into the app.
 //!
 //! GPUI Kit's own `Assets` holds only the ~100 icons its components use; an
 //! icon outside that set is silently drawn as nothing. So every `IconName`

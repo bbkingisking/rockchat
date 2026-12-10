@@ -1,0 +1,5 @@
+# rockchat's settings: only what you changed. Anything missing has its default;
+# rockchat's default-settings.yaml lists every setting and what it does.
+#
+# Edit away: rockchat reads this file again when its window comes to the
+# front. Changing a setting in rockchat rewrites the file, comments included.

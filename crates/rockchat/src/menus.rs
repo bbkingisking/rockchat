@@ -1,4 +1,4 @@
-//! What every Mac app has: the menu bar (rochat, Edit, Window) and the
+//! What every Mac app has: the menu bar (rockchat, Edit, Window) and the
 //! keys that go with it, Cmd+W to close a window, Cmd+Q to quit and so
 //! on. The same keys with Ctrl elsewhere, where there's no menu bar.
 
@@ -10,9 +10,9 @@ use crate::workspace::OpenSettings;
 actions!(
     app,
     [
-        /// Quits rochat.
+        /// Quits rockchat.
         Quit,
-        /// Hides rochat's windows.
+        /// Hides rockchat's windows.
         Hide,
         /// Hides every other app's windows.
         HideOthers,
@@ -61,7 +61,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| {
         // The main window hides the app instead on macOS; on Linux it
         // closes to the tray, if one's shown and someone's logged in; else
-        // it quits (as in `Rochat::new`).
+        // it quits (as in `Rockchat::new`).
         let main = cx.try_global::<MainWindow>().map(|main| main.0);
         if let Some(main) = main
             && cx.active_window() == Some(main)
@@ -104,16 +104,16 @@ pub fn install(cx: &mut App) {
 
     cx.set_menus([
         // macOS titles the first menu with the app's name, whatever it's called.
-        Menu::new("rochat").items([
+        Menu::new("rockchat").items([
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide rochat", Hide),
+            MenuItem::action("Hide rockchat", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit rochat", Quit),
+            MenuItem::action("Quit rockchat", Quit),
         ]),
         // The text fields' own actions, so their keys show in the menu and
         // macOS's services and dictation find them.

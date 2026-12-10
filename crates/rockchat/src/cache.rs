@@ -115,7 +115,7 @@ pub struct StoredAvatar {
 /// Opens (or makes) the cache for a user on a server, locked with their
 /// login token. Slow (key stretching) and on the disk: call off the main thread.
 pub fn open(server: &str, user_id: &str, auth_token: &str) -> Result<Opened, String> {
-    let folder = dirs::cache_dir().ok_or("no cache folder")?.join("rochat");
+    let folder = dirs::cache_dir().ok_or("no cache folder")?.join("rockchat");
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {folder:?}: {e}"))?;
     // A name that doesn't spell out the server or the user.
     let path = folder.join(format!("{:016x}.db", fnv1a(&format!("{server}|{user_id}"))));
@@ -676,7 +676,7 @@ mod tests {
 
         impl TempPath {
             pub fn new() -> Self {
-                let name = format!("rochat-test-{}-{}.db", std::process::id(), rand());
+                let name = format!("rockchat-test-{}-{}.db", std::process::id(), rand());
                 TempPath(std::env::temp_dir().join(name))
             }
         }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use logo::{FUEL, Logo, MAX_MEMORY};
 
-/// rochat's sidebar in its dark theme.
+/// rockchat's sidebar in its dark theme.
 const BACKGROUND: u32 = 0x1a1a1a;
 
 fn main() {
