@@ -31,7 +31,7 @@ wasmi = { version = "2", default-features = false, features = ["stable", "std", 
 libc = "0.2"
 
 [features]
-# Off macOS, keep saved logins in the Secret Service (GNOME Keyring,
+# On Linux, keep saved logins in the Secret Service (GNOME Keyring,
 # KeePassXC, ...) instead of a file only you can read. See saved_session.rs.
 secret-service = ["dep:keyring"]
 
@@ -46,10 +46,9 @@ async-channel = "2"
 ksni = { version = "0.3.6", features = ["blocking"] }
 resvg = { version = "0.49", default-features = false }
 
-# The Keychain, for saved logins; and for the Dock icon's badge, which GPUI
-# doesn't offer (already in the build, via GPUI).
+# For the Dock icon's badge, which GPUI doesn't offer (already in the
+# build, via GPUI).
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = "4.2.0"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

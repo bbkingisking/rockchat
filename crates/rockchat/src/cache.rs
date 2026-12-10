@@ -4,8 +4,8 @@
 //!
 //! One SQLite file per server and user, in the OS's cache folder, encrypted
 //! with SQLCipher. The key is the login's token, hashed to the key's size;
-//! the token is kept in the OS's secure storage (see `saved_session`): no
-//! secret of its own, so no second keychain prompt. The token is already a
+//! the token is kept with the saved session (see `saved_session`): no
+//! secret of its own to keep. The token is already a
 //! long random secret, so SQLCipher's key stretching (meant for passwords
 //! people choose) would only slow down every launch; it's skipped. A new token (a new login) can't read the old file,
 //! which is then started afresh. Logging out deletes the file.

@@ -1,12 +1,19 @@
-//! Remembering logged-in sessions between launches: in the macOS Keychain;
-//! elsewhere in a file only you can read (`~/.local/share/rockchat/sessions.json`,
-//! mode 0600), or, built with the `secret-service` feature, in the Secret
-//! Service (GNOME Keyring, KeePassXC, ...).
+//! Remembering logged-in sessions between launches: in a file only you can
+//! read (`sessions.json`, mode 0600, in the app's data folder:
+//! `~/Library/Application Support/rockchat` on macOS,
+//! `~/.local/share/rockchat` on Linux), or, built with the `secret-service`
+//! feature (Linux), in the Secret Service (GNOME Keyring, KeePassXC, ...).
 //!
 //! The file, as quill and others do: the Secret Service is often missing,
 //! locked with no way to unlock it, or taken over by something else on a
 //! minimal desktop. It keeps the sessions from other users of the machine,
-//! though not from programs running as you.
+//! though not from programs running as you; on disk, FileVault (or LUKS)
+//! encrypts it. Not encrypted by the app: the key would have to be kept
+//! somewhere, and a key next to the file guards nothing. (The cache's key
+//! is the token itself, hashed: it can't guard the token.)
+//!
+//! Not the macOS Keychain, which it used to be: it trusts an app by its
+//! signature, and asked for the password again after every update anyway.
 //!
 //! One session per server, so switching servers (e.g. to a test server and
 //! back) doesn't mean logging in again. Plus a note of the server used last,
@@ -20,11 +27,11 @@ use rocketchat_api::auth::Credentials;
 use rocketchat_api::user::User;
 use serde::{Deserialize, Serialize};
 
-// The Keychain (or Secret Service) where there is one, except in the
-// sandbox: its logins go in its own folder, with the file.
+// The Secret Service if built with it, except in the sandbox: its logins go
+// in its own folder, with the file.
 
 fn read(account: &str) -> Result<Option<String>> {
-    #[cfg(any(target_os = "macos", feature = "secret-service"))]
+    #[cfg(feature = "secret-service")]
     if !crate::paths::sandboxed() {
         return keyring_store::read(account);
     }
@@ -32,7 +39,7 @@ fn read(account: &str) -> Result<Option<String>> {
 }
 
 fn write(account: &str, secret: String) -> Result<()> {
-    #[cfg(any(target_os = "macos", feature = "secret-service"))]
+    #[cfg(feature = "secret-service")]
     if !crate::paths::sandboxed() {
         return keyring_store::write(account, secret);
     }
@@ -40,7 +47,7 @@ fn write(account: &str, secret: String) -> Result<()> {
 }
 
 fn remove(account: &str) -> Result<()> {
-    #[cfg(any(target_os = "macos", feature = "secret-service"))]
+    #[cfg(feature = "secret-service")]
     if !crate::paths::sandboxed() {
         return keyring_store::remove(account);
     }
@@ -126,19 +133,18 @@ impl SavedSession {
     }
 }
 
-/// The Keychain on macOS; the Secret Service elsewhere (the feature).
-#[cfg(any(target_os = "macos", feature = "secret-service"))]
+/// The Secret Service (the feature; Linux only).
+#[cfg(feature = "secret-service")]
 mod keyring_store {
     use super::{Result, StoreError};
     use keyring::Entry;
 
-    /// Shown in Keychain Access as "rockchat".
+    /// Shown in Seahorse and the like as "rockchat".
     const SERVICE: &str = "rockchat";
 
     /// How long a Secret Service call may take before it counts as failed:
     /// one that wants an unlock prompt it can't show never answers. Time
     /// enough to type a password into a prompt that does show.
-    #[cfg(not(target_os = "macos"))]
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
     fn failed(error: keyring::Error) -> StoreError {
@@ -174,15 +180,8 @@ mod keyring_store {
         )
     }
 
-    /// Runs one call. On macOS as it is: the Keychain answers, if only after
-    /// its permission prompt. Elsewhere on a thread of its own, given up on
-    /// after [`PATIENCE`] (the thread is left to finish, or not, by itself).
-    #[cfg(target_os = "macos")]
-    fn in_time<T>(call: impl FnOnce() -> keyring::Result<T>) -> Result<T> {
-        call().map_err(failed)
-    }
-
-    #[cfg(not(target_os = "macos"))]
+    /// Runs one call, on a thread of its own, given up on after
+    /// [`PATIENCE`] (the thread is left to finish, or not, by itself).
     fn in_time<T: Send + 'static>(
         call: impl FnOnce() -> keyring::Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -204,7 +203,7 @@ mod keyring_store {
 }
 
 /// A JSON file of account → secret, readable and writable by you only.
-/// Where there's no Keychain or Secret Service, and in the sandbox.
+/// Unless built with the Secret Service; and always in the sandbox.
 mod file_store {
     use super::{Result, StoreError};
     use std::collections::BTreeMap;
@@ -214,7 +213,8 @@ mod file_store {
     /// One read-change-write at a time, within the app.
     static LOCK: Mutex<()> = Mutex::new(());
 
-    /// `~/.local/share/rockchat/sessions.json`: data, not settings, so it
+    /// `sessions.json` in the data folder (`~/Library/Application Support/
+    /// rockchat`, `~/.local/share/rockchat`): data, not settings, so it
     /// doesn't travel with a synced `~/.config`.
     fn path() -> Result<PathBuf> {
         crate::paths::data_dir()
