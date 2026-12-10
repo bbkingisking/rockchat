@@ -30,7 +30,7 @@ use crate::overrides::Overrides;
 use crate::presence::Online;
 use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
-use crate::room_view::{Forward, JumpTarget, Move, PasteFiles, RoomView};
+use crate::room_view::{EditLastMessage, Forward, JumpTarget, Move, PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
 use crate::server_logo::ServerLogo;
 use crate::settings::Settings;
@@ -256,6 +256,8 @@ actions!(
         ReplyToMessage,
         ForwardMessage,
         CopyMessage,
+        EditMessage,
+        DeleteMessage,
         OpenFromMessage,
         JumpFromMessage,
         NextRoom,
@@ -280,6 +282,7 @@ const VIM_KEYS: &[(&str, &str)] = &[
     ("r", "Reply to the message"),
     ("f", "Forward it"),
     ("y", "Copy its text"),
+    ("e  dd", "Edit or delete it (yours)"),
     ("o", "Open its link or attachment"),
     ("Enter", "Go to the message it answers"),
     ("J  K", "Next or previous room"),
@@ -340,6 +343,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         // Pasting in the composer: a copied picture or files are attached;
         // text goes on to the composer's own paste.
         KeyBinding::new(PASTE_KEY, PasteFiles, Some("Composer > Input")),
+        // Up in an empty composer edits your last message.
+        KeyBinding::new("up", EditLastMessage, Some("Composer > Input")),
         // Up and down in the finder, for vim and emacs hands too. Set on
         // its search field, where these keys would otherwise edit the text.
         KeyBinding::new("ctrl-j", SelectDown, Some("Command > Input")),
@@ -358,6 +363,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("r", ReplyToMessage, Some(VIM)),
         KeyBinding::new("f", ForwardMessage, Some(VIM)),
         KeyBinding::new("y", CopyMessage, Some(VIM)),
+        KeyBinding::new("e", EditMessage, Some(VIM)),
+        KeyBinding::new("d d", DeleteMessage, Some(VIM)),
         KeyBinding::new("o", OpenFromMessage, Some(VIM)),
         KeyBinding::new("enter", JumpFromMessage, Some(VIM)),
         KeyBinding::new("J", NextRoom, Some(VIM)),
@@ -1466,9 +1473,11 @@ impl Workspace {
     }
 
     fn leave_composer(&mut self, _: &LeaveComposer, window: &mut Window, cx: &mut Context<Self>) {
-        // A reply being written goes first; the next Escape leaves.
+        // An edit or a reply being written goes first; the next Escape leaves.
         if let Some(view) = &self.open
-            && view.update(cx, |view, cx| view.cancel_reply(cx))
+            && view.update(cx, |view, cx| {
+                view.cancel_edit(window, cx) || view.cancel_reply(cx)
+            })
         {
             return;
         }
@@ -2108,6 +2117,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &CopyMessage, window, cx| {
                 this.on_open_room(cx, |view, cx| view.copy_at_cursor(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &EditMessage, window, cx| {
+                this.on_open_room(cx, |view, cx| view.edit_at_cursor(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &DeleteMessage, window, cx| {
+                this.on_open_room(cx, |view, cx| view.delete_at_cursor(window, cx))
             }))
             .on_action(cx.listener(|this, _: &OpenFromMessage, window, cx| {
                 this.on_open_room(cx, |view, cx| view.open_at_cursor(window, cx))

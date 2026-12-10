@@ -8,9 +8,12 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, MoveToEnd, Textarea, TextareaState,
+};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -44,6 +47,9 @@ actions!(
         /// Cmd+V in the composer: attaches a copied picture or files, or
         /// else pastes text as usual.
         PasteFiles,
+        /// Up in an empty composer: edits your newest message, or else
+        /// moves the cursor up as usual.
+        EditLastMessage,
     ]
 );
 
@@ -254,6 +260,8 @@ pub struct RoomView {
     /// The message the next one sent answers: it's sent as a quote of it.
     /// The message the next one sent quotes: a reply, or a forward.
     replying: Option<Quoting>,
+    /// One of your messages being edited in the composer, if any.
+    editing: Option<Editing>,
     /// A message to scroll to once it's loaded (see `go_to_message`), and
     /// how many older pages were loaded looking for it.
     seeking: Option<String>,
@@ -413,6 +421,7 @@ impl RoomView {
             joining: false,
             _flash: None,
             replying: None,
+            editing: None,
             seeking: None,
             seek_pages: 0,
             swipe: None,
@@ -471,6 +480,9 @@ impl RoomView {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Outbox::Sending { .. } = self.outbox {
             return;
+        }
+        if self.editing.is_some() {
+            return self.save_edit(window, cx);
         }
         let text = self.composer.read(cx).value().trim().to_owned();
         // A forward goes as it is, words or not; anything else needs some.
@@ -783,6 +795,11 @@ impl RoomView {
             // Where Escape means "leave the composer" (see `workspace::bind_keys`).
             .key_context("Composer")
             .on_action(cx.listener(Self::paste_files))
+            .on_action(cx.listener(|this, _: &EditLastMessage, window, cx| {
+                if !this.edit_last(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .flex_none()
             // Clear of the last message above, and of the window's edges.
             .pt(px(14.))
@@ -1075,6 +1092,7 @@ impl RoomView {
     /// next quotes it. Replying to another message instead replaces it.
     pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         log::debug!("room {}: replying to a message", self.room.name());
+        self.cancel_edit(window, cx);
         self.replying = Some(Quoting {
             link: self.quote_link(&message),
             message,
@@ -1120,6 +1138,232 @@ impl RoomView {
         had
     }
 
+    /// Starts editing one of your messages: its text in the composer (what
+    /// was being written there comes back after), the message above it.
+    pub fn edit(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        if message.author.id != self.my_id || message.system.is_some() {
+            return;
+        }
+        log::debug!("room {}: editing a message", self.room.name());
+        self.replying = None;
+        let shown = message.shown_text().to_owned();
+        // A quote link before the words stays, hidden as it is in the bubble.
+        let prefix = message
+            .text
+            .strip_suffix(shown.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let draft = match self.editing.take() {
+            Some(editing) => editing.draft,
+            None => self.composer.read(cx).value().to_string(),
+        };
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(shown, window, cx));
+        self.editing = Some(Editing {
+            message,
+            prefix,
+            draft,
+        });
+        self.focus_composer(window, cx);
+        // At the end of the text, to carry on from there.
+        window.dispatch_action(Box::new(MoveToEnd), cx);
+        cx.notify();
+    }
+
+    /// Stops editing, putting back what was being written before; says
+    /// whether there was an edit (Escape drops it before leaving the composer).
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editing) = self.editing.take() else {
+            return false;
+        };
+        log::debug!("room {}: edit cancelled", self.room.name());
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value(editing.draft, window, cx)
+        });
+        cx.notify();
+        true
+    }
+
+    /// Up in an empty composer: edits your newest message. Says whether it did.
+    pub fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editing.is_some() || !self.composer.read(cx).value().is_empty() {
+            return false;
+        }
+        let Some(message) = self.loaded().and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message.author.id == self.my_id && message.system.is_none())
+                .cloned()
+        }) else {
+            return false;
+        };
+        self.edit(message, window, cx);
+        true
+    }
+
+    /// Enter while editing: saves the new text; with none left, asks to
+    /// delete the message instead.
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else {
+            return;
+        };
+        let text = self.composer.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            self.editing = Some(editing.clone());
+            return self.confirm_delete(editing.message, window, cx);
+        }
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value(editing.draft.clone(), window, cx)
+        });
+        cx.notify();
+        if text == editing.message.shown_text().trim() {
+            log::debug!("room {}: edit unchanged", self.room.name());
+            return;
+        }
+        log::debug!("room {}: saving an edit", self.room.name());
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let message_id = editing.message.id.clone();
+        let new_text = format!("{}{text}", editing.prefix);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result =
+                tokio_bridge::run(
+                    async move { session.edit(&room_id, &message_id, &new_text).await },
+                )
+                .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.outbox = Outbox::Idle;
+                match result {
+                    // Realtime brings it too; whichever is second replaces the first.
+                    Ok(message) => this.on_message(message, window, cx),
+                    Err(error) => {
+                        log::warn!("couldn't save an edit: {error}");
+                        this.outbox =
+                            Outbox::Failed(format!("Couldn't save the edit: {error}").into());
+                        // Back to editing, with what was typed.
+                        this.edit(editing.message, window, cx);
+                        this.composer
+                            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.outbox = Outbox::Sending { _task: task };
+    }
+
+    /// Asks before deleting one of your messages, then deletes it.
+    pub fn confirm_delete(
+        &mut self,
+        message: Message,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if message.author.id != self.my_id || message.system.is_some() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let message = message.clone();
+            alert
+                .title("Delete this message?")
+                .description("It's deleted for everyone in the room.")
+                .show_cancel(true)
+                .ok_text("Delete")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let message = message.clone();
+                    _ = this.update(cx, |view, cx| view.delete(message, window, cx));
+                    // Closes the dialog.
+                    true
+                })
+        });
+    }
+
+    fn delete(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("room {}: deleting a message", self.room.name());
+        // Deleting the message being edited ends the edit.
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.message.id == message.id)
+        {
+            self.cancel_edit(window, cx);
+        }
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let message_id = message.id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let id = message_id.clone();
+            let result =
+                tokio_bridge::run(async move { session.delete(&room_id, &id).await }).await;
+            _ = this.update_in(cx, |this, window, cx| match result {
+                // Realtime says so too; gone at once is nicer.
+                Ok(()) => this.on_message_deleted(&message_id, cx),
+                Err(error) => {
+                    log::warn!("couldn't delete a message: {error}");
+                    window.push_notification(format!("Couldn't delete it: {error}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `e`: edits the message under the cursor, if it's yours.
+    pub fn edit_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, message)) = self.cursor_at() else {
+            return;
+        };
+        if message.author.id != self.my_id || message.system.is_some() {
+            window.push_notification("Only your own messages can be edited.", cx);
+            return;
+        }
+        let message = message.clone();
+        self.edit(message, window, cx);
+    }
+
+    /// `dd`: deletes the message under the cursor, if it's yours (asking first).
+    pub fn delete_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, message)) = self.cursor_at() else {
+            return;
+        };
+        if message.author.id != self.my_id || message.system.is_some() {
+            window.push_notification("Only your own messages can be deleted.", cx);
+            return;
+        }
+        let message = message.clone();
+        self.confirm_delete(message, window, cx);
+    }
+
+    /// Above the composer while editing: the message as it was, and ×.
+    fn edit_bar(&self, editing: &Editing, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .pb_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(Icon::new(IconName::Pencil).text_color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(attachments::quote_box(
+                Some("Editing".into()),
+                quoted_text(&editing.message).into(),
+                cx,
+            )))
+            .child(
+                Button::new("cancel-edit")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Close).text_color(theme.muted_foreground))
+                    .tooltip("Cancel (Escape)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.cancel_edit(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// What makes a message a quote of `message` on Rocket.Chat: a link to
     /// it with no label, before the text. The server turns it into the
     /// quote attachment, and every client hides the link.
@@ -1136,6 +1380,9 @@ impl RoomView {
 
     /// Above the composer while replying or forwarding: the message, and ×.
     fn reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(editing) = &self.editing {
+            return Some(self.edit_bar(editing, cx));
+        }
         let quoting = self.replying.as_ref()?;
         let message = &quoting.message;
         let icon = if quoting.forwarded {
@@ -1338,14 +1585,8 @@ impl RoomView {
         let Some((_, message)) = self.cursor_at() else {
             return;
         };
-        let text = message.shown_text().to_owned();
-        if text.is_empty() {
-            window.push_notification("This message has no text to copy.", cx);
-            return;
-        }
-        log::debug!("room {}: copied a message", self.room.name());
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        window.push_notification("Copied.", cx);
+        let message = message.clone();
+        copy_text(&message, window, cx);
     }
 
     /// `o`: opens the first link in the message under the cursor, or else
@@ -1853,7 +2094,6 @@ impl RoomView {
                     });
                     // Anything someone wrote can be answered; events can't.
                     let can_reply = message.system.is_none();
-                    let reply_button = can_reply.then(|| reply_button(message, this.clone(), cx));
                     let offset = swiping
                         .as_ref()
                         .filter(|(id, _)| *id == message.id)
@@ -1861,7 +2101,6 @@ impl RoomView {
                     let row = bubble_row(
                         message,
                         answers,
-                        reply_button,
                         flash.as_deref() == Some(message.id.as_str())
                             || cursor.as_deref() == Some(message.id.as_str()),
                         previous,
@@ -1877,7 +2116,8 @@ impl RoomView {
                         cx,
                     );
                     if can_reply {
-                        swipeable(row, message, offset, this.clone(), cx)
+                        let row = swipeable(row, message, offset, this.clone(), cx);
+                        with_menu(row, message, mine, this.clone())
                     } else {
                         row
                     }
@@ -2057,52 +2297,90 @@ fn quoted_text(message: &Message) -> String {
     }
 }
 
-/// A small reply arrow beside a bubble, shown while it's hovered.
-/// Beside a bubble, on hover: reply and forward.
-fn reply_button(message: &Message, view: WeakEntity<RoomView>, cx: &App) -> AnyElement {
-    let (to_reply, to_forward) = (message.clone(), message.clone());
-    let forward_view = view.clone();
-    let color = cx.theme().muted_foreground;
-    div()
-        .flex_none()
-        .pb(px(2.))
-        .flex()
-        .opacity(0.)
-        .group_hover("message", |button| button.opacity(1.))
-        .child(
-            Button::new(ElementId::Name(format!("{}-reply", message.id).into()))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Reply).text_color(color))
-                .tooltip("Reply")
-                .on_click(move |_, window, cx| {
-                    let message = to_reply.clone();
-                    _ = view.update(cx, |view, cx| view.reply_to(message, window, cx));
-                }),
-        )
-        .child(
-            Button::new(ElementId::Name(format!("{}-forward", message.id).into()))
-                .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Forward).text_color(color))
-                .tooltip("Forward")
-                .on_click(move |_, window, cx| {
-                    let message = to_forward.clone();
-                    if let Some(view) = forward_view.upgrade() {
-                        let forward = view.read(cx).forward_of(message);
-                        crate::workspace::forward(forward, window, cx);
-                    }
-                }),
-        )
-        .into_any_element()
-}
-
 /// Where Enter on a message goes.
 pub enum JumpTarget {
     /// A message in this room, by ID (a thread's start).
     Here(String),
     /// A quote's link, perhaps to another room.
     Link(String),
+}
+
+/// Copies a message's text (`y`, or its menu).
+fn copy_text(message: &Message, window: &mut Window, cx: &mut App) {
+    let text = message.shown_text().to_owned();
+    if text.is_empty() {
+        window.push_notification("This message has no text to copy.", cx);
+        return;
+    }
+    log::debug!("copied a message");
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    window.push_notification("Copied.", cx);
+}
+
+/// One of your messages being edited.
+#[derive(Clone)]
+struct Editing {
+    message: Message,
+    /// What comes before its shown text (a quote link), kept as it is.
+    prefix: String,
+    /// What was in the composer before, to put back afterwards.
+    draft: String,
+}
+
+/// A message's right-click menu: reply, forward and copy; edit and delete
+/// too for your own.
+fn with_menu(
+    row: AnyElement,
+    message: &Message,
+    mine: bool,
+    view: WeakEntity<RoomView>,
+) -> AnyElement {
+    let message = message.clone();
+    div()
+        .id(ElementId::Name(format!("{}-menu", message.id).into()))
+        .child(row)
+        .context_menu(move |menu, _, _| {
+            let item = |label: &'static str, icon: IconName| {
+                PopupMenuItem::new(label).icon(Icon::new(icon))
+            };
+            let on = |act: fn(&mut RoomView, Message, &mut Window, &mut Context<RoomView>)| {
+                let (view, message) = (view.clone(), message.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let message = message.clone();
+                    _ = view.update(cx, |view, cx| act(view, message, window, cx));
+                }
+            };
+            let forward = {
+                let (view, message) = (view.clone(), message.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if let Some(view) = view.upgrade() {
+                        let forward = view.read(cx).forward_of(message.clone());
+                        crate::workspace::forward(forward, window, cx);
+                    }
+                }
+            };
+            let copy = {
+                let message = message.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    copy_text(&message, window, cx)
+                }
+            };
+            let menu = menu
+                .item(item("Reply", IconName::Reply).on_click(on(RoomView::reply_to)))
+                .item(item("Forward", IconName::Forward).on_click(forward))
+                .item(item("Copy text", IconName::Copy).on_click(copy));
+            if !mine {
+                return menu;
+            }
+            menu.separator()
+                .item(item("Edit", IconName::Pencil).on_click(on(RoomView::edit)))
+                .item(
+                    item("Delete", IconName::Trash)
+                        .danger()
+                        .on_click(on(RoomView::confirm_delete)),
+                )
+        })
+        .into_any_element()
 }
 
 /// What the next message sent quotes.
@@ -2208,7 +2486,6 @@ fn parent_quote(
 fn bubble_row(
     message: &Message,
     answers: Option<AnyElement>,
-    reply_button: Option<AnyElement>,
     flash: bool,
     previous: Option<&Message>,
     next: Option<&Message>,
@@ -2424,10 +2701,7 @@ fn bubble_row(
         .line_height(relative(LINE_HEIGHT))
         .map(|row| {
             if mine {
-                row.justify_end()
-                    .children(reply_button)
-                    .child(time)
-                    .child(bubble)
+                row.justify_end().child(time).child(bubble)
             } else {
                 // A column for avatars, so a group's bubbles line up; the
                 // extra gap leaves room for the tail.
@@ -2445,7 +2719,6 @@ fn bubble_row(
                 row.child(div().flex_none().pr(TAIL_WIDTH).child(gutter))
                     .child(bubble)
                     .child(time)
-                    .children(reply_button)
             }
         });
     div().children(separator).child(row).into_any_element()

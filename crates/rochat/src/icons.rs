@@ -21,10 +21,14 @@ icon_assets!(
         MessageCircle,
         // Markers under messages.
         Paperclip,
-        // Replying: beside bubbles, behind a swiped one, above the composer.
+        // Replying: in a message's menu, behind a swiped one, above the composer.
         Reply,
-        // Forwarding: beside bubbles, above the composer.
+        // Forwarding: in a message's menu, above the composer.
         Forward,
+        // A message's menu: copying, editing (and above the composer), deleting.
+        Copy,
+        Pencil,
+        Trash,
         // The composer.
         SendHorizontal,
         // The settings window: the text size, and putting a default back.
