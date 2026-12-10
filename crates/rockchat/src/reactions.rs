@@ -6,10 +6,15 @@
 //! custom emoji's `:partyparrot:`), never by the emoji itself: ordinary ones
 //! are drawn as their emoji, custom ones as their picture.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rocketchat_api::message::{Message, Reaction};
@@ -17,6 +22,14 @@ use rocketchat_api::message::{Message, Reaction};
 use crate::emoji::CustomEmojis;
 use crate::formatting;
 use crate::room_view::RoomView;
+
+/// The emoji offered first, without opening the picker: in a message's
+/// menu, and on the bar holding ⌥ Option shows. Short names, no colons.
+pub const FAVOURITES: [&str; 6] = ["thumbsup", "heart", "joy", "tada", "open_mouth", "cry"];
+
+/// Past this many reactions, only this many show (about two rows), with a
+/// "+N" chip for the rest. The server sets no limit.
+pub const SHOWN: usize = 16;
 
 /// A chip's height; its emoji's size.
 const CHIP_HEIGHT: Pixels = px(24.);
@@ -106,13 +119,169 @@ fn capitalized(text: String) -> String {
     }
 }
 
+/// The favourites, side by side, yours among them tinted; `pick` is called
+/// with the one clicked (or pressed on: see [`menu_favourites`]).
+fn favourite_buttons(
+    message: &Message,
+    me: &str,
+    id: &str,
+    pick: impl Fn(&'static str, &mut Window, &mut App) + Clone + 'static,
+    on_press: bool,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .children(FAVOURITES.map(|name| {
+            let yours = message
+                .reactions
+                .iter()
+                .any(|r| code(r) == name && r.by(me));
+            let pick = pick.clone();
+            let button = div()
+                .id(ElementId::Name(
+                    format!("{}-{id}-{name}", message.id).into(),
+                ))
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(18.))
+                .when(yours, |b| b.bg(theme.primary.opacity(0.16)))
+                .hover(|b| b.bg(theme.secondary_hover))
+                .child(formatting::standard_emoji(name).unwrap_or(name));
+            if on_press {
+                button.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    pick(name, window, cx)
+                })
+            } else {
+                button.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    pick(name, window, cx)
+                })
+            }
+        }))
+}
+
+/// The favourites row at the top of a message's menu. The menu only says
+/// its row was clicked, not where, so pressing an emoji notes which one in
+/// `chosen` and the row's click (`on_click` of its menu item) acts on it.
+pub fn menu_favourites(
+    message: &Message,
+    me: &str,
+    chosen: Rc<Cell<Option<&'static str>>>,
+    cx: &App,
+) -> AnyElement {
+    favourite_buttons(
+        message,
+        me,
+        "menu",
+        move |name, _, _| chosen.set(Some(name)),
+        true,
+        cx,
+    )
+    .py_1()
+    .into_any_element()
+}
+
+/// The bar holding ⌥ Option shows by a message under the mouse: the
+/// favourites and a + for the picker. Never there otherwise.
+pub fn quick_bar(message: &Message, me: &str, view: WeakEntity<RoomView>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let message_id = message.id.clone();
+    let toggle = {
+        let (view, message_id) = (view.clone(), message_id.clone());
+        move |name: &'static str, window: &mut Window, cx: &mut App| {
+            let message_id = message_id.clone();
+            _ = view.update(cx, |view, cx| {
+                view.toggle_reaction(message_id, name.to_owned(), window, cx)
+            });
+        }
+    };
+    let more = div()
+        .id(ElementId::Name(format!("{message_id}-quick-more").into()))
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|b| b.bg(theme.secondary_hover))
+        .child(
+            Icon::new(IconName::Plus)
+                .small()
+                .text_color(theme.muted_foreground),
+        )
+        .tooltip(|window, cx| Tooltip::new("More reactions").build(window, cx))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            let message_id = message_id.clone();
+            _ = view.update(cx, |view, cx| view.pick_reaction(message_id, window, cx));
+        });
+    favourite_buttons(message, me, "quick", toggle, false, cx)
+        .px_1()
+        .py_0p5()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .shadow_md()
+        .child(more)
+        .into_any_element()
+}
+
 /// The chips for a message's reactions, wrapping if there are many; `None`
 /// if it has none. Laid out by the caller, under the bubble.
+/// Which of `reactions` to show when there are too many: yours, then the
+/// most reacted with, up to `limit`, in their own order. Indexes. Pure, for
+/// testing.
+pub fn shown(reactions: &[Reaction], me: &str, limit: usize) -> Vec<usize> {
+    let mut ranked: Vec<usize> = (0..reactions.len()).collect();
+    // Stable: equals keep the server's order.
+    ranked.sort_by_key(|&i| {
+        let reaction = &reactions[i];
+        (
+            !reaction.by(me),
+            std::cmp::Reverse(reaction.usernames.len()),
+        )
+    });
+    ranked.truncate(limit);
+    ranked.sort_unstable();
+    ranked
+}
+
+/// A chip of text, not an emoji: "+N", "Show fewer".
+fn more_chip(id: String, label: String, tip: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .h(CHIP_HEIGHT)
+        .px_2()
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .bg(theme.secondary)
+        .hover(|chip| chip.border_color(theme.border))
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(label)
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+}
+
 pub fn chips(
     message: &Message,
     me: &str,
     names: &HashMap<String, String>,
     emoji: &CustomEmojis,
+    // All shown, after "+N" was clicked.
+    all: bool,
     view: WeakEntity<RoomView>,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -120,7 +289,42 @@ pub fn chips(
         return None;
     }
     let theme = cx.theme();
-    let chips = message.reactions.iter().map(|reaction| {
+    let many = message.reactions.len() > SHOWN;
+    let indexes: Vec<usize> = if many && !all {
+        // One place kept for the "+N".
+        shown(&message.reactions, me, SHOWN - 1)
+    } else {
+        (0..message.reactions.len()).collect()
+    };
+    let hidden = message.reactions.len() - indexes.len();
+    let toggle = |show: bool| {
+        let (view, message_id) = (view.clone(), message.id.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            let message_id = message_id.clone();
+            _ = view.update(cx, |view, cx| view.show_all_reactions(message_id, show, cx));
+        }
+    };
+    let more = (hidden > 0).then(|| {
+        more_chip(
+            format!("{}-reactions-more", message.id),
+            format!("+{hidden}"),
+            "Show all reactions",
+            cx,
+        )
+        .on_click(toggle(true))
+    });
+    let fewer = (many && all).then(|| {
+        more_chip(
+            format!("{}-reactions-fewer", message.id),
+            "Show fewer".into(),
+            "Show the most used only",
+            cx,
+        )
+        .on_click(toggle(false))
+    });
+    let chips = indexes.into_iter().map(|index| {
+        let reaction = &message.reactions[index];
         let mine = reaction.by(me);
         let code = code(reaction).to_owned();
         let id = format!("{}-reaction-{code}", message.id);
@@ -184,6 +388,8 @@ pub fn chips(
             .flex_wrap()
             .gap_1()
             .children(chips)
+            .children(more)
+            .children(fewer)
             .into_any_element(),
     )
 }
@@ -191,7 +397,7 @@ pub fn chips(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: that brings GPUI's own `test` attribute along.
-    use super::{HashMap, Message, Reaction, set, who};
+    use super::{HashMap, Message, Reaction, set, shown, who};
 
     fn reaction(usernames: &[&str]) -> Reaction {
         Reaction {
@@ -245,6 +451,20 @@ mod tests {
         // Taking back what isn't there changes nothing.
         set(&mut m, ":fire:", "me", false);
         assert_eq!(m.reactions.len(), 1);
+    }
+
+    #[test]
+    fn shown_keeps_yours_and_the_most_used_in_order() {
+        let reactions = vec![
+            reaction(&["a"]),
+            reaction(&["a", "b", "c"]),
+            reaction(&["b"]),
+            reaction(&["me"]),
+            reaction(&["a", "b"]),
+        ];
+        // Yours (3), then the most used (1, 4), in their own order.
+        assert_eq!(shown(&reactions, "me", 3), [1, 3, 4]);
+        assert_eq!(shown(&reactions, "me", 10), [0, 1, 2, 3, 4]);
     }
 
     #[test]

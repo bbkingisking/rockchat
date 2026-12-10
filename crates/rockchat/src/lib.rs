@@ -6,6 +6,7 @@ mod avatars;
 mod cache;
 mod dock;
 mod emoji;
+mod emoji_picker;
 mod formatting;
 mod icons;
 mod login;

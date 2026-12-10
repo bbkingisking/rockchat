@@ -865,6 +865,7 @@ pub fn generate() -> World {
         });
     }
     add_reactions(&mut world);
+    react_with_everything(&mut world);
     world.tokens.insert(PAT.to_owned());
     world
 }
@@ -923,6 +924,42 @@ fn add_reactions(world: &mut World) {
             }
         }
     }
+}
+
+/// The newest message in #random gets every emoji there is, the custom ones
+/// too, from someone each: the server sets no limit, so the app must cope.
+fn react_with_everything(world: &mut World) {
+    let people = world.users.len();
+    let Some(message) = world
+        .rooms
+        .iter_mut()
+        .find(|room| room.name == "random")
+        .and_then(|room| room.messages.iter_mut().rev().find(|m| m.system.is_none()))
+    else {
+        return;
+    };
+    let standard = include_str!("../../data/joypixels-picker.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split('\t').nth(1));
+    let custom = crate::markup::CUSTOM_EMOJI.iter().map(|(name, _, _)| *name);
+    message.reactions = custom
+        .chain(standard)
+        .enumerate()
+        .map(|(index, name)| {
+            // You're among a few, so some show as yours; a few have many.
+            let mut who = vec![1 + index % (people - 1).max(1)];
+            if index % 7 == 0 {
+                who.push(0);
+            }
+            if index % 50 == 0 {
+                who.extend(1..people.min(12));
+            }
+            who.sort_unstable();
+            who.dedup();
+            (format!(":{name}:"), who)
+        })
+        .collect();
 }
 
 /// Whether the real server would take `name` (no colons) as an emoji: a
