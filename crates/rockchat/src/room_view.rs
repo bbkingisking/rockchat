@@ -1420,8 +1420,9 @@ impl RoomView {
         let view = cx.entity();
         let emoji = self.emoji.clone();
         let list = cx.new(|cx| AllReactions::new(message_id, &view, emoji, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
+                .font(crate::fonts::ui(cx))
                 .title(format!("{count} reactions"))
                 .w(px(440.))
                 .child(list.clone())
@@ -1482,8 +1483,9 @@ impl RoomView {
             )
         });
         let content = picker.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
+                .font(crate::fonts::ui(cx))
                 .title("Add a reaction")
                 .w(px(380.))
                 .child(content.clone())
