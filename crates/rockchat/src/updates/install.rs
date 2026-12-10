@@ -314,9 +314,57 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
+/// Takes the quarantine mark off `path` (and all in it, if `all`), if it has
+/// one. Not worth failing an update over: at worst, macOS asks once.
+fn unquarantine(path: &Path, all: bool) {
+    let mut xattr = Command::new("xattr");
+    xattr.arg(if all { "-dr" } else { "-d" });
+    // Says so (and fails) if there was none: that's fine too.
+    match xattr.arg("com.apple.quarantine").arg(path).output() {
+        Ok(_) => log::debug!("updates: no quarantine mark on {}", path.display()),
+        Err(error) => log::warn!("updates: couldn't run xattr: {error}"),
+    }
+}
+
+/// Whether `new` is intact and signed as `installed` is: it meets the
+/// installed app's own designated requirement (its identifier and
+/// certificate), as `codesign` checks it.
+fn same_signature(installed: &Path, new: &Path) -> Result<(), String> {
+    let shown = Command::new("codesign")
+        .args(["-d", "-r-"])
+        .arg(installed)
+        .output()
+        .map_err(|error| format!("couldn't run codesign: {error}"))?;
+    // `designated => <requirement>`, on standard out or error by version.
+    let text = [shown.stdout, shown.stderr]
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .join("\n");
+    let requirement = text
+        .lines()
+        .find_map(|line| line.strip_prefix("designated => "))
+        .ok_or("this copy of rockchat has no signature to check the update against")?;
+    log::debug!("updates: the update must meet {requirement}");
+    run(Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(format!("-R={requirement}"))
+        .arg(new))
+    .map_err(|error| {
+        format!(
+            "the update isn't signed like this copy of rockchat, so it wasn't installed ({error})"
+        )
+    })
+}
+
 /// macOS: mounts the `.dmg`, copies its app next to the installed one,
 /// swaps them.
 fn install_bundle(dmg: &Path, app: &Path, work: &Path) -> Result<(), String> {
+    // macOS marks what rockchat downloads as from the internet (quarantine),
+    // and the mark passes from the disk image to the app copied off it. A
+    // marked app is checked by Gatekeeper ("can't be verified…") and run
+    // from a random read-only copy (App Translocation), which also makes it
+    // look as if it weren't in Applications. We fetched and checked it
+    // ourselves, so the mark is taken off, as Sparkle does.
+    unquarantine(dmg, false);
     let mount = work.join("mount");
     run(Command::new("hdiutil")
         .args([
@@ -343,9 +391,14 @@ fn install_bundle(dmg: &Path, app: &Path, work: &Path) -> Result<(), String> {
         .0
         .join(app.file_name().ok_or("the app has no name")?);
     // `ditto`, not `cp -R`: it keeps everything a bundle needs, its code
-    // signature included.
+    // signature included. And the quarantine mark, if any is left, even
+    // with `--noqtn` (tried): hence taking it off after.
     run(Command::new("ditto").arg(&new_app).arg(&staged))?;
     drop(mounted);
+    // Taking the mark off skips Gatekeeper's check, so this one instead:
+    // the new app must be signed as this one is, by the same certificate.
+    same_signature(app, &staged)?;
+    unquarantine(&staged, true);
 
     replace(app, &staged, &staging.0.join("old.app"))?;
     log::debug!("updates: swapped the new app into {}", app.display());
@@ -459,6 +512,51 @@ fn install_binary(tar_gz: &Path, exe: &Path, work: &Path) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
+
+    /// The mark macOS puts on downloads comes off a file, and off a
+    /// bundle's insides too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unquarantine_takes_the_mark_off() {
+        use std::process::Command;
+        let marked = |path: &std::path::Path| {
+            Command::new("xattr")
+                .args(["-p", "com.apple.quarantine"])
+                .arg(path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let mark = |path: &std::path::Path| {
+            let status = Command::new("xattr")
+                .args(["-w", "com.apple.quarantine", "0083;00000000;rockchat;"])
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        let dir = std::env::temp_dir().join(format!("rockchat-qtn-test-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        let bundle = dir.join("x.app");
+        let inner = bundle.join("Contents/MacOS/x");
+        std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+        std::fs::write(&inner, b"").unwrap();
+        let dmg = dir.join("x.dmg");
+        std::fs::write(&dmg, b"").unwrap();
+        for path in [&bundle, &inner, &dmg] {
+            mark(path);
+            assert!(marked(path));
+        }
+
+        super::unquarantine(&dmg, false);
+        super::unquarantine(&bundle, true);
+        assert!(!marked(&dmg) && !marked(&bundle) && !marked(&inner));
+        // None left: still fine.
+        super::unquarantine(&dmg, false);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {

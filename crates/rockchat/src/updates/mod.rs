@@ -341,14 +341,68 @@ impl Updater {
 /// Quits and starts the new version.
 pub fn restart(cx: &mut App) {
     log::info!("updates: restarting into the new version");
-    let path = Updater::get(cx).and_then(|updater| {
-        let target = updater.read(cx).target.as_ref().ok()?;
-        target.restart_path()
-    });
+    let target = Updater::get(cx).and_then(|updater| updater.read(cx).target.clone().ok());
+    // On macOS, through `open`, not GPUI's restart: that leaves a script
+    // behind waiting for this process to end, and macOS reports a process
+    // outliving its app as "rockchat added items that can run in the
+    // background". Opened by macOS, the new copy isn't ours; it waits for
+    // this one to be gone itself (`wait_for_previous`).
+    #[cfg(target_os = "macos")]
+    if let Some(Target::Bundle(app)) = &target {
+        let opened = std::process::Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(app)
+            .arg("--args")
+            .arg(AFTER)
+            .arg(std::process::id().to_string())
+            .status();
+        match opened {
+            Ok(status) if status.success() => {
+                log::debug!("updates: opened {}; quitting", app.display());
+                cx.quit();
+                return;
+            }
+            Ok(status) => log::warn!("updates: open {} said {status}", app.display()),
+            Err(error) => log::warn!("updates: couldn't run open: {error}"),
+        }
+    }
+    let path = target.and_then(|target| target.restart_path());
     if let Some(path) = path {
         cx.set_restart_path(path);
     }
     cx.restart();
+}
+
+/// Given to the new copy by `restart`, with this process's ID after it.
+const AFTER: &str = "--after-update-of";
+
+/// Started by `restart` (on macOS): waits, a few seconds at most, for the
+/// copy being replaced to have quit, so the two don't run at once.
+pub fn wait_for_previous() {
+    let mut args = std::env::args();
+    let Some(pid) = args
+        .position(|arg| arg == AFTER)
+        .and_then(|_| args.next())
+        .and_then(|pid| pid.parse::<i32>().ok())
+    else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        log::debug!("updates: waiting for {pid}, the version replaced, to quit");
+        let started = std::time::Instant::now();
+        // `kill` with no signal only asks whether it's still there.
+        // SAFETY: sends nothing; `pid` is just a number.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if started.elapsed() > Duration::from_secs(10) {
+                log::warn!("updates: {pid} is still running; starting anyway");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 /// A folder in the temp folder for an update's download, removed when

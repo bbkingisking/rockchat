@@ -194,6 +194,8 @@ pub fn run() {
     // the app is doing too (where rooms and pictures come from, syncs...).
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("rockchat=info"))
         .init();
+    // Just updated: the old version may still be quitting.
+    updates::wait_for_previous();
     // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
     let app = gpui_kit::application().with_assets(icons::AppAssets);
     app.on_reopen(menus::reopened);
