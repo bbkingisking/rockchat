@@ -1,7 +1,6 @@
 //! The open room: its messages, newest at the bottom, older ones fetched
 //! as you scroll up, new ones arriving live; and the box to write in.
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,7 +33,7 @@ use crate::emoji_picker::EmojiPicker;
 use crate::formatting;
 use crate::overrides::{Overrides, Subject};
 use crate::previews::Previews;
-use crate::reactions;
+use crate::reactions::{self, AllReactions};
 use crate::room_list::RoomEntry;
 use crate::scrolling;
 use crate::settings::Settings;
@@ -222,8 +221,6 @@ pub struct RoomView {
     my_username: String,
     /// ⌥ Option is held: the message under the mouse shows a reaction bar.
     option_held: bool,
-    /// Messages with too many reactions whose "+N" was clicked: all shown.
-    all_reactions: HashSet<String>,
     reading: Reading,
     room: RoomEntry,
     /// For a DM: whether the other person is online, which turns the
@@ -415,7 +412,6 @@ impl RoomView {
             my_id,
             my_username,
             option_held: false,
-            all_reactions: HashSet::new(),
             reading: Reading::Idle,
             room,
             online: false,
@@ -1412,27 +1408,53 @@ impl RoomView {
         .detach();
     }
 
-    /// Shows all of a message's reactions (its "+N"), or only the most used
-    /// again.
-    pub fn show_all_reactions(&mut self, message_id: String, all: bool, cx: &mut Context<Self>) {
-        log::debug!(
-            "room {}: {} reactions",
-            self.room.name(),
-            if all { "all" } else { "fewer" }
-        );
-        let index = self
-            .loaded()
-            .and_then(|messages| messages.iter().rposition(|m| m.id == message_id));
-        if all {
-            self.all_reactions.insert(message_id);
-        } else {
-            self.all_reactions.remove(&message_id);
-        }
-        // Its row changes height. (Row 0 is the top row.)
-        if let Some(index) = index {
-            self.list.remeasure_items(index + 1..index + 2);
-        }
-        cx.notify();
+    /// The dialog with all of a message's reactions (its "+N" chip).
+    pub fn open_all_reactions(
+        &mut self,
+        message_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.message(&message_id).map_or(0, |m| m.reactions.len());
+        log::debug!("room {}: showing all {count} reactions", self.room.name());
+        let view = cx.entity();
+        let emoji = self.emoji.clone();
+        let list = cx.new(|cx| AllReactions::new(message_id, &view, emoji, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(format!("{count} reactions"))
+                .w(px(440.))
+                .child(list.clone())
+        });
+    }
+
+    /// A loaded message, by id.
+    pub fn message(&self, id: &str) -> Option<&Message> {
+        self.loaded()?.iter().rev().find(|m| m.id == id)
+    }
+
+    /// Your username: reactions list who reacted by username.
+    pub fn my_username(&self) -> &str {
+        &self.my_username
+    }
+
+    /// Display names for the usernames reactions list: those who wrote
+    /// here, by your names for them if you gave any.
+    pub fn people_names(&self, cx: &App) -> HashMap<String, String> {
+        let Some(messages) = self.loaded() else {
+            return HashMap::new();
+        };
+        let overrides = self.overrides.read(cx);
+        messages
+            .iter()
+            .map(|m| {
+                let name = overrides
+                    .person_name(&m.author.id)
+                    .unwrap_or(timeline::author_name(m))
+                    .to_owned();
+                (m.author.username.clone(), name)
+            })
+            .collect()
     }
 
     /// The emoji picker, for reacting to a message with any emoji.
@@ -2243,22 +2265,10 @@ impl RoomView {
         let my_id = self.my_id.clone();
         let my_username = self.my_username.clone();
         let option_held = self.option_held;
-        let all_reactions = self.all_reactions.clone();
-        // Display names for reactions' usernames: those who wrote here, by
-        // your names for them if you gave any. Only if anything has reactions.
+        // Display names for reactions' usernames, if anything has reactions.
         let people: Rc<HashMap<String, String>> =
             Rc::new(if messages.iter().any(|m| !m.reactions.is_empty()) {
-                let overrides = self.overrides.read(cx);
-                messages
-                    .iter()
-                    .map(|m| {
-                        let name = overrides
-                            .person_name(&m.author.id)
-                            .unwrap_or(timeline::author_name(m))
-                            .to_owned();
-                        (m.author.username.clone(), name)
-                    })
-                    .collect()
+                self.people_names(cx)
             } else {
                 HashMap::new()
             });
@@ -2300,7 +2310,6 @@ impl RoomView {
                         &my_username,
                         &people,
                         emoji.read(cx),
-                        all_reactions.contains(&message.id),
                         this.clone(),
                         cx,
                     );
@@ -2328,7 +2337,7 @@ impl RoomView {
                     );
                     if can_reply {
                         let row = swipeable(row, message, offset, this.clone(), cx);
-                        with_menu(row, message, mine, &my_username, this.clone())
+                        with_menu(row, message, mine, this.clone())
                     } else {
                         row
                     }
@@ -2432,7 +2441,13 @@ impl Render for RoomView {
             .h_full()
             .flex()
             .flex_col()
+            // ⌥ Option, pressed or let go. Heard only along the focus's
+            // path, and focus may be nowhere (after a menu closes, say), so
+            // the mouse moving says too: it's moving to hover a message.
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.on_modifiers(&event.modifiers, cx)
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.on_modifiers(&event.modifiers, cx)
             }))
             // Files dropped anywhere on the room wait above the composer.
@@ -2547,11 +2562,9 @@ fn with_menu(
     row: AnyElement,
     message: &Message,
     mine: bool,
-    me: &str,
     view: WeakEntity<RoomView>,
 ) -> AnyElement {
     let message = message.clone();
-    let me = me.to_owned();
     div()
         .id(ElementId::Name(format!("{}-menu", message.id).into()))
         .child(row)
@@ -2581,25 +2594,6 @@ fn with_menu(
                     copy_text(&message, window, cx)
                 }
             };
-            // The favourites across the top; see `reactions::menu_favourites`.
-            let chosen = Rc::new(Cell::new(None));
-            let favourites = {
-                let (shown, me, noted) = (message.clone(), me.clone(), chosen.clone());
-                PopupMenuItem::element(move |_, cx| {
-                    reactions::menu_favourites(&shown, &me, noted.clone(), cx)
-                })
-                .on_click({
-                    let (view, message_id) = (view.clone(), message.id.clone());
-                    move |_, window, cx| {
-                        if let Some(name) = chosen.take() {
-                            let message_id = message_id.clone();
-                            _ = view.update(cx, |view, cx| {
-                                view.toggle_reaction(message_id, name.to_owned(), window, cx)
-                            });
-                        }
-                    }
-                })
-            };
             let pick = {
                 let (view, message_id) = (view.clone(), message.id.clone());
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -2608,7 +2602,6 @@ fn with_menu(
                 }
             };
             let menu = menu
-                .item(favourites)
                 .item(item("Add reaction…", IconName::Plus).on_click(pick))
                 .separator()
                 .item(item("Reply", IconName::Reply).on_click(on(RoomView::reply_to)))
