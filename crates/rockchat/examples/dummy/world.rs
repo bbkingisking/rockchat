@@ -12,6 +12,12 @@ use tokio::sync::broadcast;
 pub const USERNAME: &str = "tester";
 pub const PASSWORD: &str = "password";
 pub const TWO_FACTOR_CODE: &str = "123456";
+
+/// Whether logging in with a password asks for the 2FA code too, as the
+/// real server does: only with `DUMMY_2FA=1`.
+pub fn two_factor() -> bool {
+    std::env::var("DUMMY_2FA").is_ok_and(|value| value == "1")
+}
 /// A personal access token that always works, for the probe.
 pub const PAT: &str = "dummy-pat";
 

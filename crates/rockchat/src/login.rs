@@ -80,13 +80,33 @@ pub struct Login {
 
 impl Login {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Filled in from the environment, if set: for trying things against
+        // the dummy server (see examples/dummy) without typing.
+        let env = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|name| std::env::var(name).ok())
+                .unwrap_or_default()
+        };
+        let (server, username, password) = (
+            env(&["ROCKCHAT_SERVER", "RC_URL"]),
+            env(&["ROCKCHAT_USERNAME"]),
+            env(&["ROCKCHAT_PASSWORD"]),
+        );
+        if !(server.is_empty() && username.is_empty() && password.is_empty()) {
+            log::debug!("login: fields filled in from the environment");
+        }
         let server = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("chat.example.com")
-                .default_value(std::env::var("RC_URL").unwrap_or_default())
+                .default_value(server)
         });
-        let username = cx.new(|cx| InputState::new(window, cx));
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let username = cx.new(|cx| InputState::new(window, cx).default_value(username));
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(password)
+        });
         // Authenticator apps show 6 digits.
         let code = cx.new(|cx| OtpState::new(6, window, cx));
 
@@ -109,6 +129,16 @@ impl Login {
                 }
             }),
         );
+
+        // A field has the cursor from the start, so Enter works at once:
+        // the first empty one, or the password if all are filled in (as
+        // from the environment), where Enter logs in. Once it's drawn.
+        cx.defer_in(window, |this, window, cx| {
+            if !this.focus_first_empty(window, cx) {
+                this.password
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        });
 
         let form_bounds = FormBounds::default();
         Self {

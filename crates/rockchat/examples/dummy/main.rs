@@ -35,11 +35,20 @@ async fn main() {
 
     println!("dummy Rocket.Chat server on http://localhost:{port} ({rooms} rooms)");
     println!();
+    let code = if world::two_factor() {
+        format!(", 2FA code {}", world::TWO_FACTOR_CODE)
+    } else {
+        ", no 2FA (DUMMY_2FA=1 asks for it)".to_owned()
+    };
     println!(
-        "  app:   server http://localhost:{port}, username {}, password {}, 2FA code {}",
+        "  app:   server http://localhost:{port}, username {}, password {}{code}",
         world::USERNAME,
         world::PASSWORD,
-        world::TWO_FACTOR_CODE
+    );
+    println!(
+        "         or filled in: ROCKCHAT_SERVER=http://localhost:{port} ROCKCHAT_USERNAME={} ROCKCHAT_PASSWORD={} cargo run",
+        world::USERNAME,
+        world::PASSWORD,
     );
     println!(
         "  probe: RC_URL=http://localhost:{port} RC_USER={me} RC_PAT={} cargo run -p rocketchat-api --example probe",

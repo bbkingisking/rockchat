@@ -240,30 +240,15 @@ pub fn run() {
 }
 
 /// A sandbox run (`examples/sandbox.rs`): the app against a server that
-/// isn't your real one, logged in already, keeping everything in `home`.
+/// isn't your real one, keeping everything in `home` instead of your folders.
 pub struct Sandbox {
     /// Where the run keeps its settings, cache and login, instead of yours.
     pub home: std::path::PathBuf,
-    /// The server's address, e.g. `http://localhost:3000`.
-    pub server: String,
-    /// Who to log in as: the user's ID and a token (e.g. a personal access token).
-    pub user_id: String,
-    pub auth_token: String,
 }
 
-/// Starts the app in a sandbox: as if it had logged in to `sandbox.server`
-/// before, so launching goes straight in.
+/// Starts the app in a sandbox. Its login screen is filled in from
+/// `ROCKCHAT_SERVER` and the rest, if the caller set them (see `Login::new`).
 pub fn run_sandbox(sandbox: Sandbox) {
     paths::sandbox(sandbox.home);
-    let saved = saved_session::SavedSession {
-        server: sandbox.server,
-        user_id: sandbox.user_id,
-        auth_token: sandbox.auth_token,
-        // Unknown: the server says who it is at launch.
-        user: None,
-    };
-    if let Err(error) = saved.save() {
-        eprintln!("the sandbox couldn't save its login: {error}");
-    }
     run();
 }
