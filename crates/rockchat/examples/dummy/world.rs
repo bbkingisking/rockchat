@@ -13,7 +13,7 @@ pub const USERNAME: &str = "tester";
 pub const PASSWORD: &str = "password";
 pub const TWO_FACTOR_CODE: &str = "123456";
 /// A personal access token that always works, for the probe.
-pub const PAT: &str = "fake-pat";
+pub const PAT: &str = "dummy-pat";
 
 pub struct User {
     pub id: String,
@@ -115,7 +115,7 @@ pub struct World {
     /// Files uploaded by the user, by ID.
     pub uploads: HashMap<String, Upload>,
     /// Auth tokens that currently work. Kept in [`tokens_file`] too, so a
-    /// login survives restarting the fake server, as on a real one.
+    /// login survives restarting the dummy server, as on a real one.
     tokens: HashSet<String>,
     /// Every websocket connection listens here.
     pub changes: broadcast::Sender<Change>,
@@ -854,7 +854,7 @@ pub fn generate() -> World {
 
 /// Where login tokens are kept between runs: the system's temporary folder.
 fn tokens_file() -> std::path::PathBuf {
-    std::env::temp_dir().join("rockchat-fake-server-tokens.txt")
+    std::env::temp_dir().join("rockchat-dummy-tokens.txt")
 }
 
 impl World {

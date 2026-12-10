@@ -102,7 +102,7 @@ fn answer(
 ) -> Vec<Value> {
     let id = message["id"].clone();
     match message["msg"].as_str() {
-        Some("connect") => vec![json!({ "msg": "connected", "session": "fake-session" })],
+        Some("connect") => vec![json!({ "msg": "connected", "session": "dummy-session" })],
         Some("ping") => match id {
             Value::Null => vec![json!({ "msg": "pong" })],
             id => vec![json!({ "msg": "pong", "id": id })],

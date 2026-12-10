@@ -1,4 +1,4 @@
-//! Commands typed into the fake server's terminal, to stage situations a
+//! Commands typed into the dummy server's terminal, to stage situations a
 //! real server won't produce on demand.
 
 use std::time::Duration;
@@ -16,7 +16,7 @@ commands:
   status <user> <s>  someone's status becomes online, away, busy or offline
   drop               close every websocket (clients should reconnect)
   silence            go quiet on every websocket (clients should notice in ~60 s)
-  revoke             every login token stops working (fake-pat survives)
+  revoke             every login token stops working (dummy-pat survives)
   help";
 
 /// Reads commands from the terminal until it closes.

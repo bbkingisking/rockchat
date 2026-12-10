@@ -120,9 +120,9 @@ pub fn uploaded(id: &str, upload: &crate::world::Upload) -> Value {
     json
 }
 
-const NOTES: &str = "Made-up notes from the fake server.\n";
+const NOTES: &str = "Made-up notes from the dummy server.\n";
 /// Not a playable video: enough to see a download open in the system's player.
-const NOT_A_VIDEO: &[u8] = b"not a real video, from the fake server\n";
+const NOT_A_VIDEO: &[u8] = b"not a real video, from the dummy server\n";
 
 /// The file at `/file-upload/{id}/{name}`: its media type and bytes.
 pub fn file(id: &str, name: &str) -> Option<(&'static str, Vec<u8>)> {

@@ -1,6 +1,6 @@
-//! A pretend Rocket.Chat server, for developing the app without touching a
-//! real one. Run it with `cargo run -p fake-server`, then point the app (or
-//! the probe) at the address it prints.
+//! The dummy server: a pretend Rocket.Chat server, for developing the app
+//! without touching a real one. Run it with `cargo run --example dummy`, then
+//! point the app (or the probe) at the address it prints.
 
 mod commands;
 mod files;
@@ -17,7 +17,7 @@ use axum::response::Response;
 
 #[tokio::main]
 async fn main() {
-    let port: u16 = std::env::var("FAKE_PORT")
+    let port: u16 = std::env::var("DUMMY_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3000);
@@ -33,7 +33,7 @@ async fn main() {
         .await
         .unwrap_or_else(|error| panic!("can't listen on port {port}: {error}"));
 
-    println!("fake Rocket.Chat server on http://localhost:{port} ({rooms} rooms)");
+    println!("dummy Rocket.Chat server on http://localhost:{port} ({rooms} rooms)");
     println!();
     println!(
         "  app:   server http://localhost:{port}, username {}, password {}, 2FA code {}",

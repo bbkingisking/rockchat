@@ -1,42 +1,42 @@
-//! rockchat against the fake server, to try it out without a real account:
+//! rockchat against the dummy server, to try it out without a real account:
 //!
 //!     cargo run --example sandbox
 //!
-//! Starts the fake server on a free port, then the app, already logged in
+//! Starts the dummy server on a free port, then the app, already logged in
 //! to it. The app keeps its settings, cache and login in a folder of its own
-//! (emptied at every start), so your real ones aren't touched. The fake
+//! (emptied at every start), so your real ones aren't touched. The dummy
 //! server's commands (`say`, `chatter 5`, ...) work in this terminal.
 
-// The fake server's modules, as they are in its crate: their `crate::`
-// paths work because they sit at this crate's top too.
-#[path = "../../fake-server/src/commands.rs"]
+// The dummy server's modules (examples/dummy): their `crate::` paths work
+// because they sit at this crate's top here too, as in the dummy's own.
+#[path = "dummy/commands.rs"]
 mod commands;
-#[path = "../../fake-server/src/files.rs"]
+#[path = "dummy/files.rs"]
 mod files;
-#[path = "../../fake-server/src/markup.rs"]
+#[path = "dummy/markup.rs"]
 mod markup;
-#[path = "../../fake-server/src/rest.rs"]
+#[path = "dummy/rest.rs"]
 mod rest;
-#[path = "../../fake-server/src/world.rs"]
+#[path = "dummy/world.rs"]
 mod world;
-#[path = "../../fake-server/src/ws.rs"]
+#[path = "dummy/ws.rs"]
 mod ws;
 
 use std::sync::{Arc, Mutex};
 
 fn main() {
     // Any free port: taken now, before anything else runs, so that it can
-    // go in FAKE_PORT, where the fake server looks for it.
+    // go in DUMMY_PORT, where the dummy server looks for it.
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("no free port");
     let port = listener.local_addr().expect("a bound port").port();
     // SAFETY: no other threads yet.
-    unsafe { std::env::set_var("FAKE_PORT", port.to_string()) };
+    unsafe { std::env::set_var("DUMMY_PORT", port.to_string()) };
     listener
         .set_nonblocking(true)
         .expect("tokio needs it nonblocking");
 
     let mut world = world::generate();
-    // As the fake server on its own does: logins from earlier runs work.
+    // As the dummy server on its own does: logins from earlier runs work.
     world.load_tokens();
     let me = world.me().id.clone();
     let world = Arc::new(Mutex::new(world));
@@ -55,10 +55,10 @@ fn main() {
 
     let server = format!("http://localhost:{port}");
     let home = std::env::temp_dir().join("rockchat-sandbox");
-    // A fresh start every time, like the fake server's made-up world.
+    // A fresh start every time, like the dummy server's made-up world.
     _ = std::fs::remove_dir_all(&home);
 
-    println!("sandbox: fake Rocket.Chat server on {server}");
+    println!("sandbox: dummy Rocket.Chat server on {server}");
     println!("sandbox: the app keeps its things in {}", home.display());
     println!(
         "sandbox: after logging out, log in again as {}, password {}, 2FA code {}",

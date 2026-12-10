@@ -47,8 +47,14 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
-# For examples/sandbox.rs, which runs the fake server (crates/fake-server)
-# next to the app.
+# For the dummy server (examples/dummy, a pretend Rocket.Chat server) and the
+# sandbox, which runs it next to the app.
+# The dummy's own tests run with the app's (`cargo test`); examples' don't by
+# default.
+[[example]]
+name = "dummy"
+test = true
+
 [dev-dependencies]
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"

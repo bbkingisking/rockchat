@@ -100,7 +100,7 @@ pub fn urls(text: &str) -> Value {
 
 /// The port we're on, as main.rs picks it.
 fn port() -> u16 {
-    std::env::var("FAKE_PORT")
+    std::env::var("DUMMY_PORT")
         .ok()
         .and_then(|port| port.parse().ok())
         .unwrap_or(3000)

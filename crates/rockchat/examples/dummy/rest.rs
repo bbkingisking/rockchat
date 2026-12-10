@@ -103,7 +103,7 @@ fn with_auth(
 }
 
 async fn info() -> Response {
-    ok(json!({ "version": "8.9.0 (fake-server)" }))
+    ok(json!({ "version": "8.9.0 (dummy)" }))
 }
 
 async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {

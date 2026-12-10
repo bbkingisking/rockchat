@@ -131,7 +131,7 @@ impl Login {
     pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = Stage::Restoring { quietly: true };
         self.start_request(window, cx, async move |this, cx| {
-            // RC_URL, if set, picks the server (handy for the fake server);
+            // RC_URL, if set, picks the server (handy for the dummy server);
             // otherwise the one used last.
             let chosen = std::env::var("RC_URL")
                 .ok()
