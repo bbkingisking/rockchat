@@ -97,9 +97,6 @@ impl Rockchat {
             }
         });
 
-        // Just updated: say so, once.
-        updates::announce(window, cx);
-
         // On launch, try the saved session first.
         let login = cx.new(|cx| Login::new(window, cx));
         login.update(cx, |login, cx| login.restore(window, cx));
@@ -182,10 +179,23 @@ impl Render for Rockchat {
 /// Opens the main window: at launch, and again from the tray.
 pub(crate) fn open_main_window(cx: &mut App) {
     // Wraps our view in a `Root`, which hosts dialogs and notifications.
-    open_window(WindowOptions::default(), cx, |window, cx| {
+    let opening = open_window(WindowOptions::default(), cx, |window, cx| {
         cx.new(|cx| Rockchat::new(window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let (handle, _) = match opening.await {
+            Ok(opened) => opened,
+            Err(error) => {
+                log::error!("couldn't open the main window: {error}");
+                return;
+            }
+        };
+        // Just updated: say so, once. Only now: notifications live in the
+        // `Root`, which GPUI Kit makes after our view, so from inside
+        // `Rockchat::new` there's none yet, and it panics.
+        _ = cx.update_window(handle, |_, window, cx| updates::announce(window, cx));
     })
-    .detach_and_log_err(cx);
+    .detach();
 }
 
 /// Starts the app: what `main.rs` does.
