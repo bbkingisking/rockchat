@@ -12,6 +12,11 @@ on:
 permissions:
   contents: write # for the release
 
+# Baked into the builds: where the app looks for newer releases
+# (crates/rockchat/src/updates/). Local builds have none, so they don't update.
+env:
+  ROCKCHAT_RELEASES_REPO: ${{ github.repository }}
+
 jobs:
   macos:
     name: macOS .dmg
@@ -23,10 +28,40 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install the icon renderer
         run: brew install librsvg
-      # No certificate here: signed ad hoc. macOS asks once before opening
-      # a downloaded copy (right-click → Open).
+      # Signs with the "rochat dev" certificate, from the repository's secrets
+      # (MACOS_CERTIFICATE: the .p12, base64; MACOS_CERTIFICATE_PASSWORD: its
+      # password). The same certificate every release, so the Keychain and
+      # macOS's permissions keep trusting rockchat after it updates itself.
+      # It's self-signed, not Apple's: macOS still asks once before opening a
+      # downloaded copy (right-click → Open). Without the secrets, signed ad hoc.
+      - name: Import the signing certificate
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          # Lets codesign use the key without asking.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # Searched along with the usual ones, so codesign finds it.
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
       - name: Build the app and the .dmg
         run: scripts/bundle-macos.sh --dmg
+      # With the certificate, a release signed ad hoc would be a mistake.
+      - name: Check the signature
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        if: env.MACOS_CERTIFICATE != ''
+        run: codesign -dvv target/bundle/rockchat.app 2>&1 | grep "Authority=rochat dev"
       - uses: actions/upload-artifact@v4
         with:
           name: rockchat-macos
