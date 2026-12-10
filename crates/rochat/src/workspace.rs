@@ -147,6 +147,30 @@ const SERVER_RESULTS: u32 = 8;
 /// Opens what a clicked mention names: see [`Workspace::open_mention`].
 /// Opens the room with this ID (from a notification), bringing its window
 /// forward.
+/// What the tray's watcher needs to keep going while the window is closed:
+/// the session, the room list as it is, and your names for people. `None`
+/// without a logged-in workspace.
+#[cfg(target_os = "linux")]
+pub fn for_tray(cx: &App) -> Option<crate::tray::Handoff> {
+    let workspace = cx.try_global::<Current>()?.0.upgrade()?;
+    let workspace = workspace.read(cx);
+    let rooms = match &workspace.rooms {
+        Rooms::Loaded(rooms) => rooms.clone(),
+        _ => Vec::new(),
+    };
+    Some(crate::tray::Handoff {
+        session: workspace.session.clone(),
+        rooms,
+        overrides: workspace.overrides.clone(),
+    })
+}
+
+/// A room to open as soon as a workspace has its rooms, instead of the one
+/// open last: a notification clicked while the window was closed.
+pub struct RoomToOpen(pub String);
+
+impl Global for RoomToOpen {}
+
 pub fn open_room_by_id(room_id: SharedString, cx: &mut App) {
     let Some((workspace, window)) = cx
         .try_global::<Current>()
@@ -533,7 +557,7 @@ impl Workspace {
                             rooms.len()
                         );
                         this.rooms = Rooms::Loaded(rooms);
-                        this.update_badge();
+                        this.update_badge(cx);
                         cx.notify();
                     }
                     this.reopen_last_room(window, cx);
@@ -711,14 +735,14 @@ impl Workspace {
             }
             _ => return,
         }
-        self.update_badge();
+        self.update_badge(cx);
         cx.notify();
     }
 
     /// The Dock icon's badge: how many rooms have something unread.
-    fn update_badge(&self) {
+    fn update_badge(&self, cx: &App) {
         if let Rooms::Loaded(rooms) = &self.rooms {
-            crate::dock::set_unread(rooms.iter().filter(|room| room.has_news()).count());
+            crate::dock::set_unread(rooms.iter().filter(|room| room.has_news()).count(), cx);
         }
     }
 
@@ -824,7 +848,7 @@ impl Workspace {
                         log::debug!("fresh room list from the server: {} rooms", rooms.len());
                         this.cache.save_room_list(&rooms);
                         this.rooms = Rooms::Loaded(rooms);
-                        this.update_badge();
+                        this.update_badge(cx);
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
                     Err(error) => match this.rooms {
@@ -927,7 +951,11 @@ impl Workspace {
         if self.open.is_some() {
             return;
         }
-        let Some(room_id) = self.cache.last_room() else {
+        let wanted = cx.try_global::<RoomToOpen>().map(|room| room.0.clone());
+        if wanted.is_some() {
+            cx.remove_global::<RoomToOpen>();
+        }
+        let Some(room_id) = wanted.or_else(|| self.cache.last_room()) else {
             return;
         };
         let Rooms::Loaded(rooms) = &self.rooms else {

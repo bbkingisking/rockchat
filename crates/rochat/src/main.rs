@@ -22,6 +22,8 @@ mod state;
 mod theme;
 mod timeline;
 mod tokio_bridge;
+#[cfg(target_os = "linux")]
+mod tray;
 mod uploads;
 mod workspace;
 
@@ -127,7 +129,7 @@ impl Rochat {
         cx: &mut Context<Self>,
     ) {
         // Logged out: nothing unread to show.
-        dock::set_unread(0);
+        dock::set_unread(0, cx);
         let login = cx.new(|cx| Login::new(window, cx));
         if let Some(notice) = notice {
             login.update(cx, |login, cx| login.show_error(notice, cx));
@@ -172,6 +174,15 @@ impl Render for Rochat {
     }
 }
 
+/// Opens the main window: at launch, and again from the tray.
+pub(crate) fn open_main_window(cx: &mut App) {
+    // Wraps our view in a `Root`, which hosts dialogs and notifications.
+    open_window(WindowOptions::default(), cx, |window, cx| {
+        cx.new(|cx| Rochat::new(window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
 fn main() {
     // Problems are printed by default; `RUST_LOG=rochat=debug` shows what
     // the app is doing too (where rooms and pictures come from, syncs...).
@@ -195,11 +206,9 @@ fn main() {
         settings::load(cx);
         cx.set_global(state::State::load());
 
-        // Wraps our view in a `Root`, which hosts dialogs and notifications.
-        open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Rochat::new(window, cx))
-        })
-        .detach_and_log_err(cx);
+        open_main_window(cx);
+        #[cfg(target_os = "linux")]
+        tray::start(cx);
         // To the front, with its menu bar: started from a terminal, the
         // terminal would otherwise stay the active app.
         cx.activate(true);

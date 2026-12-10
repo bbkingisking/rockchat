@@ -1,6 +1,6 @@
 //! The app icon's badge: how many rooms have something unread. macOS draws
 //! it (the red bubble on the Dock icon); GPUI has no call for it, so this
-//! asks AppKit directly. Elsewhere it does nothing, for now.
+//! asks AppKit directly. On Linux the tray icon asks for attention instead.
 
 use std::cell::Cell;
 
@@ -10,7 +10,11 @@ thread_local! {
 }
 
 /// Shows `unread_rooms` on the icon; 0 clears it.
-pub fn set_unread(unread_rooms: usize) {
+pub fn set_unread(unread_rooms: usize, cx: &gpui_kit::App) {
+    #[cfg(target_os = "linux")]
+    crate::tray::set_attention(unread_rooms > 0, cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
     if SHOWN.replace(unread_rooms) == unread_rooms {
         return;
     }

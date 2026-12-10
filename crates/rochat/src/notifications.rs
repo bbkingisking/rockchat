@@ -43,6 +43,13 @@ pub fn on_click(cx: &App) {
             return;
         };
         log::debug!("notification: clicked, opening room {room_id}");
+        // Closed to the tray: open the window, and the room once it's ready.
+        #[cfg(target_os = "linux")]
+        if crate::tray::hidden(cx) {
+            cx.set_global(crate::workspace::RoomToOpen(room_id.to_owned()));
+            crate::tray::open(cx);
+            return;
+        }
         cx.activate(true);
         crate::workspace::open_room_by_id(SharedString::from(room_id.to_owned()), cx);
     });

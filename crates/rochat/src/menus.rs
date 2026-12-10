@@ -59,16 +59,30 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
     cx.on_action(|_: &CloseWindow, cx| {
-        // The main window hides the app instead on macOS, and quits it
-        // elsewhere (as in `Rochat::new`).
-        if cx.active_window() == cx.try_global::<MainWindow>().map(|main| main.0) {
+        // The main window hides the app instead on macOS; on Linux it
+        // closes to the tray, if one's shown and someone's logged in; else
+        // it quits (as in `Rochat::new`).
+        let main = cx.try_global::<MainWindow>().map(|main| main.0);
+        if let Some(main) = main
+            && cx.active_window() == Some(main)
+        {
             if cfg!(target_os = "macos") {
                 log::debug!("Cmd+W on the main window: hiding the app, still running");
                 cx.hide();
-            } else {
-                log::debug!("Ctrl+W on the main window: quitting");
-                cx.quit();
+                return;
             }
+            #[cfg(target_os = "linux")]
+            if crate::tray::shown(cx)
+                && let Some(handoff) = crate::workspace::for_tray(cx)
+            {
+                crate::tray::hide(handoff, cx);
+                cx.defer(move |cx| {
+                    _ = cx.update_window(main, |_, window, _| window.remove_window());
+                });
+                return;
+            }
+            log::debug!("Ctrl+W on the main window: quitting");
+            cx.quit();
             return;
         }
         log::debug!("closing the window in front");
@@ -76,6 +90,11 @@ pub fn install(cx: &mut App) {
     });
     // If every window does close after all, quit.
     cx.on_window_closed(|cx, _| {
+        #[cfg(target_os = "linux")]
+        if crate::tray::hidden(cx) {
+            log::debug!("the window closed to the tray: still running");
+            return;
+        }
         if cx.windows().is_empty() {
             log::debug!("the last window closed: quitting");
             cx.quit();
