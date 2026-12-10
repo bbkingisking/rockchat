@@ -2,12 +2,23 @@
 # Linux on x86_64 and 64-bit ARM a Fedora RPM plus the plain binary (.tar.gz).
 # Run it by hand from the Actions tab (the packages are kept with the run), or
 # push a tag like v0.1.0 to also attach them to a GitHub release.
+#
+# It also builds every push to main, without a release: for the build cache.
+# A run can only restore caches saved on its own branch or tag, or on main,
+# so a tag never sees another tag's; built on main, a tag pushed after it
+# finds the dependencies already compiled.
 name: Release
 
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ["v*"]
+
+# A newer push to main makes an older main build pointless; tags are kept.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write # for the release
