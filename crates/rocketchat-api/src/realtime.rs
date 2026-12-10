@@ -689,9 +689,11 @@ mod tests {
     #[test]
     fn notifications() {
         let notification = json!({ "title": "Alice", "text": "hi", "payload": { "rid": "ROOM" } });
-        let Some(Event::Notification(notification)) =
-            event("stream-notify-user", "ME/notification", json!([notification]))
-        else {
+        let Some(Event::Notification(notification)) = event(
+            "stream-notify-user",
+            "ME/notification",
+            json!([notification]),
+        ) else {
             panic!("not a notification");
         };
         assert_eq!(notification.room_id, "ROOM");

@@ -60,10 +60,8 @@ impl Notification {
     /// From the stream's JSON; `None` if it isn't one (no payload or room).
     pub(crate) fn from_json(value: serde_json::Value) -> Option<Self> {
         let raw: Raw = serde_json::from_value(value).ok()?;
-        let (sender_id, sender_username, sender_name) = raw
-            .payload
-            .sender
-            .map_or((None, None, None), |sender| {
+        let (sender_id, sender_username, sender_name) =
+            raw.payload.sender.map_or((None, None, None), |sender| {
                 (sender.id, sender.username, sender.name)
             });
         Some(Self {
