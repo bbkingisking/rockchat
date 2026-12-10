@@ -32,7 +32,13 @@ use crate::user::{Presence, PresenceResponse, User, UserStatus};
 /// Cheap to clone: clones share the same connection pool.
 #[derive(Debug, Clone)]
 pub struct Client {
+    /// For the API: follows redirects only within the server, as requests
+    /// carry the login in headers that a redirect elsewhere would pass on.
     http: reqwest::Client,
+    /// For files (avatars, uploads), which may redirect to storage elsewhere
+    /// (e.g. S3). Their login is a cookie, which reqwest drops when leaving
+    /// the server.
+    files: reqwest::Client,
     /// e.g. `https://chat.example.com`, without a trailing slash.
     server: String,
 }
@@ -40,13 +46,20 @@ pub struct Client {
 impl Client {
     /// `server` is the base URL, e.g. `https://chat.example.com`.
     pub fn new(server: impl Into<String>) -> Result<Self, Error> {
-        let http = reqwest::Client::builder()
-            // A stable User-Agent matters: the server trusts a device for a while after
-            // a 2FA check, recognizing it partly by this header.
-            .user_agent(concat!("rocketchat-api/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let builder = || {
+            reqwest::Client::builder()
+                // A stable User-Agent matters: the server trusts a device for a while after
+                // a 2FA check, recognizing it partly by this header.
+                .user_agent(concat!("rocketchat-api/", env!("CARGO_PKG_VERSION")))
+        };
+        let http = builder().redirect(same_server_redirects()).build()?;
+        let files = builder().build()?;
         let server = server.into().trim_end_matches('/').to_owned();
-        Ok(Self { http, server })
+        Ok(Self {
+            http,
+            files,
+            server,
+        })
     }
 
     /// Logs in. With 2FA, the first attempt fails with an [`ApiError`] whose
@@ -105,6 +118,25 @@ impl Client {
     fn post(&self, path: &str) -> RequestBuilder {
         self.http.post(format!("{}{path}", self.server))
     }
+
+    fn get_file(&self, path: &str) -> RequestBuilder {
+        self.files.get(format!("{}{path}", self.server))
+    }
+}
+
+/// Follows redirects (up to 10, as reqwest does by default) only while they
+/// stay on the same scheme, host and port as the request.
+fn same_server_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let origin = attempt.previous().first().map(|url| url.origin());
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if origin != Some(attempt.url().origin()) {
+            attempt.error("refused a redirect to another server")
+        } else {
+            attempt.follow()
+        }
+    })
 }
 
 /// A logged-in connection: every request carries the user's credentials.
@@ -458,7 +490,7 @@ impl Session {
         );
         let request = self
             .client
-            .get(path)
+            .get_file(path)
             .header(reqwest::header::COOKIE, cookies);
         let response = send_raw(request).await?;
         let content_type = response
@@ -529,7 +561,10 @@ async fn send_raw(request: RequestBuilder) -> Result<Response, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::path_on_server;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use super::{Client, path_on_server};
 
     #[test]
     fn downloads_stay_on_the_server() {
@@ -552,5 +587,53 @@ mod tests {
             None
         );
         assert_eq!(path_on_server(server, "http://chat.example.com/a"), None);
+    }
+
+    /// A one-request-at-a-time HTTP server on localhost that answers every
+    /// request with `answer(path)`. Returns its base URL.
+    fn serve(answer: impl Fn(&str) -> String + Send + 'static) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                let path = request.split(' ').nth(1).unwrap_or("/").to_owned();
+                let _ = stream.write_all(answer(&path).as_bytes());
+            }
+        });
+        url
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    const INFO: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 19\r\nConnection: close\r\n\r\n{\"version\":\"7.0.0\"}";
+
+    #[tokio::test]
+    async fn api_redirects_stay_on_the_server() {
+        // Elsewhere: another port is another server.
+        let elsewhere = serve(|_| INFO.to_owned());
+        let server = serve(move |path| match path {
+            "/api/info" => redirect_to("/moved"),
+            "/moved" => INFO.to_owned(),
+            _ => redirect_to(&format!("{elsewhere}/api/info")),
+        });
+
+        let client = Client::new(&server).unwrap();
+        // /api/info redirects within the server: followed.
+        client.server_info().await.unwrap();
+
+        // Any other path redirects elsewhere: refused.
+        let error = client.public_settings(&["x"]).await.unwrap_err();
+        let super::Error::Http(error) = error else {
+            panic!("expected an HTTP error, got {error:?}");
+        };
+        assert!(error.is_redirect(), "{error:?}");
     }
 }
