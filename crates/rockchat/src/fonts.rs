@@ -1,13 +1,17 @@
 //! The interface font, with colour emoji fonts to fall back on.
 //!
-//! On Linux, GPUI's text system (cosmic-text) looks for a missing character
-//! (an emoji, in a text font) in a fixed list of fonts, whose only emoji font
-//! is "Noto Color Emoji"; past it, in whatever font comes next that has one,
-//! often a black-and-white one. So a machine with, say, Apple Color Emoji
-//! instead shows no colour emoji. Naming the emoji fonts as the interface
-//! font's fallbacks makes them the first place looked, wherever it's set: on
-//! each window's root (`Rockchat`, `SettingsWindow`) and on each dialog,
-//! which GPUI Kit's `Root` draws outside our views. (As whochats does.)
+//! On Linux, GPUI Kit draws through `gpui-pre`, whose text system can't draw
+//! COLRv1 emoji: the only kind of Noto Color Emoji Fedora ships, so emoji
+//! come out blank. Fonts it can draw (Apple Color Emoji, the older bitmap
+//! Noto, Twemoji...) it only uses when named as fallbacks of the font in use.
+//! And only with our patched `gpui-pre` (see the workspace `Cargo.toml`):
+//! unpatched, it drops a fallback without a Latin "m", as every emoji font is.
+//! So the emoji fonts are named here, most wanted first, on each window's
+//! root (`Rockchat`, `SettingsWindow`) and on each dialog, which GPUI Kit's
+//! `Root` draws outside our views. (As whochats does.)
+//!
+//! Still black and white: a character the interface font has itself, such as
+//! ❤ in Adwaita Sans: the font in use wins over its fallbacks.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Font, FontFallbacks, Global, font};

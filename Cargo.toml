@@ -24,3 +24,12 @@ edition = "2024"
 # Our own crates keep their debug assertions.
 [profile.dev.package."*"]
 debug-assertions = false
+
+# On Linux, GPUI Kit draws through gpui-pre; this is its 0.3.16 source with
+# fixes not yet upstream (bbkingisking/gpui-pre, branch gpui-pre-0.3.16), as
+# whochats does. Above all zed-industries/zed#67137: fallback fonts without a
+# Latin "m" (colour emoji fonts) are loaded, so Apple Color Emoji is used. See
+# fonts.rs.
+[patch.crates-io]
+gpui-pre-linux = { git = "https://github.com/bbkingisking/gpui-pre", rev = "c1188638d07d15d9742cd671fe9a71477a2c94b3" }
+gpui-pre-wgpu = { git = "https://github.com/bbkingisking/gpui-pre", rev = "c1188638d07d15d9742cd671fe9a71477a2c94b3" }
