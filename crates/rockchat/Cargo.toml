@@ -44,3 +44,11 @@ keyring = "4.2.0"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+# For examples/sandbox.rs, which runs the fake server (crates/fake-server)
+# next to the app.
+[dev-dependencies]
+axum = { version = "0.8", features = ["multipart", "ws"] }
+base64 = "0.22"
+png = "0.18.1"
+tokio = { version = "1.54.1", features = ["full"] }

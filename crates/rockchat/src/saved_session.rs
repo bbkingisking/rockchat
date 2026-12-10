@@ -20,10 +20,32 @@ use rocketchat_api::auth::Credentials;
 use rocketchat_api::user::User;
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(any(target_os = "macos", feature = "secret-service")))]
-use file_store::{read, remove, write};
-#[cfg(any(target_os = "macos", feature = "secret-service"))]
-use keyring_store::{read, remove, write};
+// The Keychain (or Secret Service) where there is one, except in the
+// sandbox: its logins go in its own folder, with the file.
+
+fn read(account: &str) -> Result<Option<String>> {
+    #[cfg(any(target_os = "macos", feature = "secret-service"))]
+    if !crate::paths::sandboxed() {
+        return keyring_store::read(account);
+    }
+    file_store::read(account)
+}
+
+fn write(account: &str, secret: String) -> Result<()> {
+    #[cfg(any(target_os = "macos", feature = "secret-service"))]
+    if !crate::paths::sandboxed() {
+        return keyring_store::write(account, secret);
+    }
+    file_store::write(account, secret)
+}
+
+fn remove(account: &str) -> Result<()> {
+    #[cfg(any(target_os = "macos", feature = "secret-service"))]
+    if !crate::paths::sandboxed() {
+        return keyring_store::remove(account);
+    }
+    file_store::remove(account)
+}
 
 /// Each entry's account is a server's URL, or this: where the URL of the
 /// server used last is kept.
@@ -182,7 +204,7 @@ mod keyring_store {
 }
 
 /// A JSON file of account → secret, readable and writable by you only.
-#[cfg(not(any(target_os = "macos", feature = "secret-service")))]
+/// Where there's no Keychain or Secret Service, and in the sandbox.
 mod file_store {
     use super::{Result, StoreError};
     use std::collections::BTreeMap;
@@ -195,8 +217,8 @@ mod file_store {
     /// `~/.local/share/rockchat/sessions.json`: data, not settings, so it
     /// doesn't travel with a synced `~/.config`.
     fn path() -> Result<PathBuf> {
-        dirs::data_dir()
-            .map(|dir| dir.join("rockchat").join("sessions.json"))
+        crate::paths::data_dir()
+            .map(|dir| dir.join("sessions.json"))
             .ok_or_else(|| StoreError("there's no folder for rockchat's data".into()))
     }
 

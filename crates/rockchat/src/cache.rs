@@ -118,7 +118,7 @@ pub struct StoredAvatar {
 /// Opens (or makes) the cache for a user on a server, locked with their
 /// login token. On the disk: call off the main thread.
 pub fn open(server: &str, user_id: &str, auth_token: &str) -> Result<Opened, String> {
-    let folder = dirs::cache_dir().ok_or("no cache folder")?.join("rockchat");
+    let folder = crate::paths::cache_dir().ok_or("no cache folder")?;
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't make {folder:?}: {e}"))?;
     // A name that doesn't spell out the server or the user.
     let path = folder.join(format!("{:016x}.db", fnv1a(&format!("{server}|{user_id}"))));

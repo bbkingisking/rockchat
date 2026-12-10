@@ -284,7 +284,7 @@ pub fn edit_file() {
 /// written out as `default-settings.yaml` next to yours, read-only, as a
 /// reminder that changing it changes nothing.
 pub fn open_defaults() {
-    let Some(path) = crate::state::config_dir().map(|dir| dir.join("default-settings.yaml")) else {
+    let Some(path) = crate::paths::config_dir().map(|dir| dir.join("default-settings.yaml")) else {
         return;
     };
     let written = (|| {
@@ -331,7 +331,7 @@ fn open_in_editor(path: &std::path::Path) {
 
 /// `settings.yaml` in rockchat's config folder.
 pub fn path() -> Option<PathBuf> {
-    Some(crate::state::config_dir()?.join("settings.yaml"))
+    Some(crate::paths::config_dir()?.join("settings.yaml"))
 }
 
 pub fn apply(window: &mut Window, cx: &mut App) {

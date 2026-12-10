@@ -65,12 +65,6 @@ impl State {
     }
 }
 
-/// rockchat's folder for settings and state: `~/Library/Application
-/// Support/rockchat` on macOS, `~/.config/rockchat` on Linux.
-pub fn config_dir() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("rockchat"))
-}
-
 fn path() -> Option<PathBuf> {
-    Some(config_dir()?.join("state.yaml"))
+    Some(crate::paths::config_dir()?.join("state.yaml"))
 }

@@ -26,12 +26,7 @@ pub fn overrides_dir(server: &str) -> Option<PathBuf> {
         .map_or(server, |(_, rest)| rest)
         .trim_end_matches('/')
         .replace(['/', ':'], "_");
-    Some(
-        dirs::config_dir()?
-            .join("rockchat")
-            .join("overrides")
-            .join(host),
-    )
+    Some(crate::paths::config_dir()?.join("overrides").join(host))
 }
 
 /// The logo's file in a server's overrides folder.
