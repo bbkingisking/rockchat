@@ -9,6 +9,8 @@
 //! When the user is in, `Login` emits [`LoggedIn`] and its job is done: whoever
 //! listens decides what comes next.
 
+use std::rc::Rc;
+
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
@@ -22,6 +24,7 @@ use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::user::User;
 use rocketchat_api::{Client, Error, Session};
 
+use crate::cache::{self, Cache};
 use crate::night_sky::{FormBounds, NightSky};
 use crate::saved_session::SavedSession;
 use crate::tokio_bridge;
@@ -33,6 +36,10 @@ pub struct LoggedIn {
     /// Something worth telling the user, though not stopping them (e.g. the
     /// login couldn't be saved for next time).
     pub notice: Option<SharedString>,
+    /// The cache, already open when restoring at launch, so the workspace
+    /// shows the stored rooms from its first frame; otherwise still closed,
+    /// for the workspace to open.
+    pub cache: Rc<Cache>,
 }
 
 // Declares that `Login` emits `LoggedIn` events, so others can subscribe to it.
@@ -40,8 +47,11 @@ impl EventEmitter<LoggedIn> for Login {}
 
 /// Where the user is in the login flow.
 enum Stage {
-    /// On launch: checking whether a saved session still works.
-    Restoring,
+    /// On launch: checking whether a saved session still works. `quietly`
+    /// while it's only the keychain and the disk, which take a blink: the
+    /// window stays empty rather than flash the login card. Once the server
+    /// has to be asked, "Signing in…".
+    Restoring { quietly: bool },
     /// Asking for the server, username and password.
     Form,
     /// The password was right; the server wants a 2FA code too.
@@ -119,7 +129,7 @@ impl Login {
     /// Logs in with the last server's saved session, if it still works;
     /// otherwise shows the login form. Meant for app launch.
     pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stage = Stage::Restoring;
+        self.stage = Stage::Restoring { quietly: true };
         self.start_request(window, cx, async move |this, cx| {
             // RC_URL, if set, picks the server (handy for the fake server);
             // otherwise the one used last.
@@ -163,13 +173,39 @@ impl Login {
                     "login: opening {server}'s saved session straight away, checked as it loads"
                 );
                 let session = client.session(saved.credentials());
-                _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
+                // Unlocking the cache takes a moment (key stretching): here,
+                // while the window is still empty, rather than behind
+                // "Loading rooms…" in the workspace.
+                let (key, user_id, token) = (
+                    server.clone(),
+                    session.credentials().user_id.clone(),
+                    session.credentials().auth_token.clone(),
+                );
+                let opened = cx
+                    .background_spawn(async move { cache::open(&key, &user_id, &token) })
+                    .await;
+                let cache = Rc::new(Cache::default());
+                match opened {
+                    Ok(opened) => cache.set(opened),
+                    Err(error) => log::warn!("login: no cache this time: {error}"),
+                }
+                _ = this.update(cx, |this, cx| {
+                    this.logged_in(session, user, None, cache, cx)
+                });
                 return;
             }
 
+            // No saved user to go in with: the server has to say who we are.
+            _ = this.update(cx, |this, cx| {
+                this.stage = Stage::Restoring { quietly: false };
+                cx.notify();
+            });
             match resume(server.clone(), cx).await {
                 Ok(Some((session, user))) => {
-                    _ = this.update(cx, |this, cx| this.logged_in(session, user, None, cx));
+                    let cache = Rc::new(Cache::default());
+                    _ = this.update(cx, |this, cx| {
+                        this.logged_in(session, user, None, cache, cx)
+                    });
                 }
                 Ok(None) => {
                     _ = this.update_in(cx, |this, window, cx| {
@@ -194,6 +230,7 @@ impl Login {
         session: Session,
         user: User,
         notice: Option<SharedString>,
+        cache: Rc<Cache>,
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
@@ -201,6 +238,7 @@ impl Login {
             session,
             user,
             notice,
+            cache,
         });
     }
 
@@ -245,7 +283,7 @@ impl Login {
             // there instead of logging in.
             Stage::Form if self.focus_first_empty(window, cx) => {}
             Stage::Form | Stage::TwoFactor { .. } => self.log_in(window, cx),
-            Stage::Restoring => {}
+            Stage::Restoring { .. } => {}
         }
     }
 
@@ -263,7 +301,7 @@ impl Login {
                 let code = self.code.read(cx).value().to_string();
                 (client.clone(), Some(code))
             }
-            Stage::Restoring => return,
+            Stage::Restoring { .. } => return,
         };
         let check_server = code.is_none();
         let request = LoginRequest::Password {
@@ -338,7 +376,9 @@ impl Login {
                 Err(error) => Some(format!("Couldn't save the login for next time: {error}")),
             };
             _ = this.update(cx, |this, cx| {
-                this.logged_in(session, login.me, notice.map(Into::into), cx);
+                // A new login, a new token: its cache is new too, opened by the workspace.
+                let cache = Rc::new(Cache::default());
+                this.logged_in(session, login.me, notice.map(Into::into), cache, cx);
             });
         });
     }
@@ -454,6 +494,14 @@ fn describe_login_error(error: &Error) -> SharedString {
 
 impl Render for Login {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Launching with a saved session: nothing to show for the blink it
+        // takes, just the window's background (the root view paints it).
+        if let Stage::Restoring { quietly: true } = self.stage
+            && self.busy
+        {
+            return div().size_full().into_any_element();
+        }
+
         // `cx.listener` turns a method call on this view into a click handler.
         let submit = cx.listener(|this, _, window, cx| this.submit(window, cx));
 
@@ -521,7 +569,7 @@ impl Render for Login {
 
                 // While checking: just a message. If the check failed (busy is over),
                 // the error shows below, with a way to retry or to log in afresh.
-                Stage::Restoring if self.busy => (
+                Stage::Restoring { .. } if self.busy => (
                     None,
                     div()
                         .flex()
@@ -529,7 +577,7 @@ impl Render for Login {
                         .child(Label::new("Signing in…"))
                         .into_any_element(),
                 ),
-                Stage::Restoring => {
+                Stage::Restoring { .. } => {
                     (
                         None,
                         div()
@@ -595,6 +643,7 @@ impl Render for Login {
                     .justify_center()
                     .child(card),
             )
+            .into_any_element()
     }
 }
 

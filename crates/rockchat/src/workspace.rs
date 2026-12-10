@@ -442,6 +442,7 @@ impl Workspace {
         session: Session,
         user: User,
         notice: Option<SharedString>,
+        cache: Rc<Cache>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -449,8 +450,8 @@ impl Workspace {
         let live = Live::Connecting {
             _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
         };
-        // Opens in the background; until then, everything comes from the network.
-        let cache = Rc::new(Cache::default());
+        // Open already when restoring at launch. Otherwise it opens in the
+        // background; until then, everything comes from the network.
         let avatars = cx.new(|_| Avatars::new(session.clone(), cache.clone()));
         let server = session.client().server().to_owned();
         let server_logo = cx.new(|cx| ServerLogo::new(&server, cx));
@@ -498,7 +499,14 @@ impl Workspace {
             _log_out: None,
         };
         this.load_rooms(cx);
-        this._open_cache = Some(this.open_cache(window, cx));
+        if this.cache.is_open() {
+            // Before the first frame, so "Loading rooms…" never shows; but
+            // once this view exists, as opening the last room needs it.
+            log::debug!("workspace: the cache came open, using it before the first frame");
+            cx.defer_in(window, |this, window, cx| this.use_cache(window, cx));
+        } else {
+            this._open_cache = Some(this.open_cache(window, cx));
+        }
         this.load_site_name(cx);
         this.emoji.update(cx, |emoji, cx| emoji.load(cx));
         this
@@ -533,7 +541,7 @@ impl Workspace {
     }
 
     /// Opens the cache off the main thread (unlocking it takes a moment),
-    /// then shows the stored room list if the fresh one isn't in yet.
+    /// then uses it ([`Self::use_cache`]).
     fn open_cache(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let server = self.session.client().server().to_owned();
         let user_id = self.user.id.clone();
@@ -545,33 +553,38 @@ impl Workspace {
             _ = this.update_in(cx, |this, window, cx| match opened {
                 Ok(opened) => {
                     this.cache.set(opened);
-                    this.emoji.update(cx, |emoji, cx| emoji.use_stored(cx));
-                    // Fetched already: keep it for next time. If not, the
-                    // stored one until it comes.
-                    match &this.site_name {
-                        Some(name) => this.cache.save_site_name(name),
-                        None => {
-                            this.site_name = this.cache.site_name();
-                            cx.notify();
-                        }
-                    }
-                    // Also over a failed fetch (e.g. offline): stale beats nothing.
-                    if let Rooms::Loading | Rooms::Failed(_) = this.rooms
-                        && let Some(rooms) = this.cache.room_list()
-                    {
-                        log::debug!(
-                            "showing {} rooms from the cache until the fresh list",
-                            rooms.len()
-                        );
-                        this.rooms = Rooms::Loaded(rooms);
-                        this.update_badge(cx);
-                        cx.notify();
-                    }
-                    this.reopen_last_room(window, cx);
+                    this.use_cache(window, cx);
                 }
                 Err(error) => log::warn!("no cache this time: {error}"),
             });
         })
+    }
+
+    /// Now that the cache is open: what's stored, until the fresh copies come.
+    fn use_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.emoji.update(cx, |emoji, cx| emoji.use_stored(cx));
+        // Fetched already: keep it for next time. If not, the stored one
+        // until it comes.
+        match &self.site_name {
+            Some(name) => self.cache.save_site_name(name),
+            None => {
+                self.site_name = self.cache.site_name();
+                cx.notify();
+            }
+        }
+        // Also over a failed fetch (e.g. offline): stale beats nothing.
+        if let Rooms::Loading | Rooms::Failed(_) = self.rooms
+            && let Some(rooms) = self.cache.room_list()
+        {
+            log::debug!(
+                "showing {} rooms from the cache until the fresh list",
+                rooms.len()
+            );
+            self.rooms = Rooms::Loaded(rooms);
+            self.update_badge(cx);
+            cx.notify();
+        }
+        self.reopen_last_room(window, cx);
     }
 
     /// Opens the realtime connection and follows the room list. If that

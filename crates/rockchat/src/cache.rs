@@ -210,6 +210,11 @@ impl Cache {
         *self.0.borrow_mut() = Some(opened);
     }
 
+    /// Whether [`Cache::set`] has opened it.
+    pub fn is_open(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
     /// Where opened attachments are saved: a folder next to the file,
     /// deleted with it. `None` while closed.
     pub fn files_dir(&self) -> Option<PathBuf> {

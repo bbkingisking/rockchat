@@ -105,12 +105,13 @@ impl Rockchat {
 
     /// Switches to the workspace for a fresh session.
     fn show_workspace(&mut self, event: &LoggedIn, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, user, notice) = (
+        let (session, user, notice, cache) = (
             event.session.clone(),
             event.user.clone(),
             event.notice.clone(),
+            event.cache.clone(),
         );
-        let workspace = cx.new(|cx| Workspace::new(session, user, notice, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(session, user, notice, cache, window, cx));
         self._screen_events = cx.subscribe_in(
             &workspace,
             window,
