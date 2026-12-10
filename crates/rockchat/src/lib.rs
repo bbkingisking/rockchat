@@ -6,6 +6,7 @@ mod avatars;
 mod cache;
 mod dock;
 mod emoji;
+mod fonts;
 mod formatting;
 mod icons;
 mod login;
@@ -169,6 +170,7 @@ impl Render for Rockchat {
 
         div()
             .size_full()
+            .font(fonts::ui(cx))
             // `Root` paints nothing, so the view paints the theme's colors itself.
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -212,6 +214,8 @@ pub fn run() {
     app.run(|cx| {
         // Sets up themes and component state; must run before any window opens.
         init(cx);
+        // Colour emoji wherever the system's fallback wouldn't find them.
+        fonts::init(cx);
         // Ours after GPUI Kit's, so ours win where both bind a key.
         workspace::bind_keys(cx);
         // The menu bar, and Cmd+W, Cmd+Q and the like.
