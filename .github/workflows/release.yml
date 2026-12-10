@@ -1,0 +1,78 @@
+# Builds rochat's packages: a macOS .dmg (Apple silicon and Intel in one) and
+# a Fedora RPM for 64-bit ARM. Run it by hand from the Actions tab (the
+# packages are kept with the run), or push a tag like v0.1.0 to also attach
+# them to a GitHub release.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # for the release
+
+jobs:
+  macos:
+    name: macOS .dmg
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the icon renderer
+        run: brew install librsvg
+      # No certificate here: signed ad hoc. macOS asks once before opening
+      # a downloaded copy (right-click → Open).
+      - name: Build the app and the .dmg
+        run: scripts/bundle-macos.sh --dmg --universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rochat-macos
+          path: target/bundle/*.dmg
+          if-no-files-found: error
+
+  fedora:
+    name: Fedora RPM (aarch64)
+    runs-on: ubuntu-24.04-arm
+    container: fedora:42
+    steps:
+      - name: Install build tools and libraries
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git gcc gcc-c++ clang cmake make perl pkgconf-pkg-config rpm-build \
+            fontconfig-devel freetype-devel wayland-devel \
+            libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel \
+            openssl-devel vulkan-loader-devel alsa-lib-devel
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        run: scripts/package-rpm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rochat-fedora-aarch64
+          path: target/rpm/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, fedora]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Create the release with the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" packages/* \
+            --repo "$GITHUB_REPOSITORY" --title "rochat $GITHUB_REF_NAME" --generate-notes

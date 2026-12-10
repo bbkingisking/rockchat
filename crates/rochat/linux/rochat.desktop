@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=rochat
+GenericName=Chat
+Comment=A Rocket.Chat client
+Exec=rochat
+Icon=rochat
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=Rocket.Chat;chat;messages;
+StartupWMClass=rochat

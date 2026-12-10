@@ -6,10 +6,9 @@
 # The app ends up in target/bundle/rochat.app (the .dmg next to it).
 # --universal builds for Apple silicon and Intel and joins the two.
 #
-# The icon is made here from crates/rochat/macos/icon.svg, with rsvg-convert
-# (brew install librsvg) or Inkscape, whichever is installed. That file is
-# local only, not in git (its artwork may not be published): without it, the
-# app gets macOS's default icon.
+# The icon is made here from crates/rochat/assets/icon.svg, with rsvg-convert
+# (brew install librsvg) or Inkscape, whichever is installed. Without that
+# file, the app gets macOS's default icon.
 #
 # Signing: with a code-signing certificate named in $SIGN_IDENTITY (default
 # "rochat dev", the self-signed one used for development) it's signed with
@@ -55,7 +54,7 @@ cp "$BIN" "$APP/Contents/MacOS/rochat"
 sed "s/@VERSION@/$VERSION/g" crates/rochat/macos/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-ICON_SVG=crates/rochat/macos/icon.svg
+ICON_SVG=crates/rochat/assets/icon.svg
 if [ -f "$ICON_SVG" ]; then
 echo "==> making the icon"
 ICONSET="$OUT/AppIcon.iconset"
@@ -77,7 +76,7 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET"
 else
-    echo "==> no $ICON_SVG (it's local only): the default icon"
+    echo "==> no $ICON_SVG: the default icon"
 fi
 
 if security find-certificate -c "$SIGN_IDENTITY" >/dev/null 2>&1; then
