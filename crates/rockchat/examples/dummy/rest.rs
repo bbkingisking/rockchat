@@ -132,6 +132,8 @@ async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>)
             (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response()
         };
         match body["code"].as_str() {
+            // Off unless asked for: logging in is quicker without.
+            _ if !world::two_factor() => {}
             None => return two_factor("totp-required", "TOTP Required"),
             Some(code) if code != world::TWO_FACTOR_CODE => {
                 return two_factor("totp-invalid", "TOTP Invalid");

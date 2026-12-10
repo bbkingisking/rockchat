@@ -2,8 +2,8 @@
 //!
 //!     cargo run --example sandbox
 //!
-//! Starts the dummy server on a free port, then the app, already logged in
-//! to it. The app keeps its settings, cache and login in a folder of its own
+//! Starts the dummy server on a free port, then the app, its login screen
+//! filled in for it: one click logs in. The app keeps its settings, cache and login in a folder of its own
 //! (emptied at every start), so your real ones aren't touched. The dummy
 //! server's commands (`say`, `chatter 5`, ...) work in this terminal.
 
@@ -29,8 +29,15 @@ fn main() {
     // go in DUMMY_PORT, where the dummy server looks for it.
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("no free port");
     let port = listener.local_addr().expect("a bound port").port();
+    let server = format!("http://localhost:{port}");
     // SAFETY: no other threads yet.
-    unsafe { std::env::set_var("DUMMY_PORT", port.to_string()) };
+    unsafe {
+        std::env::set_var("DUMMY_PORT", port.to_string());
+        // What the app's login screen is filled in with.
+        std::env::set_var("ROCKCHAT_SERVER", &server);
+        std::env::set_var("ROCKCHAT_USERNAME", world::USERNAME);
+        std::env::set_var("ROCKCHAT_PASSWORD", world::PASSWORD);
+    }
     listener
         .set_nonblocking(true)
         .expect("tokio needs it nonblocking");
@@ -38,7 +45,6 @@ fn main() {
     let mut world = world::generate();
     // As the dummy server on its own does: logins from earlier runs work.
     world.load_tokens();
-    let me = world.me().id.clone();
     let world = Arc::new(Mutex::new(world));
     let app = rest::router(world.clone());
 
@@ -46,14 +52,12 @@ fn main() {
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().expect("a tokio runtime");
         runtime.block_on(async move {
-            let listener =
-                tokio::net::TcpListener::from_std(listener).expect("a tokio listener");
+            let listener = tokio::net::TcpListener::from_std(listener).expect("a tokio listener");
             tokio::spawn(commands::run(world));
             axum::serve(listener, app).await.expect("server failed");
         });
     });
 
-    let server = format!("http://localhost:{port}");
     let home = std::env::temp_dir().join("rockchat-sandbox");
     // A fresh start every time, like the dummy server's made-up world.
     _ = std::fs::remove_dir_all(&home);
@@ -61,19 +65,18 @@ fn main() {
     println!("sandbox: dummy Rocket.Chat server on {server}");
     println!("sandbox: the app keeps its things in {}", home.display());
     println!(
-        "sandbox: after logging out, log in again as {}, password {}, 2FA code {}",
+        "sandbox: the login screen is filled in: {}, password {}{}",
         world::USERNAME,
         world::PASSWORD,
-        world::TWO_FACTOR_CODE
+        if world::two_factor() {
+            format!(", 2FA code {}", world::TWO_FACTOR_CODE)
+        } else {
+            String::new()
+        }
     );
     println!();
     println!("{}", commands::HELP);
     println!();
 
-    rockchat::run_sandbox(rockchat::Sandbox {
-        home,
-        server,
-        user_id: me,
-        auth_token: world::PAT.to_owned(),
-    });
+    rockchat::run_sandbox(rockchat::Sandbox { home });
 }
