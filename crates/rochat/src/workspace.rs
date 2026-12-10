@@ -30,7 +30,7 @@ use crate::overrides::Overrides;
 use crate::presence::Online;
 use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
-use crate::room_view::{Move, PasteFiles, RoomView};
+use crate::room_view::{Forward, JumpTarget, Move, PasteFiles, RoomView};
 use crate::saved_session::SavedSession;
 use crate::server_logo::ServerLogo;
 use crate::settings::Settings;
@@ -170,6 +170,29 @@ pub fn open_room_by_id(room_id: SharedString, cx: &mut App) {
     });
 }
 
+/// Forwards a message: asks where to (the room finder), then puts it above
+/// that room's composer, to send with or without words.
+pub fn forward(forward: Forward, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = cx.try_global::<Current>().and_then(|c| c.0.upgrade()) else {
+        log::debug!("forward: no workspace");
+        return;
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.open_finder(Some(forward), window, cx)
+    });
+}
+
+/// Goes to the message a quote links to (clicking a quote).
+pub fn open_message_link(link: String, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = cx.try_global::<Current>().and_then(|c| c.0.upgrade()) else {
+        log::debug!("quote: no workspace");
+        return;
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.go_to_message_link(&link, window, cx)
+    });
+}
+
 pub fn open_mention(target: Target, window: &mut Window, cx: &mut App) {
     let Some(workspace) = cx.try_global::<Current>().and_then(|c| c.0.upgrade()) else {
         log::debug!("mention: no workspace");
@@ -207,6 +230,7 @@ actions!(
         HalfPageDown,
         HalfPageUp,
         ReplyToMessage,
+        ForwardMessage,
         CopyMessage,
         OpenFromMessage,
         JumpFromMessage,
@@ -230,6 +254,7 @@ const VIM_KEYS: &[(&str, &str)] = &[
     ("gg  G", "First (loaded) or last message"),
     ("Ctrl+D  Ctrl+U", "Half a page down or up"),
     ("r", "Reply to the message"),
+    ("f", "Forward it"),
     ("y", "Copy its text"),
     ("o", "Open its link or attachment"),
     ("Enter", "Go to the message it answers"),
@@ -307,6 +332,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-d", HalfPageDown, Some(VIM)),
         KeyBinding::new("ctrl-u", HalfPageUp, Some(VIM)),
         KeyBinding::new("r", ReplyToMessage, Some(VIM)),
+        KeyBinding::new("f", ForwardMessage, Some(VIM)),
         KeyBinding::new("y", CopyMessage, Some(VIM)),
         KeyBinding::new("o", OpenFromMessage, Some(VIM)),
         KeyBinding::new("enter", JumpFromMessage, Some(VIM)),
@@ -352,6 +378,8 @@ pub struct Workspace {
     /// What the server's directory has for what's typed: channels you're
     /// not in, people you've no DM with. Under your own rooms.
     found_on_server: Vec<OnServer>,
+    /// A message waiting for the finder to say where it goes.
+    forwarding: Option<Forward>,
     /// The directory search under way (a moment after the last key).
     _server_search: Option<Task<()>>,
     /// Joining a channel, then fetching the room list again.
@@ -421,6 +449,7 @@ impl Workspace {
             finder: None,
             found: Vec::new(),
             found_on_server: Vec::new(),
+            forwarding: None,
             _server_search: None,
             _joining: None,
             _open_cache: None,
@@ -1092,12 +1121,25 @@ impl Workspace {
     /// listing what `room_list::find` matches. Enter opens the room, Escape
     /// clears what's typed, then closes it.
     fn find_room(&mut self, _: &FindRoom, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_finder(None, window, cx);
+    }
+
+    /// The room finder: to go to a room, or (with `forward`) to pick where
+    /// a message goes; then only your own rooms are offered.
+    fn open_finder(
+        &mut self,
+        forward: Option<Forward>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Rooms::Loaded(rooms) = &self.rooms else {
             return;
         };
         if window.has_active_dialog(cx) {
             return;
         }
+        let forwarding = forward.is_some();
+        self.forwarding = forward;
         self.found = rooms.clone();
         self.found_on_server.clear();
         self._server_search = None;
@@ -1178,11 +1220,17 @@ impl Workspace {
                             .bordered(false)
                             // We match (and rank) ourselves.
                             .filterable(false)
-                            .placeholder("Go to a room, or find one…")
+                            .placeholder(if forwarding {
+                                "Forward to…"
+                            } else {
+                                "Go to a room, or find one…"
+                            })
                             .on_query(move |query, window, cx| {
                                 _ = on_query.update(cx, |this, cx| {
                                     this.search(query, cx);
-                                    this.search_server(query, window, cx);
+                                    if !forwarding {
+                                        this.search_server(query, window, cx);
+                                    }
                                     cx.notify();
                                 });
                                 // The dialog belongs to the window's root.
@@ -1198,6 +1246,7 @@ impl Workspace {
                                         this.go_to_server_found(index.row, window, cx);
                                     } else {
                                         this.go_to_found(index.row, window, cx);
+                                        this.hand_over_forward(window, cx);
                                     }
                                 });
                             })
@@ -1210,6 +1259,54 @@ impl Workspace {
                     )
                 })
         });
+    }
+
+    /// Goes to the message a quote's link points at: in this room, or
+    /// another one you're in, opening it.
+    fn go_to_message_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((kind, room_key, message_id)) = parse_message_link(link) else {
+            log::debug!("quote: a link not understood");
+            return;
+        };
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return;
+        };
+        // Links name channels and groups by name, DMs by room ID (or,
+        // from some clients, the other person's username).
+        let room = rooms.iter().find(|room| match kind {
+            "direct" => {
+                room.id() == room_key
+                    || (room.subscription.kind == RoomKind::Direct
+                        && room.subscription.name == room_key)
+            }
+            _ => room.subscription.name == room_key || room.id() == room_key,
+        });
+        let Some(room) = room.cloned() else {
+            log::debug!("quote: its room isn't one of yours");
+            window.push_notification("That message is in a room you're not in.", cx);
+            return;
+        };
+        if self.open_id(cx).as_deref() != Some(room.id()) {
+            log::debug!("quote: opening its room, {}", room.subscription.name);
+            if !self.filter.shows(&room) {
+                self.set_filter(Filter::All, cx);
+            }
+            self.open(room, window, cx);
+        }
+        if let Some(view) = &self.open {
+            view.update(cx, |view, cx| view.go_to_message(message_id, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// After picking where a message goes: the room, now open, gets it.
+    fn hand_over_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(forward) = self.forwarding.take() else {
+            return;
+        };
+        if let Some(view) = &self.open {
+            view.update(cx, |view, cx| view.forward_here(forward, window, cx));
+        }
     }
 
     fn search(&mut self, query: &str, cx: &App) {
@@ -1968,6 +2065,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ReplyToMessage, window, cx| {
                 this.on_open_room(cx, |view, cx| view.reply_at_cursor(window, cx))
             }))
+            .on_action(cx.listener(|this, _: &ForwardMessage, window, cx| {
+                let forward = this
+                    .open
+                    .as_ref()
+                    .and_then(|view| view.read(cx).forward_at_cursor());
+                if let Some(forward) = forward {
+                    this.open_finder(Some(forward), window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CopyMessage, window, cx| {
                 this.on_open_room(cx, |view, cx| view.copy_at_cursor(window, cx))
             }))
@@ -1975,7 +2081,16 @@ impl Render for Workspace {
                 this.on_open_room(cx, |view, cx| view.open_at_cursor(window, cx))
             }))
             .on_action(cx.listener(|this, _: &JumpFromMessage, window, cx| {
-                this.on_open_room(cx, |view, cx| view.jump_from_cursor(window, cx))
+                let Some(view) = this.open.clone() else {
+                    return;
+                };
+                match view.read(cx).jump_target_at_cursor() {
+                    Some(JumpTarget::Link(link)) => this.go_to_message_link(&link, window, cx),
+                    Some(JumpTarget::Here(id)) => {
+                        view.update(cx, |view, cx| view.go_to_message(id, window, cx))
+                    }
+                    None => window.push_notification("This message doesn't answer another.", cx),
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &NextRoom, window, cx| this.step_room(true, window, cx)),
@@ -2141,5 +2256,40 @@ mod tests {
     #[test]
     fn key_bindings_parse() {
         assert!(!super::key_bindings().is_empty());
+    }
+}
+
+/// A message link's parts: `https://server/<kind>/<room>?msg=<id>` gives
+/// (kind, room, id). Kind is "channel", "group" or "direct".
+fn parse_message_link(link: &str) -> Option<(&str, &str, String)> {
+    let (path, query) = link.split_once('?')?;
+    let id = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("msg="))?
+        .to_owned();
+    let mut segments = path.trim_end_matches('/').rsplit('/');
+    let room = segments.next()?;
+    let kind = segments.next()?;
+    Some((kind, room, id))
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::parse_message_link;
+
+    #[test]
+    fn message_links() {
+        assert_eq!(
+            parse_message_link("https://chat.example.com/group/team?msg=abc"),
+            Some(("group", "team", "abc".to_owned()))
+        );
+        assert_eq!(
+            parse_message_link("http://localhost:3000/chat/direct/RID?x=1&msg=m1"),
+            Some(("direct", "RID", "m1".to_owned()))
+        );
+        assert_eq!(
+            parse_message_link("https://chat.example.com/channel/general"),
+            None
+        );
     }
 }

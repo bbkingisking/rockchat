@@ -487,12 +487,13 @@ impl World {
             }
             json["attachments"] = json!(vec![attachment; message.attachments]);
         }
-        // A reply: its text starts with a link to the message it quotes,
-        // which the real server turns into a quote attachment.
+        // A reply or a forward: its text starts with a link to the message it
+        // quotes (in this room or another), which the real server turns into
+        // a quote attachment.
         if let Some(quoted) = quoted_id(&message.text).and_then(|id| {
-            self.room(&message.room_id)?
-                .messages
+            self.rooms
                 .iter()
+                .flat_map(|room| &room.messages)
                 .find(|m| m.id == id)
         }) {
             let link = message.text[4..].split(')').next().unwrap_or_default();

@@ -23,6 +23,8 @@ icon_assets!(
         Paperclip,
         // Replying: beside bubbles, behind a swiped one, above the composer.
         Reply,
+        // Forwarding: beside bubbles, above the composer.
+        Forward,
         // The composer.
         SendHorizontal,
         // The settings window: the text size, and putting a default back.

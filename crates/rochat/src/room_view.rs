@@ -49,8 +49,8 @@ actions!(
 
 /// Bubbles' corners, and their tails' size.
 const BUBBLE_RADIUS: Pixels = px(12.);
-const TAIL_WIDTH: Pixels = px(8.);
-const TAIL_HEIGHT: Pixels = px(10.);
+const TAIL_WIDTH: Pixels = px(12.);
+const TAIL_HEIGHT: Pixels = px(12.);
 
 /// The size of people's pictures beside their messages.
 const AVATAR_SIZE: Pixels = px(36.);
@@ -73,6 +73,11 @@ const TEXTAREA_LINE_HEIGHT: f32 = 1.25;
 
 /// How many messages to fetch at a time.
 const PAGE: u32 = 50;
+/// How many older pages going to a quoted message loads before giving up.
+/// The widest a bubble gets: about 75 characters of text a line, past
+/// which lines are hard to read. Narrow rooms wrap sooner (see `bubble_row`).
+const BUBBLE_MAX_WIDTH: Pixels = px(600.);
+const SEEK_PAGES: usize = 40;
 /// The most replies fetched for one thread.
 const THREAD_PAGE: usize = 100;
 /// How long a message jumped to stays outlined.
@@ -247,7 +252,12 @@ pub struct RoomView {
     vim: Option<bool>,
     _flash: Option<Task<()>>,
     /// The message the next one sent answers: it's sent as a quote of it.
-    replying: Option<Message>,
+    /// The message the next one sent quotes: a reply, or a forward.
+    replying: Option<Quoting>,
+    /// A message to scroll to once it's loaded (see `go_to_message`), and
+    /// how many older pages were loaded looking for it.
+    seeking: Option<String>,
+    seek_pages: usize,
     swipe: Option<Swipe>,
 }
 
@@ -403,6 +413,8 @@ impl RoomView {
             joining: false,
             _flash: None,
             replying: None,
+            seeking: None,
+            seek_pages: 0,
             swipe: None,
         };
         if from_cache {
@@ -461,13 +473,18 @@ impl RoomView {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_owned();
-        if text.is_empty() && self.pending.is_empty() {
+        // A forward goes as it is, words or not; anything else needs some.
+        let forwarding = self
+            .replying
+            .as_ref()
+            .is_some_and(|quoting| quoting.forwarded);
+        if text.is_empty() && self.pending.is_empty() && !forwarding {
             return;
         }
         self.composer
             .update(cx, |composer, cx| composer.set_value("", window, cx));
         let reply = self.replying.take();
-        let quote = reply.as_ref().map(|message| self.quote_link(message));
+        let quote = reply.as_ref().map(|quoting| quoting.link.clone());
         if !self.pending.is_empty() {
             let files = std::mem::take(&mut self.pending);
             return self.send_files(text, quote, reply, files, window, cx);
@@ -513,7 +530,7 @@ impl RoomView {
         &mut self,
         text: String,
         quote: Option<String>,
-        mut reply: Option<Message>,
+        mut reply: Option<Quoting>,
         files: Vec<Pending>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1058,9 +1075,38 @@ impl RoomView {
     /// next quotes it. Replying to another message instead replaces it.
     pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         log::debug!("room {}: replying to a message", self.room.name());
-        self.replying = Some(message);
+        self.replying = Some(Quoting {
+            link: self.quote_link(&message),
+            message,
+            forwarded: false,
+        });
         self.focus_composer(window, cx);
         cx.notify();
+    }
+
+    /// Starts forwarding `message` (from any room) here: the composer shows
+    /// it, and what's sent next, with or without words, quotes it.
+    pub fn forward_here(&mut self, forward: Forward, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("room {}: forwarding a message here", self.room.name());
+        self.replying = Some(Quoting {
+            message: forward.message,
+            link: forward.link,
+            forwarded: true,
+        });
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// `message`, ready to forward: with the link that quotes it from here.
+    fn forward_of(&self, message: Message) -> Forward {
+        log::debug!(
+            "room {}: forwarding a message, choosing where",
+            self.room.name()
+        );
+        Forward {
+            link: self.quote_link(&message),
+            message,
+        }
     }
 
     /// Drops the reply being written, if any; says whether there was one
@@ -1068,7 +1114,7 @@ impl RoomView {
     pub fn cancel_reply(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.replying.take().is_some();
         if had {
-            log::debug!("room {}: reply cancelled", self.room.name());
+            log::debug!("room {}: reply or forward cancelled", self.room.name());
             cx.notify();
         }
         had
@@ -1088,9 +1134,15 @@ impl RoomView {
         format!("[ ]({server}/{kind}/{name}?msg={}) ", message.id)
     }
 
-    /// Above the composer while replying: what the reply answers, and ×.
+    /// Above the composer while replying or forwarding: the message, and ×.
     fn reply_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let message = self.replying.as_ref()?;
+        let quoting = self.replying.as_ref()?;
+        let message = &quoting.message;
+        let icon = if quoting.forwarded {
+            IconName::Forward
+        } else {
+            IconName::Reply
+        };
         let theme = cx.theme();
         let author = self
             .overrides
@@ -1104,7 +1156,7 @@ impl RoomView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(Icon::new(IconName::Reply).text_color(theme.muted_foreground))
+                .child(Icon::new(icon).text_color(theme.muted_foreground))
                 .child(div().flex_1().min_w_0().child(attachments::quote_box(
                     Some(author.into()),
                     quoted_text(message).into(),
@@ -1272,6 +1324,15 @@ impl RoomView {
         self.reply_to(message, window, cx);
     }
 
+    /// `f`: the message under the cursor, to forward (the workspace asks where).
+    pub fn forward_at_cursor(&self) -> Option<Forward> {
+        let (_, message) = self.cursor_at()?;
+        if message.system.is_some() {
+            return None;
+        }
+        Some(self.forward_of(message.clone()))
+    }
+
     /// `y`: copies the message's text under the cursor.
     pub fn copy_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, message)) = self.cursor_at() else {
@@ -1302,34 +1363,67 @@ impl RoomView {
         }
     }
 
-    /// Enter: goes to the message the one under the cursor answers (a
-    /// thread's start, or what it quotes), if it's loaded.
-    pub fn jump_from_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, message)) = self.cursor_at() else {
-            return;
-        };
+    /// Enter: what the message under the cursor answers (what it quotes,
+    /// or its thread's start), for the workspace to go to.
+    pub fn jump_target_at_cursor(&self) -> Option<JumpTarget> {
+        let (_, message) = self.cursor_at()?;
         let quoted = message.attachments().into_iter().find_map(|attachment| {
             let Attachment::Quote(quote) = attachment else {
                 return None;
             };
-            let link = quote.message_link?;
-            let (_, id) = link.rsplit_once("msg=")?;
-            Some(id.to_owned())
+            quote.message_link
         });
-        let Some(target) = message.thread_id.clone().or(quoted) else {
-            window.push_notification("This message doesn't answer another.", cx);
+        match (quoted, message.thread_id.clone()) {
+            (Some(link), _) => Some(JumpTarget::Link(link)),
+            (None, Some(parent)) => Some(JumpTarget::Here(parent)),
+            (None, None) => None,
+        }
+    }
+
+    /// Scrolls to the message with this ID and outlines it, loading older
+    /// messages until it turns up (or the room's start, or a limit).
+    pub fn go_to_message(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("room {}: going to a message", self.room.name());
+        self.seeking = Some(id);
+        self.seek_pages = 0;
+        self.seek(Some(window), cx);
+    }
+
+    /// Carries on with `seeking`: after a load, and when asked to go.
+    fn seek(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some(target) = self.seeking.clone() else {
             return;
         };
-        let found = self
-            .loaded()
-            .and_then(|messages| messages.iter().position(|m| m.id == target));
-        match found {
-            Some(index) => {
+        // Still loading the latest: this runs again once they're in.
+        let Messages::Loaded { messages, older } = &self.messages else {
+            return;
+        };
+        if let Some(index) = messages.iter().position(|m| m.id == target) {
+            self.seeking = None;
+            // In vim mode, the cursor goes there too.
+            if self.cursor.is_some() {
                 self.cursor = Some(target);
-                self.reveal(index, cx);
             }
-            None => {
-                window.push_notification("That message is further back than what's loaded.", cx)
+            return self.reveal(index, cx);
+        }
+        match older {
+            Older::More if self.seek_pages < SEEK_PAGES => {
+                self.seek_pages += 1;
+                // From the cache, at once (so look again now); from the
+                // server, later (the load looks again when it's in).
+                self.load_older(cx);
+                self.seek(window, cx);
+            }
+            Older::Loading { .. } => {}
+            _ => {
+                log::debug!("room {}: the message wasn't found", self.room.name());
+                self.seeking = None;
+                if let Some(window) = window {
+                    window.push_notification(
+                        "Couldn't find that message: it may have been deleted, or be very far back.",
+                        cx,
+                    );
+                }
             }
         }
     }
@@ -1605,6 +1699,7 @@ impl RoomView {
                 // Those the history already had are simply replaced.
                 this.take_in(early);
                 this.want_avatars(cx);
+                this.seek(None, cx);
                 cx.notify();
             });
         })
@@ -1679,6 +1774,7 @@ impl RoomView {
                 // Row 0 now says something else.
                 this.list.remeasure_items(0..1);
                 this.want_avatars(cx);
+                this.seek(None, cx);
                 cx.notify();
             });
         });
@@ -1962,24 +2058,69 @@ fn quoted_text(message: &Message) -> String {
 }
 
 /// A small reply arrow beside a bubble, shown while it's hovered.
+/// Beside a bubble, on hover: reply and forward.
 fn reply_button(message: &Message, view: WeakEntity<RoomView>, cx: &App) -> AnyElement {
-    let message = message.clone();
+    let (to_reply, to_forward) = (message.clone(), message.clone());
+    let forward_view = view.clone();
+    let color = cx.theme().muted_foreground;
     div()
         .flex_none()
         .pb(px(2.))
+        .flex()
         .opacity(0.)
         .group_hover("message", |button| button.opacity(1.))
         .child(
             Button::new(ElementId::Name(format!("{}-reply", message.id).into()))
                 .ghost()
                 .xsmall()
-                .icon(Icon::new(IconName::Reply).text_color(cx.theme().muted_foreground))
+                .icon(Icon::new(IconName::Reply).text_color(color))
+                .tooltip("Reply")
                 .on_click(move |_, window, cx| {
-                    let message = message.clone();
+                    let message = to_reply.clone();
                     _ = view.update(cx, |view, cx| view.reply_to(message, window, cx));
                 }),
         )
+        .child(
+            Button::new(ElementId::Name(format!("{}-forward", message.id).into()))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Forward).text_color(color))
+                .tooltip("Forward")
+                .on_click(move |_, window, cx| {
+                    let message = to_forward.clone();
+                    if let Some(view) = forward_view.upgrade() {
+                        let forward = view.read(cx).forward_of(message);
+                        crate::workspace::forward(forward, window, cx);
+                    }
+                }),
+        )
         .into_any_element()
+}
+
+/// Where Enter on a message goes.
+pub enum JumpTarget {
+    /// A message in this room, by ID (a thread's start).
+    Here(String),
+    /// A quote's link, perhaps to another room.
+    Link(String),
+}
+
+/// What the next message sent quotes.
+#[derive(Clone)]
+struct Quoting {
+    message: Message,
+    /// The quote link put before the text (see `RoomView::quote_link`).
+    link: String,
+    /// Forwarded from somewhere, rather than a reply here.
+    forwarded: bool,
+}
+
+/// A message on its way to another room: itself (to show), and the link
+/// that quotes it there, made in its own room.
+#[derive(Clone)]
+pub struct Forward {
+    pub message: Message,
+    pub link: String,
 }
 
 /// A bubble's row that a sideways trackpad swipe moves either way, a reply
@@ -2035,7 +2176,14 @@ fn parent_quote(
     cx: &App,
 ) -> AnyElement {
     let Some(index) = messages.iter().position(|m| m.id == parent_id) else {
+        let parent = parent_id.to_owned();
         return attachments::quote_box(None, "A message from earlier".into(), cx)
+            .id(ElementId::Name(format!("{parent_id}-answered").into()))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                let parent = parent.clone();
+                _ = view.update(cx, |view, cx| view.go_to_message(parent, window, cx));
+            })
             .into_any_element();
     };
     let parent = &messages[index];
@@ -2206,8 +2354,8 @@ fn bubble_row(
         .collect();
     let bubble = div()
         .relative()
-        // Long messages wrap at three quarters of the width.
-        .max_w(relative(0.75))
+        // Long messages wrap at a readable line length...
+        .max_w(BUBBLE_MAX_WIDTH)
         .min_w_0()
         .px_4()
         .py_2()
@@ -2238,8 +2386,9 @@ fn bubble_row(
         .children(answers)
         .children(quotes)
         .children(content)
-        .children(cards)
-        .children(files)
+        // Narrower than the bubble: against your side, where the tail is.
+        .children(cards.into_iter().map(|card| to_my_side(card, mine)))
+        .children(files.into_iter().map(|file| to_my_side(file, mine)))
         // Any the library couldn't make sense of.
         .when(unknown > 0, |bubble| {
             let label = match unknown {
@@ -2259,6 +2408,13 @@ fn bubble_row(
                     .border_color(theme.primary),
             )
         });
+
+    // ...or at three quarters of the room, when that's narrower.
+    let bubble = div()
+        .flex()
+        .max_w(relative(0.75))
+        .min_w_0()
+        .child(bubble);
 
     let row = div()
         .group("message")
@@ -2306,8 +2462,9 @@ enum Side {
     Right,
 }
 
-/// A bubble's tail: a triangle at its bottom corner, flush with its bottom
-/// edge, pointing out to the side. Drawn as a shape, as nothing else makes one.
+/// A bubble's tail: at its bottom corner, flush with its bottom edge, its tip
+/// curling out to the side (the top edge a curve, hollowed in). Drawn as a
+/// shape, as nothing else makes one.
 fn tail(color: Hsla, side: Side) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -2315,18 +2472,21 @@ fn tail(color: Hsla, side: Side) -> impl IntoElement {
             let (left, right) = (bounds.left(), bounds.right());
             let (top, bottom) = (bounds.top(), bounds.bottom());
             let mut path = PathBuilder::fill();
+            let (width, height) = (right - left, bottom - top);
+            // The curve bends near the bubble's side, then sweeps out to the tip.
+            let bend_y = top + height * 0.9;
             match side {
-                // The tip at the far bottom left; the other two corners
-                // against the bubble.
+                // From the bubble's side at the top, curving down to the tip
+                // at the far bottom left, back along the bottom.
                 Side::Left => {
-                    path.move_to(point(left, bottom));
+                    path.move_to(point(right, top));
+                    path.curve_to(point(left, bottom), point(left + width * 0.95, bend_y));
                     path.line_to(point(right, bottom));
-                    path.line_to(point(right, top));
                 }
                 Side::Right => {
-                    path.move_to(point(right, bottom));
+                    path.move_to(point(left, top));
+                    path.curve_to(point(right, bottom), point(right - width * 0.95, bend_y));
                     path.line_to(point(left, bottom));
-                    path.line_to(point(left, top));
                 }
             }
             path.close();
@@ -2566,5 +2726,15 @@ impl RoomForm<'_> {
                     "On this computer only: nobody else sees these, and the server isn't told.",
                 ),
             )
+    }
+}
+
+/// A picture or card narrower than its bubble: on the right in your own
+/// bubbles (by the tail), as it is on the left in others'.
+fn to_my_side(element: AnyElement, mine: bool) -> AnyElement {
+    if mine {
+        div().flex().justify_end().child(element).into_any_element()
+    } else {
+        element
     }
 }

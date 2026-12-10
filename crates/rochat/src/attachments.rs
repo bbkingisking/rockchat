@@ -510,7 +510,18 @@ fn quote_block(quote: attachment::Quote, cx: &App) -> AnyElement {
         "" => "A quote".to_owned(),
         _ => quote.text,
     };
-    quote_box(quote.author.map(Into::into), text.into(), cx).into_any_element()
+    let block = quote_box(quote.author.map(Into::into), text.into(), cx);
+    // Clicking goes to the quoted message, in whichever room it is.
+    match quote.message_link {
+        Some(link) => block
+            .id(ElementId::Name(format!("quote-{link}").into()))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                crate::workspace::open_message_link(link.clone(), window, cx)
+            })
+            .into_any_element(),
+        None => block.into_any_element(),
+    }
 }
 
 /// A quote's look: a bar on the left, the author, a few lines of text.
