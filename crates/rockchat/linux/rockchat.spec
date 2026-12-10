@@ -20,8 +20,15 @@ A desktop client for Rocket.Chat servers.
 install -Dm755 %{SOURCE0} %{buildroot}%{_bindir}/rockchat
 install -Dm644 %{SOURCE1} %{buildroot}%{_datadir}/applications/rockchat.desktop
 install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/rockchat.svg
+# Tells rockchat a package manager looks after it, so it doesn't update
+# itself (src/updates/install.rs looks for it, next to the binary's folder).
+# Its text is shown in rockchat's settings.
+mkdir -p %{buildroot}%{_prefix}/lib/rockchat
+echo "Updates are managed by your package manager." > %{buildroot}%{_prefix}/lib/rockchat/package-manager
 
 %files
 %{_bindir}/rockchat
 %{_datadir}/applications/rockchat.desktop
 %{_datadir}/icons/hicolor/scalable/apps/rockchat.svg
+%dir %{_prefix}/lib/rockchat
+%{_prefix}/lib/rockchat/package-manager

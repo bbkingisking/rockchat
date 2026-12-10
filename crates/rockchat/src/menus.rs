@@ -5,6 +5,7 @@
 use gpui_kit::base::input;
 use gpui_kit::*;
 
+use crate::updates::CheckForUpdates;
 use crate::workspace::OpenSettings;
 
 actions!(
@@ -106,6 +107,7 @@ pub fn install(cx: &mut App) {
         // macOS titles the first menu with the app's name, whatever it's called.
         Menu::new("rockchat").items([
             MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),

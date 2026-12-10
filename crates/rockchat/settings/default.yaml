@@ -20,3 +20,12 @@ reduce_motion: system
 
 # Vim keys outside the composer; ? lists them.
 vim_mode: false
+
+# Looking for newer versions of rockchat (every hour, the first time an hour
+# after it starts). Builds a package manager installs never look.
+#   notify: install them in the background, and say when one is ready to
+#     restart into
+#   quiet: install them in the background, and say nothing: the new version
+#     runs from the next start
+#   off: don't look; "Check now" in settings still does
+updates: notify

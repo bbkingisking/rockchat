@@ -1,7 +1,6 @@
 //! The rockchat app. A library so that examples can start it too (see
 //! `examples/sandbox.rs`); `main.rs` just calls [`run`].
 
-
 mod attachments;
 mod avatars;
 mod cache;
@@ -31,6 +30,7 @@ mod timeline;
 mod tokio_bridge;
 #[cfg(target_os = "linux")]
 mod tray;
+mod updates;
 mod uploads;
 mod workspace;
 
@@ -96,6 +96,9 @@ impl Rockchat {
                 scrolling::refresh(cx);
             }
         });
+
+        // Just updated: say so, once.
+        updates::announce(window, cx);
 
         // On launch, try the saved session first.
         let login = cx.new(|cx| Login::new(window, cx));
@@ -208,6 +211,8 @@ pub fn run() {
         // how the app was left.
         settings::load(cx);
         cx.set_global(state::State::load());
+        // Looks for a newer rockchat hourly, the first time an hour from now.
+        updates::init(cx);
 
         open_main_window(cx);
         #[cfg(target_os = "linux")]

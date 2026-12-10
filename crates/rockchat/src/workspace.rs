@@ -37,6 +37,7 @@ use crate::settings::Settings;
 use crate::settings_window;
 use crate::state::State;
 use crate::tokio_bridge;
+use crate::updates::{self, Updater};
 
 /// Emitted once the user has logged out; the workspace is done.
 pub struct LoggedOut {
@@ -425,6 +426,8 @@ pub struct Workspace {
     /// Your own names and pictures for people and group chats.
     overrides: Entity<Overrides>,
     _overrides_change: Subscription,
+    /// Redraws when an update is ready (the sidebar says so).
+    _updater_change: Option<Subscription>,
     /// The server's custom emoji.
     emoji: Entity<CustomEmojis>,
     /// Link previews' pictures.
@@ -458,6 +461,8 @@ impl Workspace {
         let overrides = cx.new(|_| Overrides::load(&server));
         // The sidebar shows your names: redraw when they change.
         let _overrides_change = cx.observe(&overrides, |_, _, cx| cx.notify());
+        let _updater_change =
+            Updater::get(cx).map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
         let emoji = cx.new(|_| CustomEmojis::new(session.clone(), cache.clone()));
         let previews = cx.new(|_| Previews::new(cache.clone()));
         let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
@@ -490,6 +495,7 @@ impl Workspace {
             server_logo,
             overrides,
             _overrides_change,
+            _updater_change,
             emoji,
             previews,
             _load_site_name: None,
@@ -1836,7 +1842,45 @@ impl Workspace {
             // The sidebar takes the full height of its parent: this one,
             // between the bars.
             .child(div().flex_1().min_h_0().child(sidebar))
+            .children(self.update_bar(cx))
             .child(self.me_bar(cx))
+    }
+
+    /// Above you, once an update is installed: the only sign of one.
+    fn update_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let version = Updater::get(cx)?.read(cx).ready_to_show(cx)?.clone();
+        let theme = cx.theme();
+        Some(
+            div()
+                .w(SIDEBAR_WIDTH)
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(theme.sidebar)
+                .border_r_1()
+                .border_t_1()
+                .border_color(theme.sidebar_border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("rockchat {version} is ready")),
+                )
+                .child(
+                    Button::new("restart-to-update")
+                        .primary()
+                        .xsmall()
+                        .label("Restart")
+                        .tooltip("Restart into the new version")
+                        .on_click(|_, _, cx| updates::restart(cx)),
+                ),
+        )
     }
 
     /// The bottom of the sidebar, mirroring the server's bar on top: you,

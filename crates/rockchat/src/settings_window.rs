@@ -17,7 +17,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::settings::{self, Appearance, FONT_SIZES, FileProblem, ReduceMotion, Settings};
+use crate::settings::{
+    self, Appearance, FONT_SIZES, FileProblem, ReduceMotion, Settings, Updates as UpdatesChoice,
+};
+use crate::updates::{self, Status, Updater};
 use crate::workspace::Workspace;
 
 /// The width of a row of choices (System / Light / Dark), whatever their
@@ -29,6 +32,19 @@ const CHOICES_WIDTH: Pixels = px(216.);
 struct Open(AnyWindowHandle);
 
 impl Global for Open {}
+
+/// The page to show next, asked for from outside (the menu's Check for
+/// Updates…): taken by a window as it opens, or by the open one.
+struct ShowPage(Option<Page>);
+
+impl Global for ShowPage {}
+
+/// Opens the settings window on the Updates page (or brings it to the
+/// front, turned to that page).
+pub fn show_updates(cx: &mut App) {
+    cx.set_global(ShowPage(Some(Page::Updates)));
+    crate::workspace::open_settings(cx);
+}
 
 /// Opens the settings window, or brings it to the front if it's open.
 /// `workspace` gives the server's own settings (its logo); they're left
@@ -76,16 +92,23 @@ enum Page {
     Appearance,
     Keyboard,
     Server,
+    Updates,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Appearance, Page::Keyboard, Page::Server];
+    const ALL: [Page; 4] = [
+        Page::Appearance,
+        Page::Keyboard,
+        Page::Server,
+        Page::Updates,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
             Page::Keyboard => "Keyboard",
             Page::Server => "Server",
+            Page::Updates => "Updates",
         }
     }
 }
@@ -98,15 +121,19 @@ enum Setting {
     ReduceMotion,
     VimMode,
     ServerLogo,
+    Updates,
+    AutoUpdates,
 }
 
 impl Setting {
-    const ALL: [Setting; 5] = [
+    const ALL: [Setting; 7] = [
         Setting::TextSize,
         Setting::Appearance,
         Setting::ReduceMotion,
         Setting::VimMode,
         Setting::ServerLogo,
+        Setting::Updates,
+        Setting::AutoUpdates,
     ];
 
     fn page(self) -> Page {
@@ -114,6 +141,7 @@ impl Setting {
             Setting::Appearance | Setting::TextSize | Setting::ReduceMotion => Page::Appearance,
             Setting::VimMode => Page::Keyboard,
             Setting::ServerLogo => Page::Server,
+            Setting::Updates | Setting::AutoUpdates => Page::Updates,
         }
     }
 
@@ -124,6 +152,8 @@ impl Setting {
             Setting::ReduceMotion => "Reduce motion",
             Setting::VimMode => "Vim mode",
             Setting::ServerLogo => "Server logo",
+            Setting::Updates => "Version",
+            Setting::AutoUpdates => "Automatic updates",
         }
     }
 
@@ -142,6 +172,14 @@ impl Setting {
                 "For {server}, on this computer only. A WebAssembly file that draws \
                  itself; it plays while you hover the server's name."
             ),
+            Setting::Updates => format!(
+                "rockchat {}. Newer versions are looked for every hour and \
+                 installed in the background, ready for the next start.",
+                updates::current()
+            ),
+            Setting::AutoUpdates => "Notify says when one is ready to restart into; quiet \
+                 says nothing, and it runs from the next start. Off doesn't look."
+                .into(),
         }
     }
 
@@ -169,6 +207,11 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let page = cx
+            .try_global::<ShowPage>()
+            .and_then(|show| show.0)
+            .unwrap_or(Page::Appearance);
+        cx.set_global(ShowPage(None));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings…"));
         let mut subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event, _, cx| {
@@ -187,7 +230,20 @@ impl SettingsWindow {
             }),
             // Follow the OS's light or dark when the theme does.
             cx.observe_window_appearance(window, |_, window, cx| settings::apply(window, cx)),
+            // Asked to turn to a page while open.
+            cx.observe_global::<ShowPage>(|this, cx| {
+                if let Some(page) = cx.global::<ShowPage>().0 {
+                    this.page = page;
+                    this.query.clear();
+                    cx.set_global(ShowPage(None));
+                    cx.notify();
+                }
+            }),
         ];
+        // The updater's progress shows on its page.
+        if let Some(updater) = Updater::get(cx) {
+            subscriptions.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        }
         // The logo's state lives in the workspace: redraw when it changes.
         if let Some(entity) = workspace.upgrade() {
             subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
@@ -195,7 +251,7 @@ impl SettingsWindow {
             subscriptions.push(cx.observe(&logo, |_, _, cx| cx.notify()));
         }
         Self {
-            page: Page::Appearance,
+            page,
             search,
             query: String::new(),
             workspace,
@@ -223,9 +279,13 @@ impl SettingsWindow {
     fn shown(&self, cx: &App) -> Vec<Setting> {
         let pages = self.pages();
         let server = self.server(cx);
+        // Choosing how updates come means nothing to a copy that doesn't
+        // update itself (the Version row says why).
+        let updating = Updater::get(cx).is_some_and(|u| u.read(cx).unavailable().is_none());
         Setting::ALL
             .into_iter()
             .filter(|setting| pages.contains(&setting.page()))
+            .filter(|setting| updating || *setting != Setting::AutoUpdates)
             .filter(|setting| {
                 if self.query.is_empty() {
                     setting.page() == self.page
@@ -248,6 +308,8 @@ impl SettingsWindow {
                 .workspace
                 .upgrade()
                 .is_some_and(|workspace| workspace.read(cx).logo_length(cx).is_some()),
+            Setting::Updates => false,
+            Setting::AutoUpdates => settings.updates != defaults.updates,
         }
     }
 
@@ -269,6 +331,8 @@ impl SettingsWindow {
                     .workspace
                     .update(cx, |workspace, cx| workspace.remove_server_logo(cx));
             }
+            Setting::Updates => {}
+            Setting::AutoUpdates => Settings::update(window, cx, |s| s.updates = defaults.updates),
         }
     }
 
@@ -396,6 +460,33 @@ impl SettingsWindow {
                     )
                     .into_any_element()
             }
+            Setting::Updates => updates_control(cx),
+            Setting::AutoUpdates => {
+                let choices = [
+                    (UpdatesChoice::Notify, "Notify"),
+                    (UpdatesChoice::Quiet, "Quiet"),
+                    (UpdatesChoice::Off, "Off"),
+                ];
+                ButtonGroup::new("auto-updates")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(choices.iter().map(|(value, name)| {
+                        Button::new(*name)
+                            .flex_1()
+                            .min_w_0()
+                            .label(*name)
+                            .selected(settings.updates == *value)
+                    }))
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            log::debug!("automatic updates: {value:?}");
+                            Settings::update(window, cx, |s| s.updates = value);
+                        }
+                    })
+                    .into_any_element()
+            }
         }
     }
 
@@ -406,6 +497,18 @@ impl SettingsWindow {
                 .workspace
                 .upgrade()
                 .and_then(|workspace| workspace.read(cx).logo_error()),
+            Setting::Updates => match Updater::get(cx)?.read(cx).status() {
+                Status::Failed(error) => Some(format!("Couldn't update: {error}")),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Under a row, muted: something worth knowing about it.
+    fn note(&self, setting: Setting, cx: &App) -> Option<String> {
+        match setting {
+            Setting::Updates => Some(Updater::get(cx)?.read(cx).unavailable()?.explain()),
             _ => None,
         }
     }
@@ -463,6 +566,13 @@ impl SettingsWindow {
                     )
                     .child(div().flex_none().child(self.control(setting, cx))),
             )
+            .children(self.note(setting, cx).map(|note| {
+                div()
+                    .pt_1()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+            }))
             .children(self.problem(setting, cx).map(|why| {
                 div()
                     .pt_1()
@@ -617,6 +727,70 @@ impl SettingsWindow {
         }
         content
     }
+}
+
+/// The Version row's control: what the updater is doing, and a button to
+/// look now, or to restart into what it installed.
+fn updates_control(cx: &App) -> AnyElement {
+    let Some(updater) = Updater::get(cx) else {
+        return div().into_any_element();
+    };
+    let updater_ref = updater.read(cx);
+    if updater_ref.unavailable().is_some() {
+        return div().into_any_element();
+    }
+    let muted = |text: String| {
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+    };
+    let check = {
+        let updater = updater.clone();
+        move |busy: bool| {
+            let updater = updater.clone();
+            Button::new("check-updates")
+                .outline()
+                .small()
+                .label("Check now")
+                .disabled(busy)
+                .on_click(move |_, _, cx| {
+                    updater.update(cx, |updater, cx| updater.check(true, cx));
+                })
+        }
+    };
+    let (text, button) = match updater_ref.status() {
+        Status::Idle | Status::Failed(_) => (None, check(false).into_any_element()),
+        Status::UpToDate => (
+            Some("Up to date".to_string()),
+            check(false).into_any_element(),
+        ),
+        Status::Checking => (Some("Looking…".into()), check(true).into_any_element()),
+        Status::Downloading { version, progress } => (
+            Some(format!("Downloading {version}… {:.0}%", progress * 100.)),
+            check(true).into_any_element(),
+        ),
+        Status::Installing { version } => (
+            Some(format!("Installing {version}…")),
+            check(true).into_any_element(),
+        ),
+        Status::Ready { version } => (
+            Some(format!("{version} is ready")),
+            Button::new("restart-to-update")
+                .primary()
+                .small()
+                .label("Restart")
+                .on_click(|_, _, cx| updates::restart(cx))
+                .into_any_element(),
+        ),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .children(text.map(muted))
+        .child(button)
+        .into_any_element()
 }
 
 impl Render for SettingsWindow {

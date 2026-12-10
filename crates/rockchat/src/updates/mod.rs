@@ -1,0 +1,400 @@
+//! rockchat updating itself from its GitHub releases, after Zed's
+//! `auto_update` crate.
+//!
+//! Quietly: the first look is an hour after launch, then hourly. A newer
+//! release is downloaded and put in place in the background (see
+//! `install.rs`), and the only sign is a "Restart to update" row in the
+//! sidebar; none at all with the `updates` setting on quiet, and no hourly
+//! look with it off. Failures of these hourly looks are only logged; a look asked
+//! for in settings (or the menu) shows its failure there.
+//!
+//! Off where rockchat doesn't update itself, saying why in settings: local
+//! builds (no repository baked in), sandbox runs, and package-manager
+//! installs (the RPM), which aren't even told about new versions.
+//!
+//! After a restart into the new version, a notice says so, once.
+
+mod install;
+mod release;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::*;
+use semver::Version;
+
+use crate::settings::{self, Settings};
+use crate::state::State;
+use crate::tokio_bridge;
+use install::Target;
+pub use install::Unavailable;
+
+actions!(
+    updates,
+    [
+        /// Looks for a newer rockchat now, showing what's found in settings.
+        CheckForUpdates,
+    ]
+);
+
+/// How often to look for a newer release. The first look waits this long
+/// too: opening the app to check something quickly shouldn't bring news of
+/// updates.
+const INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// The GitHub repository (`owner/name`) releases come from. The release
+/// workflow bakes it in; `ROCKCHAT_RELEASES_REPO` at run time overrides it
+/// (to try updating against another repository). Local builds have none, so
+/// they don't update.
+fn repo() -> Option<String> {
+    std::env::var("ROCKCHAT_RELEASES_REPO")
+        .ok()
+        .or_else(|| option_env!("ROCKCHAT_RELEASES_REPO").map(str::to_owned))
+        .filter(|repo| !repo.trim().is_empty())
+}
+
+/// What the updater is doing, for the settings window and the sidebar.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    Idle,
+    Checking,
+    /// A look asked for found nothing newer.
+    UpToDate,
+    /// `progress` is 0 to 1.
+    Downloading {
+        version: Version,
+        progress: f32,
+    },
+    Installing {
+        version: Version,
+    },
+    /// Installed: runs from the next start.
+    Ready {
+        version: Version,
+    },
+    /// A look asked for failed.
+    Failed(SharedString),
+}
+
+pub struct Updater {
+    /// Where rockchat is installed, or why it doesn't update itself.
+    target: Result<Target, Unavailable>,
+    repo: String,
+    status: Status,
+    /// Whether the look under way was asked for (its failure is shown).
+    asked: bool,
+    /// The look (and download, and install) under way.
+    work: Option<Task<()>>,
+    /// The hourly look; none while the `updates` setting is off.
+    hourly: Option<Task<()>>,
+    /// Starts or stops the hourly look as the setting changes.
+    _setting: Subscription,
+}
+
+struct Global_(Entity<Updater>);
+
+impl Global for Global_ {}
+
+/// The running version.
+pub fn current() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("the crate's version is semver")
+}
+
+/// Sets up the updater and its hourly look. Call once at launch.
+pub fn init(cx: &mut App) {
+    let target = match repo() {
+        _ if crate::paths::sandboxed() => Err(Unavailable::Sandbox),
+        None => Err(Unavailable::LocalBuild),
+        Some(_) => install::locate(cx.app_path().ok()),
+    };
+    match &target {
+        Ok(target) => log::debug!("updates: on, for {target:?}"),
+        Err(why) => log::debug!("updates: off: {why:?}"),
+    }
+    let updater = cx.new(|cx| {
+        let mut updater = Updater {
+            target,
+            repo: repo().unwrap_or_default(),
+            status: Status::Idle,
+            asked: false,
+            work: None,
+            hourly: None,
+            // Settings are set again whenever they change (from the
+            // window, or settings.yaml edited by hand).
+            _setting: cx
+                .observe_global::<Settings>(|this: &mut Updater, cx| this.follow_setting(cx)),
+        };
+        updater.follow_setting(cx);
+        updater
+    });
+    cx.set_global(Global_(updater));
+    cx.on_action(|_: &CheckForUpdates, cx| {
+        crate::settings_window::show_updates(cx);
+        if let Some(updater) = Updater::get(cx) {
+            updater.update(cx, |updater, cx| updater.check(true, cx));
+        }
+    });
+}
+
+impl Updater {
+    /// Starts the hourly look if the setting wants it and it isn't running,
+    /// or stops it. Started, the first look is an hour away.
+    fn follow_setting(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.target.is_ok() && Settings::get(cx).updates != settings::Updates::Off;
+        if wanted == self.hourly.is_some() {
+            return;
+        }
+        if !wanted {
+            log::debug!("updates: hourly look off");
+            self.hourly = None;
+            return;
+        }
+        log::debug!("updates: hourly look on, the first in {INTERVAL:?}");
+        self.hourly = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(INTERVAL).await;
+                if this.update(cx, |this, cx| this.check(false, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn get(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<Global_>().map(|global| global.0.clone())
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    /// Why this copy doesn't update itself, if it doesn't.
+    pub fn unavailable(&self) -> Option<&Unavailable> {
+        self.target.as_ref().err()
+    }
+
+    /// The version waiting for a restart, if it's to be shown outside
+    /// settings: not with the `updates` setting on quiet (or off: then
+    /// it was asked for in settings, and is shown there).
+    pub fn ready_to_show(&self, cx: &App) -> Option<&Version> {
+        (Settings::get(cx).updates == settings::Updates::Notify)
+            .then(|| self.ready())
+            .flatten()
+    }
+
+    /// The version waiting for a restart, if there is one.
+    pub fn ready(&self) -> Option<&Version> {
+        match &self.status {
+            Status::Ready { version } => Some(version),
+            _ => None,
+        }
+    }
+
+    /// Looks for a newer release, and if there is one downloads and
+    /// installs it. `asked`: from settings or the menu, not the hourly look.
+    pub fn check(&mut self, asked: bool, cx: &mut Context<Self>) {
+        let Ok(target) = self.target.clone() else {
+            log::debug!("updates: not looking, this copy doesn't update itself");
+            return;
+        };
+        if self.work.is_some() {
+            log::debug!("updates: already looking");
+            self.asked |= asked;
+            return;
+        }
+        log::debug!(
+            "updates: looking ({})",
+            if asked { "asked" } else { "hourly" }
+        );
+        self.asked = asked;
+        // Anything newer is compared with what's installed: the version
+        // waiting for a restart, if there is one.
+        let ready = self.ready().cloned();
+        if ready.is_none() {
+            self.status = Status::Checking;
+        }
+        cx.notify();
+        let repo = self.repo.clone();
+        self.work = Some(cx.spawn(async move |this, cx| {
+            let result = Self::update(this.clone(), target, repo, ready.clone(), cx).await;
+            _ = this.update(cx, |this, cx| {
+                this.work = None;
+                match result {
+                    Ok(Some(version)) => {
+                        log::info!("updates: {version} installed; runs from the next start");
+                        this.status = Status::Ready { version };
+                    }
+                    Ok(None) => {
+                        this.status = match ready {
+                            Some(version) => Status::Ready { version },
+                            None if this.asked => Status::UpToDate,
+                            None => Status::Idle,
+                        };
+                    }
+                    Err(error) if this.asked => {
+                        log::warn!("updates: {error}");
+                        this.status = Status::Failed(error.into());
+                    }
+                    Err(error) => {
+                        // An hourly look, e.g. while offline: not worth a word.
+                        log::info!("updates: hourly look failed: {error}");
+                        this.status = match ready {
+                            Some(version) => Status::Ready { version },
+                            None => Status::Idle,
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The look, download and install. The installed version, if there was
+    /// something newer than `ready` (or the running version).
+    async fn update(
+        this: WeakEntity<Self>,
+        target: Target,
+        repo: String,
+        ready: Option<Version>,
+        cx: &mut AsyncApp,
+    ) -> Result<Option<Version>, String> {
+        let latest = tokio_bridge::run(async move { install::latest(&repo).await }).await?;
+        let installed = ready.unwrap_or_else(current);
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        let Some(update) = release::newer(&latest, &installed, os, arch) else {
+            return Ok(None);
+        };
+        log::info!("updates: {} is out, downloading it", update.version);
+
+        let version = update.version.clone();
+        let set = |status: Status, cx: &mut AsyncApp| {
+            _ = this.update(cx, |this, cx| {
+                this.status = status;
+                cx.notify();
+            });
+        };
+        set(
+            Status::Downloading {
+                version: version.clone(),
+                progress: 0.,
+            },
+            cx,
+        );
+
+        // A folder for the download, removed whatever happens.
+        let work = Work::new()?;
+        let (progress, mut progress_seen) = tokio::sync::watch::channel(0f32);
+        let shown = {
+            let this = this.clone();
+            let version = version.clone();
+            cx.spawn(async move |cx| {
+                while progress_seen.changed().await.is_ok() {
+                    let progress = *progress_seen.borrow_and_update();
+                    _ = this.update(cx, |this, cx| {
+                        this.status = Status::Downloading {
+                            version: version.clone(),
+                            progress,
+                        };
+                        cx.notify();
+                    });
+                }
+            })
+        };
+        let dir = work.0.clone();
+        let asset = update.asset.clone();
+        let downloaded =
+            tokio_bridge::run(async move { install::download(asset, dir, progress).await }).await;
+        drop(shown);
+        let downloaded = downloaded?;
+
+        set(
+            Status::Installing {
+                version: version.clone(),
+            },
+            cx,
+        );
+        let work_dir = work.0.clone();
+        cx.background_spawn(async move { install::install(&target, &downloaded, &work_dir) })
+            .await?;
+        drop(work);
+
+        // Said once, after the restart.
+        let notes = update.notes_url.clone();
+        let updated_to = version.to_string();
+        cx.update(|cx| {
+            State::update(cx, |state| {
+                state.updated_to = Some(updated_to);
+                state.update_notes = Some(notes);
+            })
+        });
+        Ok(Some(version))
+    }
+}
+
+/// Quits and starts the new version.
+pub fn restart(cx: &mut App) {
+    log::info!("updates: restarting into the new version");
+    let path = Updater::get(cx).and_then(|updater| {
+        let target = updater.read(cx).target.as_ref().ok()?;
+        target.restart_path()
+    });
+    if let Some(path) = path {
+        cx.set_restart_path(path);
+    }
+    cx.restart();
+}
+
+/// A folder in the temp folder for an update's download, removed when
+/// dropped.
+struct Work(PathBuf);
+
+impl Work {
+    fn new() -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("rockchat-update-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path)
+            .map_err(|error| format!("couldn't create {}: {error}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            log::warn!("updates: couldn't remove {}: {error}", self.0.display());
+        }
+    }
+}
+
+/// After an update, says so once, in the main window: "Updated to 0.2.0",
+/// opening the release's page when clicked.
+pub fn announce(window: &mut Window, cx: &mut App) {
+    let state = State::get(cx);
+    let Some(version) = state.updated_to.clone() else {
+        return;
+    };
+    let notes = state.update_notes.clone();
+    State::update(cx, |state| {
+        state.updated_to = None;
+        state.update_notes = None;
+    });
+    // Not this version: the update didn't take (or something else
+    // replaced the app since). Nothing to say.
+    if Version::parse(&version).ok() != Some(current()) {
+        log::debug!("updates: {version} was installed, but {} runs", current());
+        return;
+    }
+    log::debug!("updates: announcing the update to {version}");
+    let mut notification = Notification::new()
+        .with_type(NotificationType::Success)
+        .title(format!("Updated to rockchat {version}"));
+    if let Some(notes) = notes {
+        notification = notification
+            .message("Click for what's new.")
+            .on_click(move |_, _, cx| cx.open_url(&notes));
+    }
+    window.push_notification(notification, cx);
+}

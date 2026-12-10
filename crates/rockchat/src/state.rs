@@ -14,12 +14,19 @@ use crate::room_list::Filter;
 pub struct State {
     /// The sidebar's tab, to open on it again.
     pub sidebar_tab: Filter,
+    /// The version an update installed, to say so once it runs (see
+    /// `updates::announce`).
+    pub updated_to: Option<String>,
+    /// That release's page.
+    pub update_notes: Option<String>,
 }
 
 impl Global for State {}
 
 static DEFAULT: State = State {
     sidebar_tab: Filter::All,
+    updated_to: None,
+    update_notes: None,
 };
 
 impl State {

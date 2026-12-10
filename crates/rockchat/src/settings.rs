@@ -1,5 +1,5 @@
 //! What you can change about rockchat: light or dark, the text size,
-//! whether to reduce motion, and vim mode.
+//! whether to reduce motion, vim mode, and how it updates itself.
 //!
 //! As in Zed, the defaults come from a file that's part of the app
 //! (`settings/default.yaml`, every setting documented), and yours sit on
@@ -38,6 +38,20 @@ pub enum ReduceMotion {
     Off,
 }
 
+/// How rockchat updates itself (see `updates/`). Either way an update is
+/// installed in the background, and runs from the next start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Updates {
+    /// Says when one is ready, with a Restart button.
+    #[default]
+    Notify,
+    /// Says nothing until it runs.
+    Quiet,
+    /// Doesn't look, unless asked to.
+    Off,
+}
+
 /// The text sizes on offer, in pixels; everything else is laid out from it.
 pub const FONT_SIZES: std::ops::RangeInclusive<u8> = 11..=20;
 
@@ -48,6 +62,7 @@ pub struct Settings {
     pub font_size: u8,
     pub reduce_motion: ReduceMotion,
     pub vim_mode: bool,
+    pub updates: Updates,
 }
 
 impl Default for Settings {
@@ -90,6 +105,8 @@ struct Changes {
     reduce_motion: Option<ReduceMotion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vim_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updates: Option<Updates>,
 }
 
 impl Changes {
@@ -102,6 +119,7 @@ impl Changes {
             font_size: changed(settings.font_size, DEFAULTS.font_size),
             reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
             vim_mode: changed(settings.vim_mode, DEFAULTS.vim_mode),
+            updates: changed(settings.updates, DEFAULTS.updates),
         }
     }
 
@@ -111,6 +129,7 @@ impl Changes {
             font_size: self.font_size.unwrap_or(DEFAULTS.font_size),
             reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
             vim_mode: self.vim_mode.unwrap_or(DEFAULTS.vim_mode),
+            updates: self.updates.unwrap_or(DEFAULTS.updates),
         }
         .checked()
     }
@@ -122,6 +141,7 @@ impl Changes {
             font_size: self.font_size?,
             reduce_motion: self.reduce_motion?,
             vim_mode: self.vim_mode?,
+            updates: self.updates?,
         })
     }
 }
@@ -420,5 +440,7 @@ mod tests {
         assert_eq!(settings.appearance, Appearance::System);
         assert!(parse("fontsize: 12\n").is_err());
         assert!(parse("appearance: purple\n").is_err());
+        assert_eq!(parse("updates: quiet\n").unwrap().updates, Updates::Quiet);
+        assert!(parse("updates: sometimes\n").is_err());
     }
 }
