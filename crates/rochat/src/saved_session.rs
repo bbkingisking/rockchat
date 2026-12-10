@@ -6,7 +6,9 @@
 //! to restore at launch.
 //!
 //! Every function here can block, e.g. while macOS asks the user for permission,
-//! so call them off the main thread (`cx.background_spawn`).
+//! so call them off the main thread (`cx.background_spawn`). Off macOS each
+//! call also gives up after [`PATIENCE`]: a Secret Service that wants to show
+//! an unlock prompt it has no way to show (a minimal desktop) never answers.
 
 use keyring::Entry;
 use rocketchat_api::Session;
@@ -21,6 +23,10 @@ const SERVICE: &str = "rochat";
 const LAST_SERVER: &str = "last-server";
 /// Where older versions kept their single session; moved on first use.
 const OLD_SINGLE_SESSION: &str = "session";
+/// How long a Secret Service call may take before it counts as failed: time
+/// enough to type a password into an unlock prompt.
+#[cfg(not(target_os = "macos"))]
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What we save: enough to make authenticated requests without logging in
 /// again, and whose they are, to open the app before the server answers.
@@ -67,13 +73,16 @@ impl SavedSession {
     pub fn save(&self) -> keyring::Result<()> {
         // Serializing a struct of strings can't fail.
         let json = serde_json::to_string(self).expect("strings always serialize");
-        Entry::new(SERVICE, &self.server)?.set_password(&json)?;
-        Entry::new(SERVICE, LAST_SERVER)?.set_password(&self.server)
+        log::debug!("saved session: saving the one for {}", self.server);
+        write(&self.server, json)?;
+        write(LAST_SERVER, self.server.clone())?;
+        log::debug!("saved session: saved");
+        Ok(())
     }
 
     /// Notes `server` as the last one used, so the app opens it next time.
     pub fn remember_last(server: &str) -> keyring::Result<()> {
-        Entry::new(SERVICE, LAST_SERVER)?.set_password(server)
+        write(LAST_SERVER, server.to_owned())
     }
 
     /// Removes the saved session for `server`. Nothing saved is fine too.
@@ -103,17 +112,50 @@ impl SavedSession {
 
 /// An entry's secret, or `None` if there's no such entry.
 fn read(account: &str) -> keyring::Result<Option<String>> {
-    match Entry::new(SERVICE, account)?.get_password() {
+    let account = account.to_owned();
+    in_time(move || match Entry::new(SERVICE, &account)?.get_password() {
         Ok(secret) => Ok(Some(secret)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(error),
-    }
+    })
+}
+
+/// Sets an entry's secret, making the entry if need be.
+fn write(account: &str, secret: String) -> keyring::Result<()> {
+    let account = account.to_owned();
+    in_time(move || Entry::new(SERVICE, &account)?.set_password(&secret))
 }
 
 /// Deletes an entry. Nothing there is fine too.
 fn remove(account: &str) -> keyring::Result<()> {
-    match Entry::new(SERVICE, account)?.delete_credential() {
+    let account = account.to_owned();
+    in_time(move || match Entry::new(SERVICE, &account)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(error),
-    }
+    })
+}
+
+/// Runs one storage call. On macOS as it is: the Keychain answers, if only
+/// after its permission prompt. Elsewhere on a thread of its own, given up on
+/// after [`PATIENCE`] (the thread is left to finish, or not, by itself).
+#[cfg(target_os = "macos")]
+fn in_time<T>(call: impl FnOnce() -> keyring::Result<T>) -> keyring::Result<T> {
+    call()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_time<T: Send + 'static>(
+    call: impl FnOnce() -> keyring::Result<T> + Send + 'static,
+) -> keyring::Result<T> {
+    let (answer, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || _ = answer.send(call()));
+    answered.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+        log::warn!(
+            "saved session: the Secret Service didn't answer in {} s (is it running, and unlocked?)",
+            PATIENCE.as_secs()
+        );
+        Err(keyring::Error::NoStorageAccess(
+            "the Secret Service didn't answer (is a keyring running and unlocked?)".into(),
+        ))
+    })
 }
