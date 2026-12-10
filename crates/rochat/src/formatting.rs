@@ -5,8 +5,9 @@
 //! Each paragraph is first flattened into one string plus styled stretches
 //! ([`flatten`]), which is plain data and tested on its own.
 
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -231,7 +232,7 @@ fn push(flat: &mut Flat, inline: &Inline, style: Style) {
             flat.links
                 .push((start..flat.text.len(), Target::Room(name.clone())));
         }
-        Inline::Emoji(Emoji::ShortCode(code)) if emojis::get_by_shortcode(code).is_none() => {
+        Inline::Emoji(Emoji::ShortCode(code)) if standard_emoji(code).is_none() => {
             let start = flat.text.len();
             flat.text.push(PLACEHOLDER);
             flat.emoji.push((start..flat.text.len(), code.clone()));
@@ -241,15 +242,35 @@ fn push(flat: &mut Flat, inline: &Inline, style: Style) {
     }
 }
 
-/// An emoji as text: Unicode ones as they are, short codes through the
-/// usual table (`smile` → 😄), and others (the server's own) as `:name:`.
+/// An emoji as text: Unicode ones as they are, standard short codes as
+/// their emoji (`smile` → 😄), and others (the server's own) as `:name:`.
 pub fn emoji_text(emoji: &Emoji) -> String {
     match emoji {
         Emoji::Unicode(text) => text.clone(),
-        Emoji::ShortCode(code) => emojis::get_by_shortcode(code)
-            .map(|emoji| emoji.as_str().to_owned())
+        Emoji::ShortCode(code) => standard_emoji(code)
+            .map(str::to_owned)
             .unwrap_or_else(|| format!(":{code}:")),
     }
+}
+
+/// The emoji a standard short code stands for. Rocket.Chat's picker writes
+/// JoyPixels' names (`slight_smile`); others write GitHub's
+/// (`slightly_smiling_face`). Both are known; anything else is the server's own.
+pub fn standard_emoji(code: &str) -> Option<&'static str> {
+    if let Some(emoji) = emojis::get_by_shortcode(code) {
+        return Some(emoji.as_str());
+    }
+    static JOYPIXELS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    JOYPIXELS
+        .get_or_init(|| {
+            include_str!("../data/joypixels-shortcodes.tsv")
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split_once('\t'))
+                .collect()
+        })
+        .get(code)
+        .copied()
 }
 
 fn highlight(style: Style, look: &Look) -> HighlightStyle {
@@ -693,8 +714,16 @@ fn code_block(text: String, look: &Look, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Style, Target, emoji_text, flatten};
+    use super::{Style, Target, emoji_text, flatten, standard_emoji};
     use rocketchat_api::markup::{Emoji, Inline};
+
+    #[test]
+    fn standard_short_codes_both_ways() {
+        assert_eq!(standard_emoji("slight_smile"), Some("🙂"));
+        assert_eq!(standard_emoji("slightly_smiling_face"), Some("🙂"));
+        assert_eq!(standard_emoji("thumbsup_tone3"), Some("👍🏽"));
+        assert_eq!(standard_emoji("partyparrot"), None);
+    }
 
     fn text(text: &str) -> Inline {
         Inline::Text(text.into())
