@@ -51,12 +51,19 @@ struct Rochat {
 
 impl Rochat {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Closing this window only hides the app: it keeps running, so the
-        // notifications and the Dock badge keep coming. Cmd+Q quits.
+        // On macOS, closing this window only hides the app: it keeps
+        // running, so the notifications and the Dock badge keep coming, and
+        // Cmd+Q quits. Elsewhere there's no Dock to bring it back from, and
+        // closing it (the compositor's kill key too) quits.
         menus::set_main_window(window.window_handle(), cx);
         window.on_window_should_close(cx, |_, cx| {
-            log::debug!("main window closed: hiding the app, still running");
-            cx.hide();
+            if cfg!(target_os = "macos") {
+                log::debug!("main window closed: hiding the app, still running");
+                cx.hide();
+            } else {
+                log::debug!("main window closed: quitting");
+                cx.quit();
+            }
             false
         });
 

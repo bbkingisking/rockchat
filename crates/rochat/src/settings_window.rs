@@ -51,6 +51,14 @@ pub fn open(workspace: WeakEntity<Workspace>, cx: &mut App) {
             ..Default::default()
         }),
         window_min_size: Some(gpui_kit::size(px(560.), px(360.))),
+        // On Linux, a window with a parent (the main one): tiling compositors
+        // like sway float it instead of tiling it. On macOS, `Floating` would
+        // keep it above every app, so there it's a normal window.
+        kind: if cfg!(target_os = "macos") {
+            WindowKind::Normal
+        } else {
+            WindowKind::Floating
+        },
         ..Default::default()
     };
     let opening = open_window(options, cx, move |window, cx| {

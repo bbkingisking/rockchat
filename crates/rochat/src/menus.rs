@@ -59,10 +59,16 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
     cx.on_action(|_: &CloseWindow, cx| {
-        // The main window hides the app instead (see `set_main_window`).
+        // The main window hides the app instead on macOS, and quits it
+        // elsewhere (as in `Rochat::new`).
         if cx.active_window() == cx.try_global::<MainWindow>().map(|main| main.0) {
-            log::debug!("Cmd+W on the main window: hiding the app, still running");
-            cx.hide();
+            if cfg!(target_os = "macos") {
+                log::debug!("Cmd+W on the main window: hiding the app, still running");
+                cx.hide();
+            } else {
+                log::debug!("Ctrl+W on the main window: quitting");
+                cx.quit();
+            }
             return;
         }
         log::debug!("closing the window in front");
