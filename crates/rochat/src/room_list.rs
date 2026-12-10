@@ -27,7 +27,7 @@ impl RoomEntry {
     }
 
     /// Something the user hasn't read: the server counts unread messages, or
-    /// a message came after the user's last visit. Some servers (like ours)
+    /// a message came after the user's last visit. Some servers
     /// never count, so the times matter.
     pub fn has_news(&self) -> bool {
         if self.subscription.unread > 0 {
