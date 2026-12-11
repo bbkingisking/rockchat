@@ -39,6 +39,7 @@ mod timeline;
 mod tokio_bridge;
 #[cfg(target_os = "linux")]
 mod tray;
+mod unsent;
 mod updates;
 mod uploads;
 mod workspace;

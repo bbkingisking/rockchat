@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -49,6 +49,7 @@ use crate::settings::Settings;
 use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
+use crate::unsent::{Sending, Unsent, UnsentEvent};
 use crate::uploads::{self, Pending};
 use crate::workspace::{TOP_BAR_HEIGHT, kind_icon};
 use serde_json::json;
@@ -220,29 +221,6 @@ enum Outbox {
     Failed(SharedString),
 }
 
-/// A message you wrote that the server doesn't have yet. It's in the list
-/// at once, under an ID made here; the server keeps that ID, so its copy
-/// (from the reply or realtime) simply replaces this one. Never stored.
-struct Outgoing {
-    /// As shown until the server's copy comes.
-    message: Message,
-    /// What goes to the server: the text, after any quote's link.
-    text: String,
-    /// When it was written, or last retried.
-    since: Instant,
-    state: Sending,
-}
-
-#[derive(Clone, PartialEq)]
-enum Sending {
-    /// Behind others, sent one at a time to keep them in order.
-    Waiting,
-    Sent,
-    /// The server refused it, or couldn't be reached. Stays until retried
-    /// or deleted.
-    Failed,
-}
-
 /// What a message of yours on its way says beside it, if anything.
 #[derive(Clone, Copy, PartialEq)]
 enum OutStatus {
@@ -315,9 +293,10 @@ pub struct RoomView {
     composer_emoji: Option<Entity<EmojiPicker>>,
     outbox: Outbox,
     /// Messages you wrote that the server doesn't have yet, oldest first.
-    outgoing: Vec<Outgoing>,
-    /// Sending the first of `outgoing` that's waiting.
-    _sender: Option<Task<()>>,
+    /// Messages you wrote, on their way, in every room: the workspace's,
+    /// so they outlive this view. This room's are shown.
+    unsent: Entity<Unsent>,
+    _unsent_events: Subscription,
     _composer_events: Subscription,
     _window_activation: Subscription,
     /// Bringing what's shown up to date (after opening from the cache, or
@@ -405,6 +384,7 @@ impl RoomView {
         overrides: Entity<Overrides>,
         emoji: Entity<CustomEmojis>,
         previews: Entity<Previews>,
+        unsent: Entity<Unsent>,
         my_id: String,
         my_username: String,
         room: RoomEntry,
@@ -516,6 +496,21 @@ impl RoomView {
             cx.notify();
         });
 
+        // This room's messages, answered: the server's copy replaces ours;
+        // one that failed says so.
+        let _unsent_events = cx.subscribe(&unsent, |this, _, event, cx| match event {
+            UnsentEvent::Sent { room_id, message } if room_id == this.room.id() => {
+                this.take_in(vec![(**message).clone()], cx);
+                this.want_avatars(cx);
+                cx.notify();
+            }
+            UnsentEvent::Failed { room_id, id } if room_id == this.room.id() => {
+                this.remeasure_message(id);
+                cx.notify();
+            }
+            _ => {}
+        });
+
         let mut this = Self {
             _settings_change,
             overrides,
@@ -546,8 +541,8 @@ impl RoomView {
             pending: Vec::new(),
             composer_emoji: None,
             outbox: Outbox::Idle,
-            outgoing: Vec::new(),
-            _sender: None,
+            unsent,
+            _unsent_events,
             _composer_events,
             _window_activation,
             _catch_up: None,
@@ -572,6 +567,19 @@ impl RoomView {
         if from_cache {
             this.want_avatars(cx);
             this._catch_up = Some(this.sync(cx));
+        }
+        // Back in a room with messages still on their way, or not sent.
+        this.show_outgoing(cx);
+        let waiting: Vec<String> = this
+            .unsent
+            .read(cx)
+            .in_room(this.room.id())
+            .iter()
+            .filter(|o| o.state != Sending::Failed)
+            .map(|o| o.message.id.clone())
+            .collect();
+        for id in waiting {
+            this.remind(id, cx);
         }
         // Opening a room is reading it.
         if this.room.has_news() {
@@ -656,74 +664,19 @@ impl RoomView {
             &text,
             reply.as_ref(),
         );
-        log::debug!(
-            "room {}: message {} written, queued ({} before it)",
-            self.room.name(),
-            message.id,
-            self.outgoing.len()
-        );
         self.remind(message.id.clone(), cx);
         self.apply(message.clone());
-        self.outgoing.push(Outgoing {
-            message,
-            text,
-            since: Instant::now(),
-            state: Sending::Waiting,
-        });
-        self.outbox = Outbox::Idle;
-        self.send_next(cx);
-        cx.notify();
-    }
-
-    /// Sends the first message that's waiting, unless one is on its way.
-    /// One at a time: they arrive in the order they were written.
-    fn send_next(&mut self, cx: &mut Context<Self>) {
-        if self._sender.is_some() {
-            return;
-        }
-        let Some(next) = self
-            .outgoing
-            .iter_mut()
-            .find(|outgoing| outgoing.state == Sending::Waiting)
-        else {
-            return;
-        };
-        next.state = Sending::Sent;
-        let id = next.message.id.clone();
-        let text = next.text.clone();
-        log::debug!("room {}: sending message {id}", self.room.name());
-        let session = self.session.clone();
+        let id = message.id.clone();
         let room_id = self.room.id().to_owned();
-        self._sender = Some(cx.spawn(async move |this, cx| {
-            let sending = id.clone();
-            let result =
-                tokio_bridge::run(
-                    async move { session.send_with_id(&room_id, &sending, &text).await },
-                )
-                .await;
-            _ = this.update(cx, |this, cx| {
-                this._sender = None;
-                match result {
-                    Ok(message) => {
-                        log::debug!("room {}: message {id} sent", this.room.name());
-                        // Realtime brings it too; whichever is second replaces the first.
-                        this.take_in(vec![message]);
-                        this.want_avatars(cx);
-                    }
-                    Err(error) => {
-                        log::warn!("room {}: message {id} not sent: {error}", this.room.name());
-                        if let Some(outgoing) =
-                            this.outgoing.iter_mut().find(|o| o.message.id == id)
-                        {
-                            outgoing.state = Sending::Failed;
-                        }
-                        this.remeasure_message(&id);
-                    }
-                }
-                this.send_next(cx);
-                cx.notify();
-            });
-        }));
+        let before = self
+            .unsent
+            .update(cx, |unsent, cx| unsent.push(&room_id, message, text, cx));
+        log::debug!(
+            "room {}: message {id} written, queued ({before} before it)",
+            self.room.name(),
+        );
+        self.outbox = Outbox::Idle;
+        cx.notify();
     }
 
     /// Redraws a message of yours once it's waited long enough to say
@@ -732,7 +685,7 @@ impl RoomView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SENDING_AFTER).await;
             _ = this.update(cx, |this, cx| {
-                if this.outgoing.iter().any(|o| o.message.id == id) {
+                if this.is_outgoing(&id, cx) {
                     log::debug!("room {}: message {id} still sending", this.room.name());
                     this.remeasure_message(&id);
                     cx.notify();
@@ -744,32 +697,27 @@ impl RoomView {
 
     /// "Retry" on a message that wasn't sent: it goes again, at the end.
     fn retry_outgoing(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(index) = self
-            .outgoing
-            .iter()
-            .position(|o| o.message.id == id && o.state == Sending::Failed)
+        let room_id = self.room.id().to_owned();
+        let Some(message) = self
+            .unsent
+            .update(cx, |unsent, cx| unsent.retry(&room_id, id, cx))
         else {
             return;
         };
         log::debug!("room {}: retrying message {id}", self.room.name());
-        let mut outgoing = self.outgoing.remove(index);
         self.remove_shown(id);
-        outgoing.message.sent_at = Timestamp::now();
-        outgoing.since = Instant::now();
-        outgoing.state = Sending::Waiting;
-        self.apply(outgoing.message.clone());
-        self.outgoing.push(outgoing);
+        self.apply(message);
         self.remind(id.to_owned(), cx);
-        self.send_next(cx);
         cx.notify();
     }
 
     /// "Delete" on a message that wasn't sent: it's dropped.
     fn discard_outgoing(&mut self, id: &str, cx: &mut Context<Self>) {
-        let before = self.outgoing.len();
-        self.outgoing
-            .retain(|o| !(o.message.id == id && o.state == Sending::Failed));
-        if self.outgoing.len() < before {
+        let room_id = self.room.id().to_owned();
+        if self
+            .unsent
+            .update(cx, |unsent, _| unsent.discard(&room_id, id))
+        {
             log::debug!("room {}: unsent message {id} deleted", self.room.name());
             self.remove_shown(id);
             cx.notify();
@@ -777,13 +725,15 @@ impl RoomView {
     }
 
     /// Whether this is a message of yours the server doesn't have yet.
-    fn is_outgoing(&self, id: &str) -> bool {
-        self.outgoing.iter().any(|o| o.message.id == id)
+    fn is_outgoing(&self, id: &str, cx: &App) -> bool {
+        self.unsent.read(cx).has(self.room.id(), id)
     }
 
     /// What each message on its way says beside it, by ID.
-    fn out_statuses(&self) -> HashMap<String, OutStatus> {
-        self.outgoing
+    fn out_statuses(&self, cx: &App) -> HashMap<String, OutStatus> {
+        self.unsent
+            .read(cx)
+            .in_room(self.room.id())
             .iter()
             .map(|o| {
                 let status = match o.state {
@@ -796,11 +746,14 @@ impl RoomView {
             .collect()
     }
 
-    /// Puts messages on their way into the list, if it lost them (a fresh
-    /// load replaces everything).
-    fn show_outgoing(&mut self) {
+    /// Puts messages on their way into the list, if it hasn't got them: a
+    /// fresh load replaces everything, and a room opened again starts
+    /// without them.
+    fn show_outgoing(&mut self, cx: &App) {
         let missing: Vec<Message> = self
-            .outgoing
+            .unsent
+            .read(cx)
+            .in_room(self.room.id())
             .iter()
             .filter(|o| !self.has_message(&o.message.id))
             .map(|o| o.message.clone())
@@ -1395,7 +1348,7 @@ impl RoomView {
                     .await;
                 _ = this.update(cx, |this, cx| match result {
                     Ok(page) => {
-                        this.take_in(page);
+                        this.take_in(page, cx);
                         this.want_avatars(cx);
                         cx.notify();
                     }
@@ -1432,7 +1385,7 @@ impl RoomView {
                     for deleted in &changes.deleted {
                         this.on_message_deleted(&deleted.id, cx);
                     }
-                    this.take_in(changes.updated);
+                    this.take_in(changes.updated, cx);
                     if let Some(newest) = newest {
                         this.cache.synced(&room_id, newest);
                     }
@@ -1447,14 +1400,13 @@ impl RoomView {
     /// Messages that arrived or changed: stored, and shown if they belong in
     /// what's loaded. Older than the oldest loaded: that's not on screen,
     /// and the cache decides whether it keeps them.
-    fn take_in(&mut self, mut messages: Vec<Message>) {
+    fn take_in(&mut self, mut messages: Vec<Message>, cx: &mut Context<Self>) {
         self.cache.merge(self.room.id(), &messages);
         // Ours, arrived: no longer on its way (even one that seemed to fail).
-        if !self.outgoing.is_empty() {
-            let arrived: HashSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
-            self.outgoing
-                .retain(|o| !arrived.contains(o.message.id.as_str()));
-        }
+        let room_id = self.room.id().to_owned();
+        self.unsent.update(cx, |unsent, _| {
+            unsent.arrived(&room_id, messages.iter().map(|m| m.id.as_str()))
+        });
         let Messages::Loaded {
             messages: loaded, ..
         } = &self.messages
@@ -1531,7 +1483,7 @@ impl RoomView {
                             page.replies.len(),
                             page.total
                         );
-                        this.take_in(page.replies);
+                        this.take_in(page.replies, cx);
                         this.want_avatars(cx);
                         cx.notify();
                     }
@@ -1545,7 +1497,7 @@ impl RoomView {
     /// next quotes it. Replying to another message instead replaces it.
     pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         // The server doesn't have it yet: nothing to link to.
-        if self.is_outgoing(&message.id) {
+        if self.is_outgoing(&message.id, cx) {
             return;
         }
         log::debug!("room {}: replying to a message", self.room.name());
@@ -1600,7 +1552,7 @@ impl RoomView {
     pub fn edit(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         if message.author.id != self.my_id
             || message.system.is_some()
-            || self.is_outgoing(&message.id)
+            || self.is_outgoing(&message.id, cx)
         {
             return;
         }
@@ -1658,7 +1610,7 @@ impl RoomView {
         }) else {
             return false;
         };
-        if self.is_outgoing(&message.id) {
+        if self.is_outgoing(&message.id, cx) {
             return false;
         }
         self.edit(message, window, cx);
@@ -1725,7 +1677,7 @@ impl RoomView {
     ) {
         if message.author.id != self.my_id
             || message.system.is_some()
-            || self.is_outgoing(&message.id)
+            || self.is_outgoing(&message.id, cx)
         {
             return;
         }
@@ -1807,7 +1759,7 @@ impl RoomView {
         cx: &mut Context<Self>,
     ) {
         // The server doesn't have it yet.
-        if self.is_outgoing(&message_id) {
+        if self.is_outgoing(&message_id, cx) {
             return;
         }
         let name = format!(":{emoji}:");
@@ -2739,7 +2691,7 @@ impl RoomView {
         match &mut self.messages {
             Messages::Loading { early, .. } => early.push(message),
             Messages::Loaded { .. } => {
-                self.take_in(vec![message]);
+                self.take_in(vec![message], cx);
                 self.want_avatars(cx);
                 cx.notify();
             }
@@ -2972,8 +2924,8 @@ impl RoomView {
                     }
                 };
                 // Those the history already had are simply replaced.
-                this.take_in(early);
-                this.show_outgoing();
+                this.take_in(early, cx);
+                this.show_outgoing(cx);
                 this.want_avatars(cx);
                 this.seek(None, cx);
                 cx.notify();
@@ -3102,7 +3054,7 @@ impl RoomView {
         let my_id = self.my_id.clone();
         let my_username = self.my_username.clone();
         let option_held = self.option_held;
-        let outgoing = Rc::new(self.out_statuses());
+        let outgoing = Rc::new(self.out_statuses(cx));
         // Display names for reactions' usernames, if anything has reactions.
         let people: Rc<HashMap<String, String>> =
             Rc::new(if messages.iter().any(|m| !m.reactions.is_empty()) {

@@ -43,6 +43,7 @@ use crate::settings_window;
 use crate::state::State;
 use crate::theme;
 use crate::tokio_bridge;
+use crate::unsent::Unsent;
 use crate::updates::{self, Updater};
 
 /// Emitted once the user has logged out; the workspace is done.
@@ -496,6 +497,9 @@ pub struct Workspace {
     emoji: Entity<CustomEmojis>,
     /// Link previews' pictures.
     previews: Entity<Previews>,
+    /// Messages you wrote that the server doesn't have yet, in every room:
+    /// here, so switching rooms doesn't lose them.
+    unsent: Entity<Unsent>,
     _load_site_name: Option<Task<()>>,
     _load_rooms: Option<Task<()>>,
     /// Starting a DM from a mention.
@@ -539,6 +543,7 @@ impl Workspace {
             Updater::get(cx).map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
         let emoji = cx.new(|_| CustomEmojis::new(session.clone(), cache.clone()));
         let previews = cx.new(|_| Previews::new(cache.clone()));
+        let unsent = cx.new(|_| Unsent::new(session.clone()));
         let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
         let prefetch = cx.new(|_| {
             Prefetch::new(
@@ -582,6 +587,7 @@ impl Workspace {
             _updater_change,
             emoji,
             previews,
+            unsent,
             _load_site_name: None,
             _load_rooms: None,
             _start_direct: None,
@@ -1154,6 +1160,7 @@ impl Workspace {
                 self.overrides.clone(),
                 self.emoji.clone(),
                 self.previews.clone(),
+                self.unsent.clone(),
                 self.user.id.clone(),
                 self.user.username.clone(),
                 room,
