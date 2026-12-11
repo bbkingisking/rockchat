@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.66 4.13 18.2 18.2" width="24" height="24">
+  <!-- rockchat's tray icon: a light rocket at 45°, its window cut out. Drawn
+       on a 24-unit grid; the viewBox is cropped to the tilted rocket (x
+       1.96-19.57, y 4.43-22.04) plus a hair, so it fills the icon as other
+       tray icons fill theirs, centred. With
+       unread messages tray.rs draws it with the flame red (the app icon's
+       moon), so keep the flame's id and fill as they are. -->
+  <defs>
+    <mask id="window">
+      <rect width="24" height="24" fill="white"/>
+      <g transform="rotate(45 12 12) translate(0 .6)">
+        <circle cx="12" cy="8.6" r="1.9" fill="black"/>
+      </g>
+    </mask>
+  </defs>
+  <g mask="url(#window)">
+    <g transform="rotate(45 12 12) translate(0 .6)" fill="#e6e9f2">
+      <path d="M12 1.8C15.2 3.9 16.4 7.6 16.4 11.6V16.2H7.6V11.6C7.6 7.6 8.8 3.9 12 1.8Z"/>
+      <path d="M7.6 10.6L4.6 13.6V18.2L7.6 16.2Z"/>
+      <path d="M16.4 10.6L19.4 13.6V18.2L16.4 16.2Z"/>
+      <path id="flame" fill="#e6e9f2" d="M9.6 17.3H14.4L12 23Z"/>
+    </g>
+  </g>
+</svg>

@@ -8,8 +8,10 @@
 //! window comes back. Coming back opens a new window from the saved session
 //! and the cache, as at launch.
 //!
-//! The icon is drawn from the app's SVG at a few sizes and sent as pixels,
-//! so nothing needs installing in an icon theme. Started on a thread of its
+//! The icon is a plain rocket of its own (the app icon is too detailed for
+//! a bar), drawn from its SVG at a few sizes and sent as pixels, so nothing
+//! needs installing in an icon theme. While something's unread its flame
+//! lights up red. Started on a thread of its
 //! own: D-Bus must never delay the window, and without a tray host (or
 //! D-Bus) rockchat just has no tray.
 
@@ -26,7 +28,10 @@ use rocketchat_api::{Realtime, Session};
 use crate::overrides::Overrides;
 use crate::room_list::{self, RoomEntry};
 
-const SVG: &[u8] = include_bytes!("../assets/icon.svg");
+const SVG: &str = include_str!("../assets/tray.svg");
+/// The flame in [`SVG`], and how it looks while something's unread.
+const FLAME: &str = r##"id="flame" fill="#e6e9f2""##;
+const FLAME_LIT: &str = r##"id="flame" fill="#e0433a""##;
 const ICON_SIZES: [u32; 5] = [16, 24, 32, 48, 64];
 /// How long the watcher waits before connecting again after losing the server.
 const WATCH_RETRY: Duration = Duration::from_secs(30);
@@ -208,8 +213,11 @@ fn run(
     attention: mpsc::Receiver<bool>,
     shown: Arc<AtomicBool>,
 ) {
-    let icons = match rasterize(SVG, &ICON_SIZES) {
-        Ok(icons) => icons,
+    let drawn = rasterize(SVG.as_bytes(), &ICON_SIZES).and_then(|icons| {
+        Ok((icons, rasterize(lit().as_bytes(), &ICON_SIZES)?))
+    });
+    let (icons, lit) = match drawn {
+        Ok(drawn) => drawn,
         Err(error) => {
             log::warn!("tray: couldn't draw the icon: {error}");
             return;
@@ -217,6 +225,7 @@ fn run(
     };
     let icon = Icon {
         icons,
+        lit,
         attention: false,
         requests,
         shown: shown.clone(),
@@ -239,6 +248,8 @@ fn run(
 /// The tray item ksni serves.
 struct Icon {
     icons: Vec<ksni::Icon>,
+    /// With the flame lit: while something's unread.
+    lit: Vec<ksni::Icon>,
     attention: bool,
     requests: async_channel::Sender<Request>,
     shown: Arc<AtomicBool>,
@@ -257,8 +268,18 @@ impl ksni::Tray for Icon {
         ksni::Category::Communications
     }
 
+    // The lit icon as the icon itself, not only the attention icon: not
+    // every bar shows that one (waybar only marks the item).
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        self.icons.clone()
+        if self.attention {
+            self.lit.clone()
+        } else {
+            self.icons.clone()
+        }
+    }
+
+    fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.lit.clone()
     }
 
     fn status(&self) -> ksni::Status {
@@ -308,6 +329,11 @@ impl ksni::Tray for Icon {
     }
 }
 
+/// The icon with its flame lit.
+fn lit() -> String {
+    SVG.replace(FLAME, FLAME_LIT)
+}
+
 /// The SVG at each size, as the straight-alpha ARGB pixels (network byte
 /// order) StatusNotifierItem wants.
 fn rasterize(svg: &[u8], sizes: &[u32]) -> Result<Vec<ksni::Icon>, String> {
@@ -348,13 +374,30 @@ mod tests {
 
     #[test]
     fn the_icon_draws_at_every_size() {
-        for (icon, size) in rasterize(SVG, &ICON_SIZES).unwrap().iter().zip(ICON_SIZES) {
+        for (icon, size) in rasterize(SVG.as_bytes(), &ICON_SIZES).unwrap().iter().zip(ICON_SIZES) {
             assert_eq!((icon.width, icon.height), (size as i32, size as i32));
             assert_eq!(icon.data.len(), (size * size * 4) as usize);
-            // Some of it opaque, some of it clear (the rounded corners).
+            // Some of it opaque (the rocket), some of it clear (around it).
             assert!(icon.data.as_chunks::<4>().0.iter().any(|p| p[0] == 255));
             assert!(icon.data.as_chunks::<4>().0.iter().any(|p| p[0] == 0));
         }
+    }
+
+    #[test]
+    fn the_flame_lights_up_red() {
+        assert!(SVG.contains(FLAME), "the flame's id and fill changed in tray.svg");
+        // Opaque and much redder than it is green: the flame, lit.
+        let red = |icon: &ksni::Icon| {
+            icon.data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] == 255 && p[1] > 200 && p[2] < 100)
+        };
+        let unlit = rasterize(SVG.as_bytes(), &[32]).unwrap();
+        let lit = rasterize(lit().as_bytes(), &[32]).unwrap();
+        assert!(!red(&unlit[0]));
+        assert!(red(&lit[0]));
     }
 
     #[test]
