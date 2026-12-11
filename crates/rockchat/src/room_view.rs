@@ -111,6 +111,9 @@ const THREAD_PAGE: usize = 100;
 /// How long a message of yours goes unanswered before it says "Sending…":
 /// long enough that a quick server never makes it flash.
 const SENDING_AFTER: Duration = Duration::from_secs(1);
+/// How long the "Jump to present" tab takes to rise out of the composer,
+/// and to sink back in.
+const TAB_SLIDE: Duration = Duration::from_millis(160);
 /// How long a message jumped to stays outlined.
 const FLASH: Duration = Duration::from_millis(1200);
 /// A sideways swipe on a bubble: how far it goes before it counts as one,
@@ -337,6 +340,15 @@ pub struct RoomView {
     seeking: Option<String>,
     seek_pages: usize,
     swipe: Option<Swipe>,
+    /// Scrolled up more than a screen from the newest message: the
+    /// "Jump to present" tab shows on the composer.
+    away: bool,
+    /// Messages from others that came while `away`, counted on the tab;
+    /// kept until it shows again.
+    unseen: usize,
+    /// Back at the present, the tab sinking into the composer: it's shown
+    /// until this ends. (Not with reduce motion: it just goes.)
+    tab_leaving: Option<Task<()>>,
 }
 
 impl RoomView {
@@ -364,14 +376,18 @@ impl RoomView {
         list.set_follow_mode(FollowMode::Tail);
         let this = cx.entity().downgrade();
         list.set_scroll_handler(move |event, _, cx| {
-            if event.visible_range.start < NEAR_TOP {
-                let this = this.clone();
-                // Later, not now: the list is busy scrolling and can't be
-                // changed from inside its own handler.
-                cx.defer(move |cx| {
-                    _ = this.update(cx, |this, cx| this.load_older(cx));
+            let near_top = event.visible_range.start < NEAR_TOP;
+            let this = this.clone();
+            // Later, not now: the list is busy scrolling and can't be
+            // changed from inside its own handler.
+            cx.defer(move |cx| {
+                _ = this.update(cx, |this, cx| {
+                    if near_top {
+                        this.load_older(cx);
+                    }
+                    this.check_away(cx);
                 });
-            }
+            });
         });
 
         // Stored: show them now, bring them up to date below. Else fetch.
@@ -505,6 +521,9 @@ impl RoomView {
             seeking: None,
             seek_pages: 0,
             swipe: None,
+            away: false,
+            unseen: 0,
+            tab_leaving: None,
         };
         if from_cache {
             this.want_avatars(cx);
@@ -1068,6 +1087,12 @@ impl RoomView {
             Outbox::Failed(error) => Some(error.clone()),
             Outbox::Idle | Outbox::Sending { .. } => None,
         };
+        // The tab sits on the box, merged with its top edge, unless
+        // something's above the box; then it sits on that, a tab of its own.
+        let on_box = problem.is_none() && self.pending.is_empty() && reply_bar.is_none();
+        let jump_tab =
+            (self.away || self.tab_leaving.is_some()).then(|| self.jump_tab(on_box, self.away, cx));
+        let theme = cx.theme();
         let this = cx.entity().downgrade();
         let remove = move |index: usize, _: &mut Window, cx: &mut App| {
             _ = this.update(cx, |this, cx| {
@@ -1091,58 +1116,152 @@ impl RoomView {
             .pt(px(14.))
             .px_4()
             .pb_4()
-            .children(
-                problem.map(|error| div().pb_1().text_sm().text_color(theme.danger).child(error)),
-            )
-            .when(!self.pending.is_empty(), |composer| {
-                composer.child(uploads::chips(&self.pending, remove, cx))
-            })
-            .children(reply_bar)
             .child(
+                // Everything in the composer, so the tab sits on its top.
                 div()
-                    .flex()
-                    .items_end()
-                    .bg(theme.secondary)
-                    .border_1()
-                    .border_color(theme.input)
-                    .rounded(px(8.))
-                    .child(div().flex_none().py(button_pad).pl(button_pad).child(
-                        composer_button("attach", IconName::Paperclip, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
-                        ),
-                    ))
-                    .child(self.emoji_button(button_pad, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(pad_x)
-                            .py(pad_y)
-                            .child(Textarea::new(&self.composer).appearance(false)),
+                    .relative()
+                    .children(
+                        problem.map(|error| {
+                            div().pb_1().text_sm().text_color(theme.danger).child(error)
+                        }),
                     )
-                    // Vim mode's mode, as Zed shows it.
-                    .children(self.vim.map(|normal| {
-                        div()
-                            .flex_none()
-                            .pb(button_pad + px(6.))
-                            .pl_2()
-                            .text_xs()
-                            .font_family("monospace")
-                            .text_color(if normal {
-                                theme.muted_foreground
-                            } else {
-                                theme.primary
-                            })
-                            .child(if normal { "NORMAL" } else { "INSERT" })
-                    }))
+                    .when(!self.pending.is_empty(), |composer| {
+                        composer.child(uploads::chips(&self.pending, remove, cx))
+                    })
+                    .children(reply_bar)
                     .child(
-                        div().flex_none().p(button_pad).child(
-                            composer_button("send", IconName::SendHorizontal, cx)
-                                .loading(matches!(self.outbox, Outbox::Sending { .. }))
-                                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                        ),
-                    ),
+                        div()
+                            .flex()
+                            .items_end()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.input)
+                            .rounded(px(8.))
+                            .child(div().flex_none().py(button_pad).pl(button_pad).child(
+                                composer_button("attach", IconName::Paperclip, cx).on_click(
+                                    cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
+                                ),
+                            ))
+                            .child(self.emoji_button(button_pad, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(pad_x)
+                                    .py(pad_y)
+                                    .child(Textarea::new(&self.composer).appearance(false)),
+                            )
+                            // Vim mode's mode, as Zed shows it.
+                            .children(self.vim.map(|normal| {
+                                div()
+                                    .flex_none()
+                                    .pb(button_pad + px(6.))
+                                    .pl_2()
+                                    .text_xs()
+                                    .font_family("monospace")
+                                    .text_color(if normal {
+                                        theme.muted_foreground
+                                    } else {
+                                        theme.primary
+                                    })
+                                    .child(if normal { "NORMAL" } else { "INSERT" })
+                            }))
+                            .child(
+                                div().flex_none().p(button_pad).child(
+                                    composer_button("send", IconName::SendHorizontal, cx)
+                                        .loading(matches!(self.outbox, Outbox::Sending { .. }))
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.send(window, cx)
+                                            }),
+                                        ),
+                                ),
+                            ),
+                    )
+                    // After the box, so it's drawn over the box's border.
+                    .children(jump_tab),
             )
+            .into_any_element()
+    }
+
+    /// "Jump to present", while scrolled up: a tab rising out of the top of
+    /// the composer, in its colours, with how many messages came since.
+    /// On the box (`on_box`), it has no bottom edge and covers the box's
+    /// top border where they meet, so the two read as one.
+    ///
+    /// It rises out of the composer as it shows (`showing`) and sinks back
+    /// as it goes, from behind the composer's top edge; with reduce motion
+    /// GPUI skips to the end of each, so it's just there, or gone.
+    fn jump_tab(&self, on_box: bool, showing: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let tab = div()
+            .id("jump-to-present")
+            .relative()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .px_3()
+            .py_0p5()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .bg(theme.secondary)
+            .border_color(theme.input)
+            .cursor_pointer()
+            .hover(|tab| tab.bg(theme.secondary_hover).text_color(theme.foreground))
+            .map(|tab| {
+                if on_box {
+                    tab.border_t_1().border_l_1().border_r_1().rounded_t(px(8.))
+                } else {
+                    tab.border_1().rounded(px(8.)).mb_1()
+                }
+            })
+            .child(Icon::new(IconName::ArrowDown).size_3())
+            .child("Jump to present")
+            .when(self.unseen > 0, |tab| {
+                tab.child(
+                    div()
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} new", self.unseen)),
+                )
+            })
+            .when(showing, |tab| {
+                tab.on_click(cx.listener(|this, _, _, cx| this.jump_to_present(cx)))
+            });
+        // Moved down by `hidden` times `depth` (0: all shown, 1: all behind
+        // the composer). `depth` is a bit more than the tab's height (its
+        // small text's line, padding and border) at any text size. A new id
+        // each way, so each plays from its start.
+        let depth = theme.font_size * 1.5 + px(6.);
+        let (id, from, to) = if showing {
+            ("jump-tab-rise", 1., 0.)
+        } else {
+            ("jump-tab-sink", 0., 1.)
+        };
+        let tab = tab.with_animation(
+            id,
+            Animation::new(TAB_SLIDE).with_easing(ease_out_quint()),
+            move |tab, delta| {
+                let hidden = from + (to - from) * delta;
+                tab.top(depth * hidden)
+            },
+        );
+        // Centred above the composer, its bottom on the composer's top, and
+        // clipped there, so the tab slides out from behind it. On the box,
+        // 1 px lower, over its border, hiding it where they meet.
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_full()
+            .when(on_box, |clip| clip.mb(px(-1.)))
+            .overflow_hidden()
+            .flex()
+            .justify_center()
+            .child(tab)
             .into_any_element()
     }
 
@@ -2187,6 +2306,68 @@ impl RoomView {
         cx.notify();
     }
 
+    /// Whether the newest message is more than a screen below what's shown,
+    /// from the list's last layout. Shows or hides the "Jump to present"
+    /// tab when that changes; back at the bottom, nothing is unseen.
+    fn check_away(&mut self, cx: &mut Context<Self>) {
+        let height = self.list.viewport_bounds().size.height;
+        // How far the list could still scroll down. (The offset is how far
+        // it's scrolled from the top, as a negative.)
+        let below =
+            self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y;
+        let away =
+            matches!(self.messages, Messages::Loaded { .. }) && height > px(0.) && below > height;
+        if away != self.away {
+            log::debug!(
+                "room {}: {}",
+                self.room.name(),
+                if away {
+                    "scrolled up, showing Jump to present"
+                } else {
+                    "back at the present"
+                }
+            );
+            self.set_away(away, cx);
+        }
+    }
+
+    /// Shows or hides the tab. Hiding it lets it sink away first, unless
+    /// motion's reduced; showing it again stops that.
+    fn set_away(&mut self, away: bool, cx: &mut Context<Self>) {
+        // The count starts afresh each time the tab shows. (Not cleared on
+        // leaving, so the tab doesn't change as it sinks.)
+        if away {
+            self.tab_leaving = None;
+            if !self.away {
+                self.unseen = 0;
+            }
+        } else {
+            if self.away && !cx.reduce_motion() {
+                self.tab_leaving = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TAB_SLIDE).await;
+                    _ = this.update(cx, |this, cx| {
+                        this.tab_leaving = None;
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        self.away = away;
+        cx.notify();
+    }
+
+    /// The tab's click: straight to the newest message, which the list
+    /// then follows again.
+    fn jump_to_present(&mut self, cx: &mut Context<Self>) {
+        log::debug!(
+            "room {}: jumping to the present ({} unseen)",
+            self.room.name(),
+            self.unseen
+        );
+        self.list.scroll_to_end();
+        self.set_away(false, cx);
+    }
+
     /// A new message in this room, or a change to one we may have.
     pub fn on_message(&mut self, message: Message, window: &Window, cx: &mut Context<Self>) {
         // Someone else wrote and the user is looking: that's read. (Not
@@ -2194,6 +2375,14 @@ impl RoomView {
         let new = !self.has_message(&message.id);
         if new && message.author.id != self.my_id && window.is_window_active() {
             self.mark_read(cx);
+        }
+        if new && message.author.id != self.my_id && self.away {
+            self.unseen += 1;
+            log::debug!(
+                "room {}: a message while scrolled up, {} unseen",
+                self.room.name(),
+                self.unseen
+            );
         }
         match &mut self.messages {
             Messages::Loading { early, .. } => early.push(message),
@@ -2681,6 +2870,13 @@ pub fn want_pictures(
 
 impl Render for RoomView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Scrolling by keys, or to a quoted message, isn't the list's own
+        // scrolling, which its handler hears: once this frame's laid out,
+        // see whether it left the present.
+        let this = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            _ = this.update(cx, |this, cx| this.check_away(cx));
+        });
         self.vim = Settings::get(cx).vim_mode.then(|| {
             !self
                 .composer
