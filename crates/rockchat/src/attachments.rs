@@ -567,7 +567,19 @@ fn show_full(
     cx: &mut App,
 ) {
     let session = store.read(cx).session.clone();
-    let viewer = cx.new(|cx| Viewer::new(session, image.full_url().to_owned(), cx));
+    // Behind a thumbnail: the whole picture's size, if it's been seen before
+    // (the message only says the thumbnail's). Kept once the viewer has it.
+    let cache = image
+        .original
+        .is_some()
+        .then(|| store.read(cx).cache.clone());
+    let remembered = cache
+        .as_ref()
+        .and_then(|cache| cache.original_size(image.full_url()));
+    if let Some((width, height)) = remembered {
+        log::debug!("viewer: the whole picture is {width}×{height}, as seen before");
+    }
+    let viewer = cx.new(|cx| Viewer::new(session, image.full_url().to_owned(), cache, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let whole = viewer.read(cx).full.clone();
         let full = whole
@@ -575,10 +587,11 @@ fn show_full(
             .or_else(|| store.read(cx).prepared(&image.file.url).cloned());
         // The whole picture's own size once it's here: the message's is the
         // thumbnail's, and a picture is never drawn larger than it is.
-        let (width, height) = match (&whole, image.width, image.height, &full) {
+        let (width, height) = match (&whole, remembered, image.width, image.height, &full) {
             (Some(whole), ..) => (whole.width, whole.height),
-            (None, Some(width), Some(height), _) => (width, height),
-            (None, _, _, Some(full)) => (full.width, full.height),
+            (None, Some(remembered), ..) => remembered,
+            (None, None, Some(width), Some(height), _) => (width, height),
+            (None, None, _, _, Some(full)) => (full.width, full.height),
             _ => UNSIZED,
         };
         let viewport = window.viewport_size();
@@ -637,8 +650,16 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn new(session: Session, url: String, cx: &mut Context<Self>) -> Self {
+    /// `cache`, to remember the whole picture's size: given when it's behind
+    /// a thumbnail (else the message already says it).
+    fn new(
+        session: Session,
+        url: String,
+        cache: Option<Rc<Cache>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         log::debug!("viewer: downloading the whole picture, {url}");
+        let remember_as = url.clone();
         let task = cx.spawn(async move |this, cx| {
             let download = tokio_bridge::run(async move { session.download(&url).await }).await;
             let prepared = match download {
@@ -657,6 +678,9 @@ impl Viewer {
                     prepared.width,
                     prepared.height
                 );
+                if let Some(cache) = &cache {
+                    cache.save_original_size(&remember_as, (prepared.width, prepared.height));
+                }
             }
             _ = this.update(cx, |this, cx| {
                 this.full = prepared;

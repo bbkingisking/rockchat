@@ -322,6 +322,33 @@ impl Cache {
         });
     }
 
+    /// The size of the whole picture at `url` (an original behind a server
+    /// thumbnail), once the viewer has had it: messages only give the
+    /// thumbnail's, and the viewer opens at the right size with this.
+    pub fn original_size(&self, url: &str) -> Option<(u32, u32)> {
+        let value: Option<String> = self.with("read a picture's size", |db| {
+            db.query_row(
+                "SELECT value FROM stored WHERE key = ?1",
+                [format!("size:{url}")],
+                |row| row.get(0),
+            )
+            .optional()
+        });
+        let value = value?;
+        let (width, height) = value.split_once('x')?;
+        Some((width.parse().ok()?, height.parse().ok()?))
+    }
+
+    pub fn save_original_size(&self, url: &str, (width, height): (u32, u32)) {
+        self.with("save a picture's size", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO stored (key, value) VALUES (?1, ?2)",
+                [format!("size:{url}"), format!("{width}x{height}")],
+            )
+            .map(drop)
+        });
+    }
+
     /// The server's custom emoji, as last fetched.
     pub fn custom_emoji(&self) -> Option<Vec<CustomEmoji>> {
         let json: Option<String> = self.with("read the custom emoji", |db| {
@@ -788,6 +815,18 @@ mod tests {
             ("image/png", vec![1, 2, 3], 320, 200)
         );
         assert!(cache.picture("/file-upload/b/x.png").is_none());
+    }
+
+    #[test]
+    fn original_sizes_are_kept_by_url() {
+        let (cache, _file) = cache();
+        assert_eq!(cache.original_size("/file-upload/a/x.png"), None);
+        cache.save_original_size("/file-upload/a/x.png", (2443, 1924));
+        assert_eq!(
+            cache.original_size("/file-upload/a/x.png"),
+            Some((2443, 1924))
+        );
+        assert_eq!(cache.original_size("/file-upload/b/x.png"), None);
     }
 
     #[test]
