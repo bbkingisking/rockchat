@@ -56,6 +56,7 @@ pub fn router(world: Shared) -> Router {
         )
         .route("/websocket", get(crate::ws::websocket))
         .route("/file-upload/{id}/{name}", get(file_upload))
+        .route("/og-image.png", get(og_image))
         .route("/avatar/{username}", get(user_avatar))
         .route("/avatar/room/{room_id}", get(room_avatar))
         .fallback(not_found)
@@ -827,6 +828,12 @@ async fn custom_emoji_picture(Path(file): Path<String>) -> Response {
     }
 }
 
+/// The app's social preview picture, for the repository link's preview.
+async fn og_image() -> Response {
+    let picture = include_bytes!("../../assets/og-image.png");
+    ([(header::CONTENT_TYPE, "image/png")], picture.as_slice()).into_response()
+}
+
 async fn user_avatar(Path(username): Path<String>, params: Params) -> Response {
     avatar(&username, params)
 }
@@ -836,6 +843,11 @@ async fn room_avatar(Path(room_id): Path<String>, params: Params) -> Response {
 }
 
 fn avatar(subject: &str, Query(params): Params) -> Response {
+    // The demo's person has a real picture.
+    if subject.starts_with(world::DEMO_PERSON) {
+        let picture = include_bytes!("demo-pfp.webp");
+        return ([(header::CONTENT_TYPE, "image/webp")], picture.as_slice()).into_response();
+    }
     let size: u32 = params
         .get("size")
         .and_then(|s| s.parse().ok())

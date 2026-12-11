@@ -884,8 +884,128 @@ pub fn generate() -> World {
     }
     add_reactions(&mut world);
     react_with_everything(&mut world);
+    demo_conversation(&mut world);
     world.tokens.insert(PAT.to_owned());
     world
+}
+
+/// The person whose DM is the demo's: her username starts with this (the
+/// number after it comes from her place in the list). Her picture is
+/// `demo-pfp.webp` (see `rest::avatar`).
+pub const DEMO_PERSON: &str = "eun-ji.";
+
+/// The demo's conversation, in Eun-ji's DM. Yesterday ends with your build
+/// working; today you share the changelog (a link with a preview) and ask
+/// her about Cow strings, which she explains with a code block. The last
+/// one is just now, so the DM is on top of the list, and read. Her older,
+/// made-up messages stay above it all.
+fn demo_conversation(world: &mut World) {
+    let Some(her) = world
+        .users
+        .iter()
+        .position(|user| user.username.starts_with(DEMO_PERSON))
+    else {
+        return;
+    };
+    // Online, for the green @.
+    world.users[her].status = "online";
+    let room_id = dm_id(&world.users[0].id, &world.users[her].id);
+    let now = Timestamp::now();
+    // Midnight here, for "yesterday" as the app shows it.
+    let midnight = now
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .start_of_day()
+        .map(|day| day.timestamp())
+        .unwrap_or(now - SignedDuration::from_hours(12));
+    let yesterday_evening = midnight - SignedDuration::from_mins(5 * 60 + 18);
+    // Earlier today, but never before midnight however early it is now.
+    let today = |ago: i64| {
+        (now - SignedDuration::from_mins(ago)).max(midnight + SignedDuration::from_mins(1))
+    };
+    // The morning, for "after lunch"; if it isn't morning yet, earlier.
+    let morning = (midnight + SignedDuration::from_mins(10 * 60 + 5))
+        .min(today(30))
+        .max(midnight + SignedDuration::from_mins(1));
+    let changelog = format!(
+        "Check out the latest changelog {}/releases",
+        crate::markup::REPOSITORY
+    );
+    // When, who, what, and who reacted with what.
+    type Line<'a> = (Timestamp, usize, &'a str, Vec<(&'a str, usize)>);
+    let script: Vec<Line> = vec![
+        (yesterday_evening, 0, "It compiled!", vec![(":fire:", her)]),
+        (morning, 0, &changelog, vec![]),
+        (
+            morning + SignedDuration::from_mins(4),
+            her,
+            "I'll take a look after lunch.",
+            vec![],
+        ),
+        (
+            today(12),
+            0,
+            "I still don't know when to use Cow strings.",
+            vec![],
+        ),
+        (
+            today(12) + SignedDuration::from_secs(40),
+            her,
+            "I mostly use them when storing names of cows.",
+            vec![(":joy:", 0)],
+        ),
+        (
+            today(12) + SignedDuration::from_secs(135),
+            her,
+            "But seriously: when you only _sometimes_ need a new `String`, like in\n\
+             ```rs\n\
+             fn with_slash(s: &str) -> Cow<str> {\n\
+             \x20   match s.ends_with('/') {\n\
+             \x20       true => Cow::Borrowed(s),\n\
+             \x20       false => Cow::Owned(format!(\"{s}/\")),\n\
+             \x20   }\n\
+             }\n\
+             ```",
+            vec![],
+        ),
+        (
+            today(12) + SignedDuration::from_secs(195),
+            0,
+            "Aah, I see.",
+            vec![],
+        ),
+    ];
+    let mut messages = Vec::new();
+    for (at, author, text, reactions) in script {
+        messages.push(Message {
+            id: world.new_id(),
+            room_id: room_id.clone(),
+            author,
+            text: text.to_owned(),
+            sent_at: at,
+            edited_at: None,
+            system: None,
+            thread_id: None,
+            also_in_room: false,
+            attachments: 0,
+            upload: None,
+            updated_at: at,
+            reactions: reactions
+                .into_iter()
+                .map(|(emoji, who)| (emoji.to_owned(), vec![who]))
+                .collect(),
+        });
+    }
+    let last = messages.last().map_or(now, |m| m.sent_at);
+    let Some(room) = world.rooms.iter_mut().find(|room| room.id == room_id) else {
+        return;
+    };
+    // The made-up ones from yesterday evening on make way.
+    room.messages.retain(|m| m.sent_at < yesterday_evening);
+    room.messages.extend(messages);
+    if let Some(membership) = world.memberships.get_mut(&room_id) {
+        membership.open = true;
+        membership.last_seen = Some(last + SignedDuration::from_secs(5));
+    }
 }
 
 /// Emoji people react with here, most liked first.

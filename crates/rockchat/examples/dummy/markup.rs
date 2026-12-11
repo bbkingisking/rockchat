@@ -67,7 +67,12 @@ pub fn parse(text: &str) -> Value {
     Value::Array(blocks)
 }
 
-/// The previews for a message's links: example.com links get one.
+/// The app's repository, for the demo's link.
+pub const REPOSITORY: &str = "https://github.com/bbkingisking/rockchat";
+
+/// The previews for a message's links: example.com links get one, and the
+/// app's own repository (any page of it) gets GitHub's, with the app's social preview
+/// picture (`assets/og-image.png`) as GitHub would show it once uploaded.
 pub fn urls(text: &str) -> Value {
     let urls: Vec<Value> = text
         .split_whitespace()
@@ -83,6 +88,21 @@ pub fn urls(text: &str) -> Value {
                     // A picture somewhere: the real server's are on other
                     // sites; this one is ours, which needs no login either.
                     "ogImage": format!("http://localhost:{}/avatar/example.com?size=256", port()),
+                })
+            } else if let Some(page) = url.trim_end_matches('/').strip_prefix(REPOSITORY) {
+                // GitHub's titles: the repository's own, or a page's in it.
+                let title = match page {
+                    "" => "GitHub - bbkingisking/rockchat: A rock-solid RocketChat client.",
+                    "/releases" => "Releases · bbkingisking/rockchat",
+                    _ => "bbkingisking/rockchat",
+                };
+                json!({
+                    "ogTitle": title,
+                    "ogDescription": "A rock-solid RocketChat client. Contribute to bbkingisking/rockchat development by creating an account on GitHub.",
+                    "ogSiteName": "GitHub",
+                    "ogImage": format!("http://localhost:{}/og-image.png", port()),
+                    "ogImageWidth": "1280",
+                    "ogImageHeight": "640",
                 })
             } else {
                 json!({})
