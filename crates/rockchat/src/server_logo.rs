@@ -146,7 +146,8 @@ impl ServerLogo {
     }
 
     /// The pointer came onto the bar it's in, or left it. Playing starts on
-    /// coming; leaving lets the loop finish.
+    /// coming; leaving lets the loop finish. Give it `hovered &&
+    /// pointer_in(window)`.
     pub fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         self.hovered = hovered;
         let can_play = self
@@ -168,7 +169,7 @@ impl ServerLogo {
             let t = started.elapsed().as_secs_f32();
             let length = logo.length();
             // Not hovered: stop at the end of this loop, on the resting frame.
-            let done = !self.hovered && t >= length;
+            let done = !(self.hovered && pointer_in(window)) && t >= length;
             if !done {
                 match logo.frame(t % length, background) {
                     Ok(frame) => {
@@ -201,6 +202,18 @@ impl ServerLogo {
             }
         }
     }
+}
+
+/// Whether the pointer is in the window at all, as far as hovering the logo
+/// goes. On Linux, GPUI's Wayland code puts the pointer at the window's
+/// top-left corner, where the logo is, whenever it re-reads its position
+/// with the pointer outside (as on sway when focus moves elsewhere): the
+/// bar then counts as hovered until the pointer comes back. On macOS GPUI
+/// equates "hovered" with "active", which would stop the logo playing in a
+/// window in the background; macOS doesn't have the problem, so it's not
+/// asked.
+pub fn pointer_in(window: &Window) -> bool {
+    !cfg!(target_os = "linux") || window.is_window_hovered()
 }
 
 /// 0xRRGGBB, as a logo takes its background.

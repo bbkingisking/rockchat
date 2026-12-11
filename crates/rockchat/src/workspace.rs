@@ -1885,9 +1885,11 @@ impl Workspace {
             .border_b_1()
             .border_color(cx.theme().sidebar_border)
             .font_weight(FontWeight::SEMIBOLD)
-            // The logo plays while the bar is hovered.
-            .on_hover(move |hovered, _, cx| {
-                logo.update(cx, |logo, cx| logo.set_hovered(*hovered, cx));
+            // The logo plays while the bar is hovered (with the pointer
+            // really in the window: see `server_logo::pointer_in`).
+            .on_hover(move |hovered, window, cx| {
+                let hovered = *hovered && crate::server_logo::pointer_in(window);
+                logo.update(cx, |logo, cx| logo.set_hovered(hovered, cx));
             })
             .when(self.server_logo.read(cx).is_shown(), |bar| {
                 bar.child(self.server_logo.clone())
