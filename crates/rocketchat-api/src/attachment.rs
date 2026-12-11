@@ -50,9 +50,12 @@ impl Attachment {
                     .and_then(Value::as_u64)
                     .and_then(|n| u32::try_from(n).ok())
             };
-            // Rocket.Chat links the original from the title; with thumbnails
-            // on, `image_url` (and its dimensions) is the thumbnail's.
-            let original = text("title_link").filter(|link| *link != url);
+            // Rocket.Chat links an upload's original from the title; with
+            // thumbnails on, `image_url` (and its dimensions) is the
+            // thumbnail's. Only an uploaded file, though: bots and webhooks
+            // set `title_link` to a web page.
+            let original =
+                text("title_link").filter(|link| *link != url && link.starts_with("/file-upload/"));
             return Some(Attachment::Image(Image {
                 original,
                 width: side("width"),
@@ -119,7 +122,7 @@ pub struct Image {
     /// default), a smaller copy: [`Image::full_url`] is the whole picture.
     pub file: File,
     /// The whole picture, when the server made a smaller copy for `file`
-    /// (a thumbnail): the attachment's `title_link`.
+    /// (a thumbnail): the attachment's `title_link`, if it's an upload.
     pub original: Option<String>,
     /// In pixels, if the server says: enough to make room before loading.
     /// Those of `file` (so of the thumbnail, if there is one).
@@ -238,6 +241,24 @@ mod tests {
         };
         assert_eq!(thumbnailed.file.url, "/file-upload/t/photo.png");
         assert_eq!(thumbnailed.full_url(), "/file-upload/a/photo.png");
+
+        // A bot's picture, titled with a link to a web page: the picture is
+        // the whole picture, the page isn't one.
+        let from_a_bot = Attachment::from_json(&json!({
+            "title": "Build #42 passed",
+            "title_link": "https://ci.example.com/builds/42",
+            "image_url": "https://ci.example.com/badge.png",
+        }));
+        let Some(Attachment::Image(from_a_bot)) = from_a_bot else {
+            panic!("not an image: {from_a_bot:?}");
+        };
+        assert_eq!(from_a_bot.original, None);
+        assert_eq!(from_a_bot.full_url(), "https://ci.example.com/badge.png");
+        let a_page_here = Attachment::from_json(&json!({
+            "title_link": "/channel/general",
+            "image_url": "/file-upload/b/chart.png",
+        }));
+        assert!(matches!(a_page_here, Some(Attachment::Image(i)) if i.original.is_none()));
 
         let video = Attachment::from_json(&json!({
             "title": "clip.mp4", "video_url": "/file-upload/b/clip.mp4", "video_type": "video/mp4",
