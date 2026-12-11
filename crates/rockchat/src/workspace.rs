@@ -605,6 +605,11 @@ impl Workspace {
             cx.background_spawn(async { crate::code_highlight::warm_up() })
                 .detach();
         }
+        // The focus may still be on the login form's fields, gone from the
+        // screen: keys would then start outside the workspace and miss its
+        // shortcuts (`:`, Cmd+K) until a room opened. It starts here.
+        log::debug!("workspace: taking the focus");
+        this.focus_handle.focus(window, cx);
         this
     }
 
