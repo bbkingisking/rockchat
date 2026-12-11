@@ -24,6 +24,11 @@ serde-saphyr = "3"
 semver = "1"
 serde_json = "1.0.157"
 sha2 = "0.10"
+# Colours for code blocks that name their language (code_highlight.rs):
+# syntect with bat's language definitions, as GPUI Kit's own highlighter
+# uses them. `regex-fancy`: pure Rust, no Oniguruma C library to build.
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 # `sync`: the updater's download progress (updates/).
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync"] }
 # Runs server logos (logo.rs). No `wat`: a logo is a binary module, and text

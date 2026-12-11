@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::{ActiveTheme, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rocketchat_api::markup::{Block, Emoji, Inline, LinkPreview};
@@ -26,13 +27,21 @@ pub struct EmojiPicture {
     pub animated: Option<Arc<Image>>,
 }
 
-/// Colours for one bubble (mine and theirs differ), and the custom emoji.
-#[derive(Clone, Copy)]
+/// Colours for one bubble (mine and theirs differ), the code font, and the
+/// custom emoji.
+#[derive(Clone)]
 pub struct Look<'a> {
     pub muted: Hsla,
     pub link: Hsla,
     pub mention: Hsla,
     pub code_background: Hsla,
+    /// Inline `code`: no box, the code font in a colour of its own.
+    pub code_text: Hsla,
+    pub code_font: SharedString,
+    /// A code block's title bar (on top of `code_background`), and the line
+    /// under it.
+    pub code_bar: Hsla,
+    pub code_rule: Hsla,
     pub emoji: &'a CustomEmojis,
 }
 
@@ -51,6 +60,16 @@ impl<'a> Look<'a> {
             link: if mine { text } else { theme.link },
             mention: if mine { text } else { theme.link },
             code_background: text.opacity(0.12),
+            // The colour code blocks give numbers, picked to read on both
+            // bubbles (see `theme.rs`).
+            code_text: theme
+                .highlight_theme
+                .style("number")
+                .and_then(|style| style.color)
+                .unwrap_or(text),
+            code_font: theme.mono_font_family.clone(),
+            code_bar: text.opacity(0.08),
+            code_rule: text.opacity(0.12),
         }
     }
 }
@@ -288,7 +307,8 @@ fn highlight(style: Style, look: &Look) -> HighlightStyle {
         });
     }
     if style.code {
-        highlight.background_color = Some(look.code_background);
+        // Its font is changed apart: see `code_fonts`.
+        highlight.color = Some(look.code_text);
     }
     if style.mention {
         highlight.color = Some(look.mention);
@@ -308,6 +328,30 @@ fn highlight(style: Style, look: &Look) -> HighlightStyle {
     highlight
 }
 
+/// The code font for the inline code among `styles`, within `range` and
+/// counted from its start. GPUI's highlights can't change the font; this
+/// does, on top of the size and style the text has where it's shown.
+fn code_fonts(
+    styles: &[(Range<usize>, Style)],
+    range: Range<usize>,
+    look: &Look,
+) -> Vec<(Range<usize>, SharedString)> {
+    styles
+        .iter()
+        .filter(|(_, style)| style.code)
+        .filter_map(|(styled, _)| {
+            let start = styled.start.max(range.start);
+            let end = styled.end.min(range.end);
+            (start < end).then(|| {
+                (
+                    start - range.start..end - range.start,
+                    look.code_font.clone(),
+                )
+            })
+        })
+        .collect()
+}
+
 /// A paragraph as text, links opening in the browser. `note` is added at
 /// the end in grey: "(edited)".
 fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyElement {
@@ -320,6 +364,7 @@ fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyE
         links,
         ..
     } = flat;
+    let fonts = code_fonts(&styles, 0..text.len(), look);
     let mut highlights: Vec<_> = styles
         .into_iter()
         .map(|(range, style)| (range, highlight(style, look)))
@@ -336,7 +381,9 @@ fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyE
             },
         ));
     }
-    let styled = StyledText::new(text).with_highlights(highlights);
+    let styled = StyledText::new(text)
+        .with_highlights(highlights)
+        .with_font_family_overrides(fonts);
     if links.is_empty() {
         return styled.into_any_element();
     }
@@ -421,7 +468,9 @@ fn word(id: &ElementId, index: usize, range: Range<usize>, flat: &Flat, look: &L
         })
         .collect();
     let len = text.len();
-    let styled = StyledText::new(text).with_highlights(highlights);
+    let styled = StyledText::new(text)
+        .with_highlights(highlights)
+        .with_font_family_overrides(code_fonts(&flat.styles, range.clone(), look));
     match flat
         .links
         .iter()
@@ -613,8 +662,10 @@ fn render_block(
             .child(paragraph(id.into(), flatten(content), None, look))
             .into_any_element(),
         Block::LineBreak => div().h(rems(0.6)).into_any_element(),
-        Block::Code { lines, .. } => code_block(lines.join("\n"), look, cx),
-        Block::Math(text) => code_block(text.clone(), look, cx),
+        Block::Code { language, lines } => {
+            code_block(id, lines.join("\n"), language.as_deref(), look, cx)
+        }
+        Block::Math(text) => code_block(id, text.clone(), None, look, cx),
         Block::Quote(blocks) => {
             div()
                 .my_1()
@@ -699,16 +750,67 @@ fn list_row(marker: String, content: AnyElement, look: &Look) -> AnyElement {
         .into_any_element()
 }
 
-fn code_block(text: String, look: &Look, cx: &App) -> AnyElement {
+/// A code block, in colour when it names a language we know (```py), under
+/// a title bar: the language on the left, a button that copies the code on
+/// the right.
+fn code_block(
+    id: String,
+    text: String,
+    language: Option<&str>,
+    look: &Look,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let colours = match language {
+        Some(language) => crate::code_highlight::highlights(language, &text)
+            .iter()
+            .filter_map(|(range, name)| Some((range.clone(), theme.highlight_theme.style(name)?)))
+            .collect(),
+        None => Vec::new(),
+    };
+    // "Python" for `py`; a language we don't know, as it was written.
+    let label = language.map(|language| {
+        crate::code_highlight::language_name(language)
+            .map(str::to_owned)
+            .unwrap_or_else(|| language.to_owned())
+    });
+    let title_bar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .pl(px(8.))
+        .pr(px(4.))
+        .py(px(2.))
+        // The block's corners are rounded; the bar's top ones follow them.
+        .rounded_t(theme.radius)
+        .bg(look.code_bar)
+        .border_b_1()
+        .border_color(look.code_rule)
+        .text_size(rems(0.8))
+        .text_color(look.muted)
+        .child(label.unwrap_or_default())
+        .child(
+            Clipboard::new(SharedString::from(format!("{id}-copy")))
+                .value(text.clone())
+                .tooltip("Copy")
+                .on_copied(|code, _, _| {
+                    log::debug!("code block: copied {} bytes", code.len());
+                })
+                .xsmall(),
+        );
     div()
         .my_1()
-        .px_2()
-        .py_1()
-        .rounded(cx.theme().radius)
+        .rounded(theme.radius)
         .bg(look.code_background)
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_sm()
-        .child(text)
+        .font_family(theme.mono_font_family.clone())
+        .child(title_bar)
+        .child(
+            div()
+                .px(px(8.))
+                .py(px(7.))
+                .text_sm()
+                .child(StyledText::new(text).with_highlights(colours)),
+        )
         .into_any_element()
 }
 

@@ -693,6 +693,7 @@ const LINES: &[&str] = &[
     "Released! :rockchat: Thanks @everyone, and see #announcements for the notes.",
     "Use ~the old flag~ `--fast` instead, it's _much_ quicker.",
     "```rust\nfn main() {\n    println!(\"hello\");\n}\n```",
+    "```py\ndef retry(times=3):\n    \"\"\"Try again, a few times.\"\"\"\n    for n in range(times):  # from 0\n        if attempt(n):\n            return True\n    return False\n```",
     "Can we move the meeting to 3pm?",
     "Here's the link: https://example.com/docs/getting-started",
     "That's **really** helpful, thanks.",

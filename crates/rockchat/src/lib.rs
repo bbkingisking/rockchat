@@ -4,6 +4,7 @@
 mod attachments;
 mod avatars;
 mod cache;
+mod code_highlight;
 mod dock;
 mod emoji;
 mod emoji_picker;

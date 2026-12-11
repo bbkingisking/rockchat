@@ -55,6 +55,57 @@
         "base.red": "#9D0F0F",
         "base.green": "#047857",
         "base.yellow": "#864300"
+      },
+      "highlight": {
+        "syntax": {
+          "keyword": {
+            "color": "#7000A8"
+          },
+          "variable.special": {
+            "color": "#7000A8"
+          },
+          "string": {
+            "color": "#1C5118"
+          },
+          "string.regex": {
+            "color": "#1C5118"
+          },
+          "number": {
+            "color": "#783200"
+          },
+          "boolean": {
+            "color": "#783200"
+          },
+          "constant": {
+            "color": "#783200"
+          },
+          "string.escape": {
+            "color": "#783200"
+          },
+          "attribute": {
+            "color": "#783200"
+          },
+          "function": {
+            "color": "#00468C"
+          },
+          "type": {
+            "color": "#145048"
+          },
+          "tag": {
+            "color": "#930018"
+          },
+          "comment": {
+            "color": "#474747",
+            "font_style": "italic"
+          },
+          "comment.doc": {
+            "color": "#474747",
+            "font_style": "italic"
+          },
+          "title": {
+            "font_weight": 600
+          }
+        }
       }
     },
     {
@@ -110,6 +161,57 @@
         "base.red": "#E69D9D",
         "base.green": "#34D399",
         "base.yellow": "#E3BA91"
+      },
+      "highlight": {
+        "syntax": {
+          "keyword": {
+            "color": "#E9BEFF"
+          },
+          "variable.special": {
+            "color": "#E9BEFF"
+          },
+          "string": {
+            "color": "#96DF8F"
+          },
+          "string.regex": {
+            "color": "#96DF8F"
+          },
+          "number": {
+            "color": "#FFC093"
+          },
+          "boolean": {
+            "color": "#FFC093"
+          },
+          "constant": {
+            "color": "#FFC093"
+          },
+          "string.escape": {
+            "color": "#FFC093"
+          },
+          "attribute": {
+            "color": "#FFC093"
+          },
+          "function": {
+            "color": "#A4D2FF"
+          },
+          "type": {
+            "color": "#7BDED1"
+          },
+          "tag": {
+            "color": "#FFBBC7"
+          },
+          "comment": {
+            "color": "#CDCDCD",
+            "font_style": "italic"
+          },
+          "comment.doc": {
+            "color": "#CDCDCD",
+            "font_style": "italic"
+          },
+          "title": {
+            "font_weight": 600
+          }
+        }
       }
     }
   ]
