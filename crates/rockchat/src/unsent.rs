@@ -10,11 +10,15 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::{Context, EventEmitter, Task};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rocketchat_api::Session;
 use rocketchat_api::message::Message;
 
 use crate::tokio_bridge;
+
+/// How far before a message was written to look for it on the server,
+/// when sending it seemed to fail: wide, as the server's clock may differ.
+const LOOK_BACK: SignedDuration = SignedDuration::from_mins(10);
 
 /// A message you wrote that the server doesn't have yet. It's in its
 /// room's list at once, under an ID made here; the server keeps that ID, so
@@ -185,16 +189,37 @@ impl Unsent {
         next.state = Sending::Sent;
         let id = next.message.id.clone();
         let text = next.text.clone();
+        let written = next.message.sent_at;
         log::debug!("unsent: sending message {id} in room {room_id}");
         let session = self.session.clone();
         let room_id = room_id.to_owned();
         queue.sender = Some(cx.spawn(async move |this, cx| {
             let (sending, room) = (id.clone(), room_id.clone());
-            let result =
-                tokio_bridge::run(
-                    async move { session.send_with_id(&room, &sending, &text).await },
-                )
-                .await;
+            let result = tokio_bridge::run(async move {
+                match session.send_with_id(&room, &sending, &text).await {
+                    Ok(message) => Ok(message),
+                    // It may have got there, the answer lost on the way
+                    // back: then sending it again only gets an error. Ask.
+                    Err(error) => {
+                        let since = written.checked_sub(LOOK_BACK).unwrap_or(written);
+                        match session.sync_messages(&room, since).await {
+                            Ok(changes) => changes
+                                .updated
+                                .into_iter()
+                                .find(|m| m.id == sending)
+                                .inspect(|_| {
+                                    log::debug!(
+                                        "unsent: message {sending} wasn't answered, \
+                                         but the server has it"
+                                    )
+                                })
+                                .ok_or(error),
+                            Err(_) => Err(error),
+                        }
+                    }
+                }
+            })
+            .await;
             _ = this.update(cx, |this, cx| {
                 if let Some(queue) = this.rooms.get_mut(&room_id) {
                     queue.sender = None;
