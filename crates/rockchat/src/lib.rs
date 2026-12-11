@@ -10,6 +10,8 @@ mod emoji_picker;
 mod fonts;
 mod formatting;
 mod icons;
+#[cfg(target_os = "linux")]
+mod instance;
 mod login;
 mod logo;
 mod menus;
@@ -210,6 +212,13 @@ pub fn run() {
         .init();
     // Just updated: the old version may still be quitting.
     updates::wait_for_previous();
+    // Already running: that copy shows its window, and this one goes.
+    #[cfg(target_os = "linux")]
+    let instance = match instance::start() {
+        instance::Start::Shown => return,
+        instance::Start::Alone(socket) => Some(socket),
+        instance::Start::Unchecked => None,
+    };
     // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
     let app = gpui_kit::application().with_assets(icons::AppAssets);
     app.on_reopen(menus::reopened);
@@ -234,7 +243,12 @@ pub fn run() {
 
         open_main_window(cx);
         #[cfg(target_os = "linux")]
-        tray::start(cx);
+        {
+            tray::start(cx);
+            if let Some(socket) = instance {
+                instance::listen(socket, cx);
+            }
+        }
         // To the front, with its menu bar: started from a terminal, the
         // terminal would otherwise stay the active app.
         cx.activate(true);
