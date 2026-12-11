@@ -6271,6 +6271,7 @@ dependencies = [
  "dirs 7.0.0",
  "emojis",
  "env_logger",
+ "futures-lite",
  "gpui-kit",
  "image",
  "jiff 1.1.0",

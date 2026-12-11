@@ -9,6 +9,7 @@ mod emoji;
 mod emoji_picker;
 mod fonts;
 mod formatting;
+mod handover;
 mod icons;
 #[cfg(target_os = "linux")]
 mod instance;

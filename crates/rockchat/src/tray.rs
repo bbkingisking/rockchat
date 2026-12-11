@@ -6,7 +6,8 @@
 //! Wayland can't hide a window, so it really closes, and a watcher keeps a
 //! connection of its own for notifications and the unread state until the
 //! window comes back. Coming back opens a new window from the saved session
-//! and the cache, as at launch.
+//! and the cache, as at launch, and hands it the watcher's connection, so
+//! it doesn't connect again.
 //!
 //! The icon is a plain rocket of its own (the app icon is too detailed for
 //! a bar), drawn from its SVG at a few sizes and sent as pixels, so nothing
@@ -22,8 +23,11 @@ use std::time::Duration;
 use gpui_kit::{App, AsyncApp, Entity, Global, Task};
 use ksni::blocking::TrayMethods as _;
 use resvg::{tiny_skia, usvg};
-use rocketchat_api::realtime::Event;
+use rocketchat_api::realtime::{Event, Events};
+use rocketchat_api::user::UserStatus;
 use rocketchat_api::{Realtime, Session};
+
+use crate::handover::{Step, unless_given_back};
 
 use crate::overrides::Overrides;
 use crate::room_list::{self, RoomEntry};
@@ -54,18 +58,59 @@ struct Tray {
 
 impl Global for Tray {}
 
-/// Set while the window is closed to the tray: the watcher.
+/// Set while the window is closed to the tray: the watcher, and how to ask
+/// it for its connection back.
 struct Hidden {
-    _watch: Task<()>,
+    watch: Task<Option<Connection>>,
+    give_back: async_channel::Sender<()>,
 }
 
 impl Global for Hidden {}
+
+/// The watcher's live connection, handed to the window coming back, with
+/// your status as last heard.
+pub struct Connection {
+    server: String,
+    realtime: Realtime,
+    events: Events,
+    my_status: Option<UserStatus>,
+}
+
+/// Set while the window comes back from the tray: its connection, if the
+/// watcher had one, for its workspace to take ([`take_connection`]).
+struct Returning(Option<Connection>);
+
+impl Global for Returning {}
+
+/// The connection the tray kept while the window was closed, if it's to
+/// `server` as `user_id` (the login the window is opening).
+pub fn take_connection(
+    server: &str,
+    user_id: &str,
+    cx: &mut App,
+) -> Option<(Realtime, Events, Option<UserStatus>)> {
+    let connection = cx.try_global::<Returning>()?;
+    let matches = connection.0.as_ref().is_some_and(|connection| {
+        connection.server == server && connection.realtime.user_id() == user_id
+    });
+    let connection = cx.remove_global::<Returning>().0?;
+    if !matches {
+        log::debug!("tray: the kept connection is another login's; dropping it");
+        return None;
+    }
+    Some((connection.realtime, connection.events, connection.my_status))
+}
 
 /// What the watcher needs from the workspace whose window is closing.
 pub struct Handoff {
     pub session: Session,
     pub rooms: Vec<RoomEntry>,
     pub overrides: Entity<Overrides>,
+    /// The window's connection, if it was open: its handle, and the task
+    /// that was reading its events, which gives them back once it stops.
+    pub connection: Option<(Realtime, Task<Option<Events>>)>,
+    /// Your status, as the window knew it.
+    pub my_status: Option<UserStatus>,
 }
 
 /// Starts the tray, once at launch. Does nothing visible without a host.
@@ -127,83 +172,201 @@ pub fn hidden(cx: &App) -> bool {
 /// Closes the main window to the tray, keeping watch with `handoff`.
 pub fn hide(handoff: Handoff, cx: &mut App) {
     log::debug!("tray: closing the window to the tray");
-    let watch = cx.spawn(async move |cx: &mut AsyncApp| watch(handoff, cx).await);
+    let (give_back, given_back) = async_channel::bounded(1);
+    let watch = cx.spawn(async move |cx: &mut AsyncApp| watch(handoff, given_back, cx).await);
     // Before the window goes: with no window left, the app would quit.
-    cx.set_global(Hidden { _watch: watch });
+    cx.set_global(Hidden { watch, give_back });
 }
 
 /// Brings the window back: a new one if it was closed to the tray (the
-/// watcher stops; the window's workspace takes over), else to the front.
+/// watcher stops and hands over its connection; the window's workspace
+/// takes over), else to the front.
 pub fn open(cx: &mut App) {
-    if cx.has_global::<Hidden>() {
-        log::debug!("tray: opening the window again");
-        cx.remove_global::<Hidden>();
-        crate::open_main_window(cx);
-    } else {
+    if !cx.has_global::<Hidden>() {
         crate::menus::reopened(cx);
+        return;
     }
+    log::debug!("tray: opening the window again");
+    let Hidden { watch, give_back } = cx.remove_global::<Hidden>();
+    _ = give_back.try_send(());
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let connection = watch.await;
+        log::debug!(
+            "tray: {}",
+            if connection.is_some() {
+                "handing the window the connection kept meanwhile"
+            } else {
+                "no connection kept: the window connects afresh"
+            }
+        );
+        cx.update(|cx| {
+            cx.set_global(Returning(connection));
+            crate::open_main_window(cx);
+        });
+    })
+    .detach();
 }
 
 /// While the window is closed: notifications as the workspace shows them,
-/// and the unread state for the tray, from a connection of its own.
-async fn watch(handoff: Handoff, cx: &mut AsyncApp) {
+/// and the unread state for the tray, from a connection of its own. Asked
+/// through `give_back`, it stops and returns that connection (if it's up),
+/// for the window coming back.
+async fn watch(
+    handoff: Handoff,
+    give_back: async_channel::Receiver<()>,
+    cx: &mut AsyncApp,
+) -> Option<Connection> {
     let Handoff {
         session,
         mut rooms,
         overrides,
+        connection,
+        mut my_status,
     } = handoff;
+    // The window's connection, once its reader lets go of the events.
+    let mut kept = match connection {
+        Some((realtime, reading)) => reading.await.map(|events| (realtime, events)),
+        None => None,
+    };
     loop {
-        let attempt = session.clone();
-        let connected = crate::tokio_bridge::run(async move {
-            let (realtime, events) = Realtime::connect(&attempt).await?;
-            realtime.subscribe_room_list().await?;
-            realtime.subscribe_notifications().await?;
-            Ok::<_, rocketchat_api::Error>((realtime, events))
-        })
-        .await;
-        let (_realtime, mut events) = match connected {
-            Ok(connected) => connected,
-            Err(error) if error.is_logged_out() => {
-                log::debug!("tray watch: logged out, stopping");
-                return;
+        let (realtime, events) = match kept.take() {
+            Some(kept) => {
+                log::debug!("tray watch: keeping the window's connection");
+                kept
             }
-            Err(error) => {
-                log::debug!("tray watch: couldn't connect ({error}), trying again later");
-                cx.background_executor().timer(WATCH_RETRY).await;
-                continue;
-            }
-        };
-        log::debug!("tray watch: connected");
-        while let Some(event) = events.next().await {
-            match event {
-                Event::Notification(notification) => {
-                    cx.update(|cx| {
-                        let overrides = overrides.read(cx);
-                        let name = notification
-                            .sender_id
-                            .as_deref()
-                            .and_then(|id| overrides.person_name(id));
-                        crate::notifications::show(&notification, name, cx);
-                    });
+            None => match connect(&session, &give_back).await {
+                Connect::Up(connected) => connected,
+                Connect::Stop => return None,
+                Connect::Failed => {
+                    if wait_or_give_back(&give_back, cx).await {
+                        return None;
+                    }
                     continue;
                 }
-                Event::SubscriptionChanged(subscription) => {
-                    room_list::apply_subscription(&mut rooms, subscription)
-                }
-                Event::RoomChanged(room) => room_list::apply_room(&mut rooms, &room),
-                Event::SubscriptionRemoved { room_id } | Event::RoomRemoved { room_id } => {
-                    room_list::remove(&mut rooms, &room_id)
-                }
-                Event::Stopped { error } => {
-                    log::debug!("tray watch: connection stopped ({error})");
-                    break;
-                }
-                _ => continue,
-            }
-            let unread = rooms.iter().filter(|room| room.has_news()).count();
-            cx.update(|cx| crate::dock::set_unread(unread, cx));
+            },
+        };
+        let followed = follow(
+            realtime,
+            events,
+            &session,
+            &mut rooms,
+            &overrides,
+            &mut my_status,
+            &give_back,
+            cx,
+        );
+        if let Some(given) = followed.await {
+            return Some(given);
         }
-        cx.background_executor().timer(WATCH_RETRY).await;
+        if wait_or_give_back(&give_back, cx).await {
+            return None;
+        }
+    }
+}
+
+/// How connecting went.
+enum Connect {
+    Up((Realtime, Events)),
+    /// Logged out, or the connection was asked for before there was one.
+    Stop,
+    /// To try again later.
+    Failed,
+}
+
+/// A connection of the watcher's own, following what it needs.
+async fn connect(session: &Session, give_back: &async_channel::Receiver<()>) -> Connect {
+    let attempt = session.clone();
+    let connecting = crate::tokio_bridge::run(async move {
+        let (realtime, events) = Realtime::connect(&attempt).await?;
+        realtime.subscribe_room_list().await?;
+        realtime.subscribe_notifications().await?;
+        Ok::<_, rocketchat_api::Error>((realtime, events))
+    });
+    match unless_given_back(connecting, give_back).await {
+        Step::GiveBack => Connect::Stop,
+        Step::Done(Ok(connected)) => {
+            log::debug!("tray watch: connected");
+            Connect::Up(connected)
+        }
+        Step::Done(Err(error)) if error.is_logged_out() => {
+            log::debug!("tray watch: logged out, stopping");
+            Connect::Stop
+        }
+        Step::Done(Err(error)) => {
+            log::debug!("tray watch: couldn't connect ({error}), trying again later");
+            Connect::Failed
+        }
+    }
+}
+
+/// Waits before connecting again; `true` if asked for the connection meanwhile.
+async fn wait_or_give_back(give_back: &async_channel::Receiver<()>, cx: &mut AsyncApp) -> bool {
+    let waiting = cx.background_executor().timer(WATCH_RETRY);
+    matches!(unless_given_back(waiting, give_back).await, Step::GiveBack)
+}
+
+/// Shows notifications and keeps the unread state (and your status) from a
+/// connection's events, until it's lost (`None`) or asked for back: then
+/// returns it.
+#[allow(clippy::too_many_arguments)]
+async fn follow(
+    realtime: Realtime,
+    mut events: Events,
+    session: &Session,
+    rooms: &mut Vec<RoomEntry>,
+    overrides: &Entity<Overrides>,
+    my_status: &mut Option<UserStatus>,
+    give_back: &async_channel::Receiver<()>,
+    cx: &mut AsyncApp,
+) -> Option<Connection> {
+    loop {
+        let event = match unless_given_back(events.next(), give_back).await {
+            Step::GiveBack => {
+                log::debug!("tray watch: handing over the connection");
+                return Some(Connection {
+                    server: session.client().server().to_owned(),
+                    realtime,
+                    events,
+                    my_status: *my_status,
+                });
+            }
+            Step::Done(Some(event)) => event,
+            Step::Done(None) => return None,
+        };
+        match event {
+            Event::Notification(notification) => {
+                cx.update(|cx| {
+                    let overrides = overrides.read(cx);
+                    let name = notification
+                        .sender_id
+                        .as_deref()
+                        .and_then(|id| overrides.person_name(id));
+                    crate::notifications::show(&notification, name, cx);
+                });
+                continue;
+            }
+            // Only on the window's connection, which follows presence.
+            Event::UserStatus(presence) => {
+                if presence.user_id == realtime.user_id() {
+                    *my_status = Some(presence.status);
+                }
+                continue;
+            }
+            Event::SubscriptionChanged(subscription) => {
+                room_list::apply_subscription(rooms, subscription)
+            }
+            Event::RoomChanged(room) => room_list::apply_room(rooms, &room),
+            Event::SubscriptionRemoved { room_id } | Event::RoomRemoved { room_id } => {
+                room_list::remove(rooms, &room_id)
+            }
+            Event::Stopped { error } => {
+                log::debug!("tray watch: connection stopped ({error})");
+                return None;
+            }
+            _ => continue,
+        }
+        let unread = rooms.iter().filter(|room| room.has_news()).count();
+        cx.update(|cx| crate::dock::set_unread(unread, cx));
     }
 }
 
@@ -213,9 +376,8 @@ fn run(
     attention: mpsc::Receiver<bool>,
     shown: Arc<AtomicBool>,
 ) {
-    let drawn = rasterize(SVG.as_bytes(), &ICON_SIZES).and_then(|icons| {
-        Ok((icons, rasterize(lit().as_bytes(), &ICON_SIZES)?))
-    });
+    let drawn = rasterize(SVG.as_bytes(), &ICON_SIZES)
+        .and_then(|icons| Ok((icons, rasterize(lit().as_bytes(), &ICON_SIZES)?)));
     let (icons, lit) = match drawn {
         Ok(drawn) => drawn,
         Err(error) => {
@@ -374,7 +536,11 @@ mod tests {
 
     #[test]
     fn the_icon_draws_at_every_size() {
-        for (icon, size) in rasterize(SVG.as_bytes(), &ICON_SIZES).unwrap().iter().zip(ICON_SIZES) {
+        for (icon, size) in rasterize(SVG.as_bytes(), &ICON_SIZES)
+            .unwrap()
+            .iter()
+            .zip(ICON_SIZES)
+        {
             assert_eq!((icon.width, icon.height), (size as i32, size as i32));
             assert_eq!(icon.data.len(), (size * size * 4) as usize);
             // Some of it opaque (the rocket), some of it clear (around it).
@@ -385,7 +551,10 @@ mod tests {
 
     #[test]
     fn the_flame_lights_up_red() {
-        assert!(SVG.contains(FLAME), "the flame's id and fill changed in tray.svg");
+        assert!(
+            SVG.contains(FLAME),
+            "the flame's id and fill changed in tray.svg"
+        );
         // Opaque and much redder than it is green: the flame, lit.
         let red = |icon: &ksni::Icon| {
             icon.data

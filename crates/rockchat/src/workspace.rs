@@ -21,6 +21,8 @@ use rocketchat_api::room::{self, RoomKind};
 use rocketchat_api::user::{User, UserStatus};
 use rocketchat_api::{Events, Realtime, Session};
 
+use crate::handover::{Step, unless_given_back};
+
 use crate::attachments::Attachments;
 use crate::avatars::Avatars;
 use crate::cache::{self, Cache};
@@ -73,11 +75,12 @@ enum Live {
     Connecting {
         _task: Task<()>,
     },
-    /// Events flow in, and `_events` applies them as they come.
+    /// Events flow in, and `reading` applies them as they come.
     Connected {
         /// Keeps the connection open; dropping the last handle closes it.
         realtime: Realtime,
-        _events: Task<()>,
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        reading: Reading,
         link: Link,
     },
     /// Couldn't connect; trying again after a pause. Meanwhile the list
@@ -88,6 +91,17 @@ enum Live {
     },
     /// The session ended; the connection is closed and stays closed.
     Ended,
+    /// The connection went to the tray with the closing window (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    HandedOver,
+}
+
+/// The task applying a connection's events, and how to ask it to stop and
+/// give them back (to hand the connection to the tray, which only Linux has).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct Reading {
+    pub(crate) task: Task<Option<Events>>,
+    give_back: async_channel::Sender<()>,
 }
 
 /// Once connected: whether the connection is up right now. The library
@@ -152,8 +166,21 @@ const SERVER_RESULTS: u32 = 8;
 /// the session, the room list as it is, and your names for people. `None`
 /// without a logged-in workspace.
 #[cfg(target_os = "linux")]
-pub fn for_tray(cx: &App) -> Option<crate::tray::Handoff> {
+pub fn for_tray(cx: &mut App) -> Option<crate::tray::Handoff> {
     let workspace = cx.try_global::<Current>()?.0.upgrade()?;
+    // The connection goes along, if it's open: the window is closing.
+    let live = workspace.update(cx, |workspace, _| {
+        std::mem::replace(&mut workspace.live, Live::HandedOver)
+    });
+    let connection = match live {
+        Live::Connected {
+            realtime, reading, ..
+        } => {
+            _ = reading.give_back.try_send(());
+            Some((realtime, reading.task))
+        }
+        _ => None,
+    };
     let workspace = workspace.read(cx);
     let rooms = match &workspace.rooms {
         Rooms::Loaded(rooms) => rooms.clone(),
@@ -163,6 +190,8 @@ pub fn for_tray(cx: &App) -> Option<crate::tray::Handoff> {
         session: workspace.session.clone(),
         rooms,
         overrides: workspace.overrides.clone(),
+        connection,
+        my_status: workspace.my_status,
     })
 }
 
@@ -450,8 +479,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.set_global(Current(cx.entity().downgrade(), window.window_handle()));
-        let live = Live::Connecting {
-            _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
+        // Back from the tray: the connection it kept meanwhile, if any.
+        #[cfg(target_os = "linux")]
+        let kept = crate::tray::take_connection(session.client().server(), &user.id, cx);
+        #[cfg(not(target_os = "linux"))]
+        let kept: Option<(Realtime, Events, Option<UserStatus>)> = None;
+        // Your status as it was, so your @ doesn't go grey until it's asked.
+        let my_status = kept.as_ref().and_then(|kept| kept.2);
+        let live = match kept {
+            Some((realtime, events, _)) => Self::take_over(realtime, events, window, cx),
+            None => Live::Connecting {
+                _task: Self::go_live(session.clone(), FIRST_RETRY_DELAY, window, cx),
+            },
         };
         // Open already when restoring at launch. Otherwise it opens in the
         // background; until then, everything comes from the network.
@@ -479,7 +518,7 @@ impl Workspace {
             notice,
             logging_out: false,
             online: Online::default(),
-            my_status: None,
+            my_status,
             _set_status: None,
             cache,
             focus_handle: cx.focus_handle(),
@@ -627,7 +666,7 @@ impl Workspace {
                         }
                         this.live = Live::Connected {
                             realtime,
-                            _events: Self::read_events(events, window, cx),
+                            reading: Self::read_events(events, window, cx),
                             link: Link::Up,
                         };
                         // After subscribing, so no change falls in between.
@@ -644,6 +683,33 @@ impl Workspace {
                 cx.notify();
             });
         })
+    }
+
+    /// Starts out connected, on a connection already open (the tray's, kept
+    /// while the window was closed). It follows the room list and
+    /// notifications already; presence is added here.
+    fn take_over(
+        realtime: Realtime,
+        events: Events,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Live {
+        log::debug!("workspace: taking over the tray's connection");
+        let subscribing = realtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let subscribed =
+                tokio_bridge::run(async move { subscribing.subscribe_presence().await }).await;
+            if let Err(error) = subscribed {
+                log::warn!("couldn't follow who's online: {error}");
+            }
+            _ = this.update(cx, |this, cx| this.load_presence(cx));
+        })
+        .detach();
+        Live::Connected {
+            realtime,
+            reading: Self::read_events(events, window, cx),
+            link: Link::Up,
+        }
     }
 
     /// Waits `delay`, then connects again (with a longer delay for next time).
@@ -666,20 +732,28 @@ impl Workspace {
     }
 
     /// Hands each realtime event to [`Self::on_event`], until the
-    /// connection closes or the workspace goes away.
-    fn read_events(mut events: Events, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn_in(window, async move |this, cx| {
-            // No tokio bridge needed: the library promises `next` works
-            // from any executor.
-            while let Some(event) = events.next().await {
+    /// connection closes, or until asked to give the events back (or the
+    /// workspace goes away): then the task returns them.
+    fn read_events(mut events: Events, window: &mut Window, cx: &mut Context<Self>) -> Reading {
+        let (give_back, given_back) = async_channel::bounded(1);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                // No tokio bridge needed: the library promises `next` works
+                // from any executor.
+                let event = match unless_given_back(events.next(), &given_back).await {
+                    Step::GiveBack => return Some(events),
+                    Step::Done(Some(event)) => event,
+                    Step::Done(None) => return None,
+                };
                 if this
                     .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
                     .is_err()
                 {
-                    break;
+                    return Some(events);
                 }
             }
-        })
+        });
+        Reading { task, give_back }
     }
 
     fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -946,7 +1020,7 @@ impl Workspace {
         let session = self.session.clone();
         let realtime = match &self.live {
             Live::Connected { realtime, .. } => Some(realtime.clone()),
-            Live::Connecting { .. } | Live::Waiting { .. } | Live::Ended => None,
+            Live::Connecting { .. } | Live::Waiting { .. } | Live::Ended | Live::HandedOver => None,
         };
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
@@ -2075,6 +2149,8 @@ impl Workspace {
             } => Some("Reconnecting…".into()),
             Live::Waiting { error, .. } => Some(format!("Not live ({error}), retrying…").into()),
             Live::Ended => Some("Session ended".into()),
+            // The window is closing.
+            Live::HandedOver => None,
         }
     }
 
