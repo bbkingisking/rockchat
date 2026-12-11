@@ -43,6 +43,8 @@ icon_assets!(
         FileText,
         FileArchive,
         FileSpreadsheet,
+        // Saving an attachment: in a message's menu, in the picture viewer.
+        Download,
     ]
 );
 

@@ -3,7 +3,8 @@
 //!   with the server's tiny preview standing in while they load;
 //! - videos, sound and other files as cards that open in the system's app;
 //! - quotes of other messages;
-//! - and the full-size picture viewer, a dialog over the window.
+//! - the full-size picture viewer, a dialog over the window;
+//! - and saving any of them where the user picks (`save_as`).
 //!
 //! One store for the whole workspace, like the avatars: the room view asks
 //! for the pictures of what's loaded and redraws as they arrive.
@@ -13,6 +14,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -184,12 +187,10 @@ impl Attachments {
 
     /// Opens a file in the system's app for it, downloading it first into
     /// the cache's folder (or finding it there).
-    fn open_file(&mut self, file: &File, cx: &mut Context<Self>) {
-        if self.opening.contains_key(&file.url) {
-            return;
-        }
-        // The cache's folder goes when logging out; if it isn't open, a
-        // temporary one.
+    /// Where a file is kept once downloaded to open: the cache's folder
+    /// (which goes when logging out), or if it isn't open, a temporary one.
+    /// Returns the folder and the file's path in it.
+    fn kept_at(&self, file: &File) -> (std::path::PathBuf, std::path::PathBuf) {
         let folder = self
             .cache
             .files_dir()
@@ -200,6 +201,14 @@ impl Attachments {
             cache::fnv1a(&file.url),
             safe_name(name)
         ));
+        (folder, path)
+    }
+
+    fn open_file(&mut self, file: &File, cx: &mut Context<Self>) {
+        if self.opening.contains_key(&file.url) {
+            return;
+        }
+        let (folder, path) = self.kept_at(file);
         if path.exists() {
             log::debug!("opening {path:?}, downloaded before");
             return cx.open_with_system(&path);
@@ -240,6 +249,28 @@ impl Attachments {
         });
         self.opening.insert(file.url.clone(), task);
         cx.notify();
+    }
+}
+
+/// The name the save dialog suggests: the file's own, as far as a file
+/// name can be (no folders, no control characters); the user can change it.
+/// Unlike `safe_name`, `@`, `:` and the like stay.
+fn suggested_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_start_matches('.');
+    if name.is_empty() {
+        "file".to_owned()
+    } else {
+        name.to_owned()
     }
 }
 
@@ -326,6 +357,114 @@ pub struct Rendered {
     pub files: Vec<AnyElement>,
     /// How many couldn't be understood.
     pub unknown: usize,
+}
+
+/// What saving a picture saves: the whole picture, not the thumbnail.
+fn whole_file(image: &attachment::Image) -> File {
+    File {
+        url: image.full_url().to_owned(),
+        ..image.file.clone()
+    }
+}
+
+/// A message's first attachment that can be saved: a picture (the whole
+/// one), video, sound or other file. Quotes can't.
+pub fn first_file(message: &Message) -> Option<File> {
+    message
+        .attachments()
+        .into_iter()
+        .find_map(|attachment| match attachment {
+            Attachment::Image(image) => Some(whole_file(&image)),
+            Attachment::Video(file) | Attachment::Audio(file) | Attachment::File(file) => {
+                Some(file)
+            }
+            Attachment::Quote(_) => None,
+        })
+}
+
+/// Saves a file where the user picks, in the system's save dialog (starting
+/// in Downloads): a copy of the one opened before if there is one, else
+/// downloaded. A notice says where it went, with a way to show it there.
+pub fn save_as(file: File, store: Entity<Attachments>, window: &mut Window, cx: &mut App) {
+    let name = suggested_name(file.title.as_deref().unwrap_or("file"));
+    let start = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(std::env::temp_dir);
+    let (session, kept) = {
+        let store = store.read(cx);
+        (store.session.clone(), store.kept_at(&file).1)
+    };
+    log::debug!("save as: asking where to save {}", file.url);
+    let chosen = cx.prompt_for_new_path(&start, Some(&name));
+    window
+        .spawn(cx, async move |cx| {
+            let path = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => {
+                    log::debug!("save as: cancelled");
+                    return;
+                }
+                Ok(Err(error)) => {
+                    log::warn!("save as: no save dialog: {error}");
+                    _ = cx.update(|window, cx| {
+                        window.push_notification(
+                            Notification::error(format!("Couldn't open a save dialog: {error}")),
+                            cx,
+                        )
+                    });
+                    return;
+                }
+            };
+            let saved = if kept.exists() {
+                log::debug!("save as: copying the copy opened before, {kept:?}");
+                let (from, to) = (kept, path.clone());
+                cx.background_spawn(async move { std::fs::copy(from, to).map(drop) })
+                    .await
+                    .map_err(|error| error.to_string())
+            } else {
+                log::debug!("save as: downloading {}", file.url);
+                let url = file.url.clone();
+                match tokio_bridge::run(async move { session.download(&url).await }).await {
+                    Ok(download) => {
+                        let to = path.clone();
+                        cx.background_spawn(async move { std::fs::write(to, download.bytes) })
+                            .await
+                            .map_err(|error| error.to_string())
+                    }
+                    Err(error) => Err(error.to_string()),
+                }
+            };
+            _ = cx.update(|window, cx| match saved {
+                Ok(()) => {
+                    log::debug!("save as: saved {path:?}");
+                    let shown = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let folder = path.clone();
+                    window.push_notification(
+                        Notification::success(format!("Saved {shown}"))
+                            .action(move |_, _, _| {
+                                let folder = folder.clone();
+                                Button::new("show-saved")
+                                    .ghost()
+                                    .label("Show in folder")
+                                    .on_click(move |_, _, cx| cx.reveal_path(&folder))
+                            })
+                            .autohide(true),
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    log::warn!("save as: couldn't save {path:?}: {error}");
+                    window.push_notification(
+                        Notification::error(format!("Couldn't save it: {error}")),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
 }
 
 /// Opens a message's first attachment that opens: a picture in the viewer,
@@ -604,6 +743,7 @@ fn show_full(
         );
         let drawn = full.map(|p| p.image).or_else(|| preview(&image));
         let caption = image.file.title.clone().unwrap_or_default();
+        let (saved, save_store) = (whole_file(&image), store.clone());
         dialog
             .font(crate::fonts::ui(cx))
             .close_button(false)
@@ -631,12 +771,33 @@ fn show_full(
                     .child(
                         div()
                             .pt_2()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(caption.clone()),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(caption.clone()),
+                            )
+                            .child({
+                                let (file, store) = (saved.clone(), save_store.clone());
+                                Button::new("save-picture")
+                                    .ghost()
+                                    .icon(
+                                        Icon::new(IconName::Download)
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .tooltip("Save as…")
+                                    .on_click(move |_, window, cx| {
+                                        save_as(file.clone(), store.clone(), window, cx)
+                                    })
+                            }),
                     )
             })
     });
@@ -696,7 +857,60 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, human_size, safe_name};
+    use super::{first_file, fit, human_size, safe_name, suggested_name};
+    use rocketchat_api::message::Message;
+    use serde_json::json;
+
+    fn with_attachments(attachments: serde_json::Value) -> Message {
+        serde_json::from_value(json!({
+            "_id": "m", "rid": "r", "msg": "", "ts": "2026-12-11T10:00:00Z",
+            "u": { "_id": "ann", "username": "ann" },
+            "attachments": attachments,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn suggested_names_keep_what_a_file_name_can_hold() {
+        assert_eq!(
+            suggested_name("Clipboard - December 10th, 2026 7:23 AM.png"),
+            "Clipboard - December 10th, 2026 7:23 AM.png"
+        );
+        assert_eq!(suggested_name("logo@300dpi.png"), "logo@300dpi.png");
+        assert_eq!(suggested_name("../a/b.png"), "_a_b.png");
+        assert_eq!(suggested_name("..."), "file");
+    }
+
+    #[test]
+    fn saving_takes_the_whole_picture_and_skips_quotes() {
+        let picture = with_attachments(json!([
+            { "author_name": "bob", "text": "quoted", "message_link": "https://chat/x?msg=1" },
+            {
+                "title": "photo.png",
+                "title_link": "/file-upload/a/photo.png",
+                "image_url": "/file-upload/t/photo.png",
+            },
+        ]));
+        let file = first_file(&picture).unwrap();
+        assert_eq!(
+            file.url, "/file-upload/a/photo.png",
+            "the original, not the thumbnail"
+        );
+        assert_eq!(file.title.as_deref(), Some("photo.png"));
+
+        let report = with_attachments(json!([
+            { "title": "report.pdf", "title_link": "/file-upload/c/report.pdf", "format": "PDF" },
+        ]));
+        assert_eq!(
+            first_file(&report).unwrap().url,
+            "/file-upload/c/report.pdf"
+        );
+
+        let only_a_quote = with_attachments(json!([
+            { "author_name": "bob", "text": "quoted", "message_link": "https://chat/x?msg=1" },
+        ]));
+        assert!(first_file(&only_a_quote).is_none());
+    }
 
     #[test]
     fn fits_without_growing() {

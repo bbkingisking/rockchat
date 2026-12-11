@@ -2597,6 +2597,16 @@ fn with_menu(
                     copy_text(&message, window, cx)
                 }
             };
+            // Something to save: the first picture or file, if there's one.
+            let save = attachments::first_file(&message).map(|file| {
+                let view = view.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if let Some(view) = view.upgrade() {
+                        let store = view.read(cx).attachments.clone();
+                        attachments::save_as(file.clone(), store, window, cx);
+                    }
+                }
+            });
             let pick = {
                 let (view, message_id) = (view.clone(), message.id.clone());
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -2610,6 +2620,10 @@ fn with_menu(
                 .item(item("Reply", IconName::Reply).on_click(on(RoomView::reply_to)))
                 .item(item("Forward", IconName::Forward).on_click(forward))
                 .item(item("Copy text", IconName::Copy).on_click(copy));
+            let menu = match save {
+                Some(save) => menu.item(item("Save as…", IconName::Download).on_click(save)),
+                None => menu,
+            };
             if !mine {
                 return menu;
             }
