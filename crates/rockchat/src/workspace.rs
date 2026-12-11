@@ -812,6 +812,7 @@ impl Workspace {
             }
             Event::UserStatus(presence) => {
                 if presence.user_id == self.user.id {
+                    log::debug!("your status changed: {:?}", presence.status);
                     self.my_status = Some(presence.status);
                     cx.notify();
                     return;
@@ -933,8 +934,15 @@ impl Workspace {
                     Err(error) => log::warn!("couldn't fetch who's online: {error}"),
                 }
                 match mine {
-                    Ok(status) => this.my_status = Some(status),
-                    Err(error) => log::warn!("couldn't fetch your status: {error}"),
+                    Ok(status) => {
+                        log::debug!("your status from the server: {status:?}");
+                        this.my_status = Some(status);
+                    }
+                    // Known not to be known, so your @ stops breathing.
+                    Err(error) => {
+                        log::warn!("couldn't fetch your status: {error}");
+                        this.my_status.get_or_insert(UserStatus::Unknown);
+                    }
                 }
                 cx.notify();
             });
@@ -2048,11 +2056,43 @@ impl Workspace {
     /// as a row like the rooms', your @ green while you're online, and a
     /// settings button, as the server's name has the finder's. Clicking you
     /// opens your menu (status, logging out), as wide as you.
+    ///
+    /// Until you're live (connecting, reconnecting, waiting to retry, and
+    /// then until your status is known) or while logging out, your @ is
+    /// grey and breathes, so the bar never changes height; the words
+    /// ("Reconnecting…") are its tooltip.
     fn me_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let color = self
-            .my_status
-            .and_then(|status| theme::status_color(status, cx));
+        let not_live = self
+            .live_status()
+            .or(self.logging_out.then(|| "Logging out…".into()))
+            // Connected, but your status is still being asked: a plain @
+            // now would flash "offline" before turning green.
+            .or(self.my_status.is_none().then(|| "Connecting…".into()));
+        // Your status isn't live either, so no colour for it then.
+        let color = match not_live {
+            Some(_) => Some(theme.muted_foreground),
+            None => self
+                .my_status
+                .and_then(|status| theme::status_color(status, cx)),
+        };
+        let icon =
+            Icon::new(IconName::AtSign).when_some(color, |icon, color| icon.text_color(color));
+        // Nothing more is coming once the session has ended: a still @.
+        let icon = if not_live.is_some() && !matches!(self.live, Live::Ended) {
+            icon.with_animation(
+                "me-not-live",
+                Animation::new(Duration::from_millis(1600))
+                    .repeat()
+                    .with_easing(bounce(ease_in_out)),
+                // From faint to full and back. Reduce motion holds the
+                // first frame: still faint, so still unlike a live @.
+                |icon, delta| icon.opacity(0.3 + 0.7 * delta),
+            )
+            .into_any_element()
+        } else {
+            icon.into_any_element()
+        };
         let name = self
             .user
             .name
@@ -2060,34 +2100,35 @@ impl Workspace {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| self.user.username.clone());
         let this = cx.entity().downgrade();
-        let me = MeRow::new(
-            Icon::new(IconName::AtSign).when_some(color, |icon, color| icon.text_color(color)),
-            name,
-        )
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
-            let Some(workspace) = this.upgrade() else {
-                return menu;
-            };
-            let current = workspace.read(cx).my_status;
-            let picker = workspace.downgrade();
-            let menu = menu.min_w(ME_MENU_WIDTH).item(
-                // Disabled so the row as a whole doesn't light up or close
-                // the menu: its @s are the buttons.
-                PopupMenuItem::element(move |_, cx| status_picker(picker.clone(), current, cx))
-                    .accessibility_label("Status")
-                    .disabled(true),
-            );
-            let log_out = workspace.downgrade();
-            menu.separator()
-                .item(
-                    PopupMenuItem::new("Log out")
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            _ = log_out
-                                .update(cx, |workspace, cx| workspace.confirm_log_out(window, cx));
-                        }),
-                )
-        });
+        let me = MeRow::new(icon, name)
+            .when_some(not_live, |row, status| {
+                row.tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
+            })
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
+                let Some(workspace) = this.upgrade() else {
+                    return menu;
+                };
+                let current = workspace.read(cx).my_status;
+                let picker = workspace.downgrade();
+                let menu = menu.min_w(ME_MENU_WIDTH).item(
+                    // Disabled so the row as a whole doesn't light up or close
+                    // the menu: its @s are the buttons.
+                    PopupMenuItem::element(move |_, cx| status_picker(picker.clone(), current, cx))
+                        .accessibility_label("Status")
+                        .disabled(true),
+                );
+                let log_out = workspace.downgrade();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("Log out")
+                            .danger()
+                            .on_click(move |_, window, cx| {
+                                _ = log_out.update(cx, |workspace, cx| {
+                                    workspace.confirm_log_out(window, cx)
+                                });
+                            }),
+                    )
+            });
 
         // Further in, like the room rows below the tabs.
         div()
@@ -2121,18 +2162,6 @@ impl Workspace {
                             })
                             .on_click(|_, _, cx| open_settings(cx)),
                     ),
-            )
-            // "Reconnecting…", "Logging out…" and such, under you.
-            .children(
-                self.live_status()
-                    .or(self.logging_out.then(|| "Logging out…".into()))
-                    .map(|status| {
-                        div()
-                            .px_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(status)
-                    }),
             )
     }
 
@@ -2510,13 +2539,13 @@ fn status_picker(
 #[derive(IntoElement)]
 struct MeRow {
     base: Stateful<Div>,
-    icon: Icon,
+    icon: AnyElement,
     label: String,
     open: bool,
 }
 
 impl MeRow {
-    fn new(icon: Icon, label: String) -> Self {
+    fn new(icon: AnyElement, label: String) -> Self {
         Self {
             base: div().id("me"),
             icon,
@@ -2537,6 +2566,9 @@ impl InteractiveElement for MeRow {
         self.base.interactivity()
     }
 }
+
+/// For its tooltip, while you're not live.
+impl StatefulInteractiveElement for MeRow {}
 
 impl gpui_kit::component::Selectable for MeRow {
     fn selected(mut self, selected: bool) -> Self {
