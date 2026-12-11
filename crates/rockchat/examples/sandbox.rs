@@ -6,6 +6,11 @@
 //! filled in for it: one click logs in. The app keeps its settings, cache and login in a folder of its own
 //! (emptied at every start), so your real ones aren't touched. The dummy
 //! server's commands (`say`, `chatter 5`, ...) work in this terminal.
+//!
+//! Unattended, logged in by itself, its log in full, commands from a script:
+//!
+//!     (sleep 10; echo say general) | ROCKCHAT_LOG_IN=1 RUST_LOG=rockchat=debug \
+//!         cargo run --example sandbox
 
 // The dummy server's modules (examples/dummy): their `crate::` paths work
 // because they sit at this crate's top here too, as in the dummy's own.

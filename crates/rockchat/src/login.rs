@@ -287,7 +287,15 @@ impl Login {
             self.server
                 .update(cx, |input, cx| input.set_value(server, window, cx));
         }
-        self.focus_first_empty(window, cx);
+        let all_filled_in = !self.focus_first_empty(window, cx);
+        // For trying things out unattended (the sandbox, a script): with
+        // ROCKCHAT_LOG_IN=1 and everything filled in, log in at once, as
+        // Enter would. Only here, where launching finds no saved login, so a
+        // logout stays logged out.
+        if all_filled_in && std::env::var("ROCKCHAT_LOG_IN").as_deref() == Ok("1") {
+            log::debug!("login: logging in by itself (ROCKCHAT_LOG_IN)");
+            self.submit(window, cx);
+        }
         cx.notify();
     }
 
