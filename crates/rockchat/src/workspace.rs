@@ -12,7 +12,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use rocketchat_api::directory::DirectoryChannel;
@@ -371,6 +371,11 @@ const FIND_ROOM_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-k"
 };
 
+/// How long your @ breathes while the connection's being made, before it
+/// holds still (faint) to stop redrawing the window: a quick connect is
+/// over long before.
+const BREATHE_FOR: Duration = Duration::from_secs(30);
+
 /// Cmd+F on macOS, Ctrl+F elsewhere.
 const FIND_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-f"
@@ -457,6 +462,9 @@ pub struct Workspace {
     notice: Option<SharedString>,
     /// Logging out is in progress.
     logging_out: bool,
+    /// Since when the connection's been being made (or remade), while it
+    /// is: your @ breathes for a while from then (see `me_bar`).
+    trying_since: Option<Instant>,
     /// Who's online, for the DM rows.
     statuses: Statuses,
     /// Readies rooms that get messages while they aren't open.
@@ -566,6 +574,7 @@ impl Workspace {
             open: None,
             notice,
             logging_out: false,
+            trying_since: None,
             statuses: Statuses::default(),
             prefetch,
             my_status,
@@ -2099,6 +2108,18 @@ impl Workspace {
     /// then until your status is known) or while logging out, your @ is
     /// grey and breathes, so the bar never changes height; the words
     /// ("Reconnecting…") are its tooltip.
+    /// Whether the connection's being made or remade right now (not waiting
+    /// to try again, nor given up), or you're being logged out.
+    fn trying(&self) -> bool {
+        match &self.live {
+            Live::Connecting { .. } => true,
+            Live::Connected { link, .. } => {
+                matches!(link, Link::Reconnecting) || self.my_status.is_none() || self.logging_out
+            }
+            Live::Waiting { .. } | Live::Ended | Live::HandedOver => self.logging_out,
+        }
+    }
+
     fn me_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let not_live = self
@@ -2116,8 +2137,15 @@ impl Workspace {
         };
         let icon =
             Icon::new(IconName::AtSign).when_some(color, |icon, color| icon.text_color(color));
-        // Nothing more is coming once the session has ended: a still @.
-        let icon = if not_live.is_some() && !matches!(self.live, Live::Ended) {
+        // Breathing while something's being done about it, for a while:
+        // retries can go on for hours offline, and an animation redraws
+        // the window every frame. Then, or while waiting to try again, a
+        // still faint @; once the session has ended, a still plain one.
+        let breathing = not_live.is_some()
+            && self
+                .trying_since
+                .is_some_and(|since| since.elapsed() < BREATHE_FOR);
+        let icon = if breathing {
             icon.with_animation(
                 "me-not-live",
                 Animation::new(Duration::from_millis(1600))
@@ -2128,6 +2156,8 @@ impl Workspace {
                 |icon, delta| icon.opacity(0.3 + 0.7 * delta),
             )
             .into_any_element()
+        } else if not_live.is_some() && !matches!(self.live, Live::Ended) {
+            icon.opacity(0.3).into_any_element()
         } else {
             icon.into_any_element()
         };
@@ -2385,6 +2415,15 @@ fn centered(content: impl IntoElement) -> AnyElement {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vim = Settings::get(cx).vim_mode;
+        // When the connection started being made: see `me_bar`.
+        match (self.trying(), self.trying_since) {
+            (true, None) => {
+                log::debug!("workspace: connecting, your @ breathes for a while");
+                self.trying_since = Some(Instant::now());
+            }
+            (false, Some(_)) => self.trying_since = None,
+            _ => {}
+        }
         // In vim mode, keys need somewhere to go: with nothing focused
         // (after a click on a bubble, say), normal mode takes the focus.
         if vim && window.focused(cx).is_none() {
