@@ -54,13 +54,21 @@ pub fn warm_up() {
     syntaxes();
 }
 
-/// Blocks worked out (`Some`) or being worked out (`None`), by language
-/// and code.
-static KNOWN: LazyLock<Mutex<HashMap<Block, Option<Arc<Highlights>>>>> =
-    LazyLock::new(Default::default);
+/// Blocks worked out (`Some`) or being worked out (`None`), by a hash of
+/// their language and code (not the code itself, which would be copied
+/// each time a block is drawn), with the code's length as a check.
+static KNOWN: LazyLock<Mutex<HashMap<u64, Known>>> = LazyLock::new(Default::default);
 
-/// A block, as [`KNOWN`] tells them apart: its language and its code.
-type Block = (String, String);
+/// A block in [`KNOWN`]: its code's length, and its stretches once done.
+type Known = (usize, Option<Arc<Highlights>>);
+
+/// The most blocks kept: past this, [`KNOWN`] starts afresh (the blocks on
+/// screen are worked out again, plain meanwhile). A long session, or many
+/// logins, would otherwise keep every block ever seen.
+const MOST_KNOWN: usize = 500;
+
+/// A block to work out: its key in [`KNOWN`], language and code.
+type Block = (u64, String, String);
 
 /// Where blocks go to be worked out: one thread, one block at a time.
 static WORKER: OnceLock<Mutex<mpsc::Sender<Block>>> = OnceLock::new();
@@ -87,16 +95,37 @@ pub fn init(cx: &mut App) {
 /// until worked out: the block is handed to the worker the first time it's
 /// asked for, and shows plain until then.
 pub fn highlights(language: &str, code: &str) -> Option<Arc<Highlights>> {
-    let key = (language.to_owned(), code.to_owned());
+    let key = key(language, code);
     let mut known = KNOWN.lock().unwrap();
-    if let Some(found) = known.get(&key) {
-        return found.clone();
+    match known.get(&key) {
+        // The length differing means another block with the same hash: its
+        // stretches wouldn't fit this one. Taken as unknown, and replaced.
+        Some((length, found)) if *length == code.len() => return found.clone(),
+        _ => {}
     }
-    known.insert(key.clone(), None);
+    if known.len() >= MOST_KNOWN {
+        log::debug!(
+            "code highlighting: {} blocks known, starting afresh",
+            known.len()
+        );
+        known.clear();
+    }
+    known.insert(key, (code.len(), None));
     drop(known);
     let worker = WORKER.get_or_init(|| Mutex::new(start_worker()));
-    _ = worker.lock().unwrap().send(key);
+    _ = worker
+        .lock()
+        .unwrap()
+        .send((key, language.to_owned(), code.to_owned()));
     None
+}
+
+/// A block's key in [`KNOWN`].
+fn key(language: &str, code: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (language, code).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The thread that works blocks out, as they come.
@@ -105,9 +134,9 @@ fn start_worker() -> mpsc::Sender<Block> {
     let started = std::thread::Builder::new()
         .name("code highlighting".to_owned())
         .spawn(move || {
-            for (language, code) in blocks {
+            for (key, language, code) in blocks {
                 let found = Arc::new(work_out(&language, &code));
-                KNOWN.lock().unwrap().insert((language, code), Some(found));
+                KNOWN.lock().unwrap().insert(key, (code.len(), Some(found)));
                 if let Some(done) = DONE.get() {
                     _ = done.try_send(());
                 }
@@ -140,14 +169,6 @@ fn work_out(language: &str, code: &str) -> Highlights {
             Highlights::new()
         }
     }
-}
-
-/// The proper name of a language a code block names (`py`: "Python"), or
-/// nothing if we don't know it, or don't yet: the definitions aren't
-/// loaded on the main thread, so until they're in, nothing.
-pub fn language_name(language: &str) -> Option<&'static str> {
-    SYNTAXES.get()?;
-    find_syntax(language).map(|syntax| syntax.name.as_str())
 }
 
 /// The definition for what a code block calls its language. syntect knows
@@ -270,7 +291,7 @@ fn name_of(scope: Scope) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{language_name, warm_up, work_out};
+    use super::work_out;
 
     /// The names `code`'s stretches got, with their text.
     fn named<'a>(language: &str, code: &'a str) -> Vec<(&'a str, &'static str)> {
@@ -302,14 +323,6 @@ mod tests {
     fn languages_by_name_in_any_case() {
         assert!(!work_out("Rust", "fn main() {}").is_empty());
         assert!(!work_out("python", "x = 1").is_empty());
-    }
-
-    #[test]
-    fn proper_names() {
-        warm_up();
-        assert_eq!(language_name("py"), Some("Python"));
-        assert_eq!(language_name("RUST"), Some("Rust"));
-        assert_eq!(language_name("no-such-language"), None);
     }
 
     #[test]

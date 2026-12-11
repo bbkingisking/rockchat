@@ -814,12 +814,12 @@ fn code_block(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    // "Python" for `py`; a language we don't know, as it was written.
-    let label = language.map(|language| {
-        crate::code_highlight::language_name(language)
-            .map(str::to_owned)
-            .unwrap_or_else(|| language.to_owned())
-    });
+    // The find bar's matches, over the colours.
+    let colours = find::mark(colours, &look.marks(&text), look.found);
+    // The language as it was written (`py`): a proper name ("Python")
+    // would need the languages' definitions, loaded only for Code colors,
+    // and would change as they came in.
+    let label = language.map(str::to_owned);
     let title_bar = div()
         .flex()
         .items_center()
