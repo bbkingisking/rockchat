@@ -655,15 +655,24 @@ impl RoomView {
         }
 
         // Shown now, sent in turn.
-        let text = format!("{}{text}", quote.unwrap_or_default());
-        let message = draft_message(
+        let typed = text;
+        let text = format!("{}{typed}", quote.unwrap_or_default());
+        let Some(message) = draft_message(
             message::new_id(),
             self.room.id(),
             &self.my_id,
             &self.my_username,
             &text,
             reply.as_ref(),
-        );
+        ) else {
+            // Never seen (a test checks drafts read): the text goes back.
+            self.composer
+                .update(cx, |composer, cx| composer.set_value(typed, window, cx));
+            self.replying = reply;
+            self.outbox = Outbox::Failed("Couldn't send that: try again".into());
+            cx.notify();
+            return;
+        };
         self.remind(message.id.clone(), cx);
         self.apply(message.clone());
         let id = message.id.clone();
@@ -2459,6 +2468,8 @@ impl RoomView {
             _ => None,
         };
         let can_step = matches!(&find.results, Found::Messages { ids, .. } if !ids.is_empty());
+        // In vim mode, Enter leaves the field; n and N step.
+        let vim = Settings::get(cx).vim_mode;
         let suffix = div().flex().items_center().gap_1().child(
             div()
                 .id("find-count")
@@ -2511,7 +2522,7 @@ impl RoomView {
                     .ghost()
                     .small()
                     .icon(IconName::ChevronUp)
-                    .tooltip("Older (Enter)")
+                    .tooltip(if vim { "Older (n)" } else { "Older (Enter)" })
                     .disabled(!can_step)
                     .on_click(cx.listener(|this, _, window, cx| this.find_step(true, window, cx))),
             )
@@ -2520,7 +2531,11 @@ impl RoomView {
                     .ghost()
                     .small()
                     .icon(IconName::ChevronDown)
-                    .tooltip("Newer (Shift+Enter)")
+                    .tooltip(if vim {
+                        "Newer (N)"
+                    } else {
+                        "Newer (Shift+Enter)"
+                    })
                     .disabled(!can_step)
                     .on_click(cx.listener(|this, _, window, cx| this.find_step(false, window, cx))),
             )
@@ -3907,7 +3922,7 @@ fn draft_message(
     my_username: &str,
     text: &str,
     quoting: Option<&Quoting>,
-) -> Message {
+) -> Option<Message> {
     let quote = quoting.map(|quoting| {
         json!({
             "author_name": timeline::author_name(&quoting.message),
@@ -3923,8 +3938,10 @@ fn draft_message(
         "u": { "_id": my_id, "username": my_username },
         "attachments": quote.into_iter().collect::<Vec<_>>(),
     });
-    // Always reads: the test below checks it.
-    serde_json::from_value(draft).expect("a draft message reads as one")
+    // Always reads (the test below checks it); if not, it's said, not a crash.
+    serde_json::from_value(draft)
+        .inspect_err(|error| log::error!("a draft message didn't read: {error}"))
+        .ok()
 }
 
 /// Beside a message of yours on its way: "Sending…" once it's taken a
@@ -4289,7 +4306,7 @@ mod tests {
             forwarded: false,
         };
         let text = format!("{link}my answer");
-        let draft = draft_message("abc".into(), "r1", "u1", "me", &text, Some(&quoting));
+        let draft = draft_message("abc".into(), "r1", "u1", "me", &text, Some(&quoting)).unwrap();
         assert_eq!(draft.id, "abc");
         assert_eq!(draft.author.id, "u1");
         assert_eq!(draft.shown_text(), "my answer");
@@ -4299,7 +4316,7 @@ mod tests {
         assert_eq!(quote.text, "the original");
         assert_eq!(quote.author.as_deref(), Some("Ana"));
 
-        let plain = draft_message("def".into(), "r1", "u1", "me", "hi", None);
+        let plain = draft_message("def".into(), "r1", "u1", "me", "hi", None).unwrap();
         assert_eq!(plain.text, "hi");
         assert!(plain.attachments().is_empty());
     }

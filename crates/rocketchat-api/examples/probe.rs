@@ -606,9 +606,6 @@ async fn check_writes(session: &Session, username: &str) {
     }
 }
 
-/// Reacts to the probe's message and takes it back, printing what the
-/// history says each time: names with and without colons, setting what's
-/// already set, and whether a plain emoji character is taken.
 /// Sends with an ID of our own making: the server should keep it. Then
 /// sends again with the same ID, to see how a retry of a message that did
 /// arrive is answered. Deletes what it sent.
@@ -640,6 +637,9 @@ async fn check_send_with_id(session: &Session, room: &Room) {
     }
 }
 
+/// Reacts to the probe's message and takes it back, printing what the
+/// history says each time: names with and without colons, setting what's
+/// already set, and whether a plain emoji character is taken.
 async fn check_reactions(session: &Session, room: &Room, message_id: &str, username: &str) {
     let show = |label: &'static str| async move {
         match session.history(&room.id, room.kind, 5, None).await {

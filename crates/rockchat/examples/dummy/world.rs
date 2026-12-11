@@ -145,7 +145,6 @@ impl World {
         self.rooms.iter_mut().find(|room| room.id == room_id)
     }
 
-    /// A fresh ID in Rocket.Chat's style: 17 letters and digits.
     /// Whether any room has a message with this ID.
     pub fn has_message(&self, id: &str) -> bool {
         self.rooms
@@ -153,6 +152,7 @@ impl World {
             .any(|room| room.messages.iter().any(|message| message.id == id))
     }
 
+    /// A fresh ID in Rocket.Chat's style: 17 letters and digits.
     pub fn new_id(&mut self) -> String {
         self.next_id += 1;
         id_from(self.next_id)
@@ -1169,6 +1169,8 @@ fn words(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn search_reads_regexes_and_words() {
         let regex = Search::new("/depl.y/i");
@@ -1182,8 +1184,6 @@ mod tests {
         assert!(!Search::new(r"/a\/b/i").matches("a/b"));
         assert!(Search::new(r"/a\x2Fb/i").matches("A/B"));
     }
-
-    use super::*;
 
     #[test]
     fn the_same_world_every_time() {

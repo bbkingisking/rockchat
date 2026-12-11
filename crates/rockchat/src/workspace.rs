@@ -55,12 +55,13 @@ pub struct LoggedOut {
 impl EventEmitter<LoggedOut> for Workspace {}
 
 /// Width of the room list.
-const SIDEBAR_WIDTH: Pixels = px(256.);
+const SIDEBAR_WIDTH: Pixels = px(SIDEBAR_PX);
+const SIDEBAR_PX: f32 = 256.;
 
 /// How wide your menu is: as wide as your name's row in the bar at the
 /// bottom, which is the sidebar less its right border, the bar's padding
 /// (12 px a side), and the settings button (24 px) with its gap (8 px).
-const ME_MENU_WIDTH: Pixels = px(256. - 1. - 2. * 12. - 24. - 8.);
+const ME_MENU_WIDTH: Pixels = px(SIDEBAR_PX - 1. - 2. * 12. - 24. - 8.);
 
 /// Height of the bars along the top of the room list and the open room,
 /// so their dividing lines meet.
@@ -332,7 +333,7 @@ const VIM_KEYS: &[(&str, &str)] = &[
     ("J  K", "Next or previous room"),
     ("gu", "Next room with something unread"),
     ("gt  gT", "Next or previous tab"),
-    ("/", "Find in this room"),
+    ("/", "Find in this room (no room open: find a room)"),
     ("n  N", "Older or newer match (Escape: done)"),
     (":", "Find a room"),
     ("i", "Back to the composer (insert mode)"),
@@ -2451,8 +2452,14 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &HalfPageUp, _, cx| this.vim_move(Move::HalfPageUp, cx)),
             )
+            // With no room open, there's nothing to find in: the room
+            // finder, as `/` used to open.
             .on_action(cx.listener(|this, _: &FindInRoom, window, cx| {
-                this.on_open_room(cx, |view, cx| view.open_find(window, cx))
+                if this.open.is_some() {
+                    this.on_open_room(cx, |view, cx| view.open_find(window, cx))
+                } else {
+                    this.find_room(&FindRoom, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &OlderMatch, window, cx| {
                 this.on_open_room(cx, |view, cx| view.find_step(true, window, cx))
