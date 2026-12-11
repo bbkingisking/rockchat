@@ -2537,6 +2537,7 @@ impl RoomView {
                         .map_or(0., |(_, offset)| *offset);
                     let reacted = reactions::chips(
                         message,
+                        mine,
                         &my_username,
                         &people,
                         emoji.read(cx),

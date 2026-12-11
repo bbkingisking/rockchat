@@ -241,9 +241,11 @@ fn face(reaction: &Reaction, id: &str, size: Rems, emoji: &CustomEmojis) -> AnyE
 /// there are many; `None` if it has none. Past [`SHOWN`], a "+N" chip
 /// opens them all in a dialog (see [`AllReactions`]): the server sets no
 /// limit, and thousands of chips are too many to draw. Laid out by the
-/// caller, under the bubble.
+/// caller, under the bubble; under yours (`right`), every row, wrapped or
+/// not, keeps to the right edge, like the bubble.
 pub fn chips(
     message: &Message,
+    right: bool,
     me: &str,
     names: &HashMap<String, String>,
     emoji: &CustomEmojis,
@@ -343,6 +345,7 @@ pub fn chips(
         div()
             .flex()
             .flex_wrap()
+            .when(right, |chips| chips.justify_end())
             .gap_1()
             .children(chips)
             .children(more)
