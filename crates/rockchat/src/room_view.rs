@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, MoveToEnd, Textarea, TextareaState,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -68,6 +71,21 @@ const AVATAR_SIZE: Pixels = px(36.);
 /// Message text's line height, relative to the font size: 22 px lines for
 /// 14 px text, as in whochats.
 const LINE_HEIGHT: f32 = 1.57;
+
+/// A button in the composer: an icon that's lit on hover as the sidebar's
+/// tabs are. (A ghost button's hover is the accent, which in our theme is
+/// the composer's own grey, so it wouldn't show.)
+fn composer_button(id: &'static str, icon: IconName, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(theme.muted_foreground)
+                .hover(theme.secondary_hover)
+                .active(theme.secondary_active),
+        )
+        .icon(Icon::new(icon).text_color(theme.muted_foreground))
+}
 
 /// The composer's height with one line of text, as in Cinny.
 const COMPOSER_HEIGHT: Pixels = px(48.);
@@ -278,6 +296,9 @@ pub struct RoomView {
     composer: Entity<TextareaState>,
     /// Files to send with the next message, shown above the composer.
     pending: Vec<Pending>,
+    /// The emoji picker by the composer, while it's open (made afresh each
+    /// time, its search empty).
+    composer_emoji: Option<Entity<EmojiPicker>>,
     outbox: Outbox,
     /// Messages you wrote that the server doesn't have yet, oldest first.
     outgoing: Vec<Outgoing>,
@@ -464,6 +485,7 @@ impl RoomView {
             list,
             composer,
             pending: Vec::new(),
+            composer_emoji: None,
             outbox: Outbox::Idle,
             outgoing: Vec::new(),
             _sender: None,
@@ -892,6 +914,57 @@ impl RoomView {
         .detach();
     }
 
+    /// The smiley by the composer was clicked (open) or the picker was left
+    /// (closed): a fresh picker, its search focused, or none.
+    fn composer_emoji_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !open {
+            log::debug!("room {}: composer emoji picker closed", self.room.name());
+            self.composer_emoji = None;
+            cx.notify();
+            return;
+        }
+        log::debug!("room {}: composer emoji picker opened", self.room.name());
+        let view = cx.entity().downgrade();
+        let picker = cx.new(|cx| {
+            EmojiPicker::new(
+                self.emoji.clone(),
+                move |name, text, window, cx| {
+                    _ = view.update(cx, |view, cx| view.insert_emoji(&name, text, window, cx));
+                },
+                window,
+                cx,
+            )
+        });
+        // After the popover has taken the focus for itself.
+        let search = picker.read(cx).search_focus(cx);
+        cx.defer_in(window, move |_, window, cx| search.focus(window, cx));
+        self.composer_emoji = Some(picker);
+        cx.notify();
+    }
+
+    /// An emoji picked by the composer: a standard one's character, or the
+    /// server's own as `:name:`, in place of what's selected there. The
+    /// picker closes, and the focus goes back to the text.
+    fn insert_emoji(
+        &mut self,
+        name: &str,
+        text: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inserted = match text {
+            Some(text) => text.to_owned(),
+            None => format!(":{name}:"),
+        };
+        log::debug!("room {}: inserting emoji {name}", self.room.name());
+        self.composer_emoji = None;
+        self.composer.update(cx, |composer, cx| {
+            composer.replace(inserted, window, cx);
+            composer.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     /// Cmd+V: a copied picture (a screenshot, say) or files copied in the
     /// Finder are attached; anything else is left to the composer's own
     /// paste, by passing the key on.
@@ -1033,19 +1106,12 @@ impl RoomView {
                     .border_1()
                     .border_color(theme.input)
                     .rounded(px(8.))
-                    .child(
-                        div().flex_none().py(button_pad).pl(button_pad).child(
-                            Button::new("attach")
-                                .ghost()
-                                .icon(
-                                    Icon::new(IconName::Paperclip)
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
-                                ),
+                    .child(div().flex_none().py(button_pad).pl(button_pad).child(
+                        composer_button("attach", IconName::Paperclip, cx).on_click(
+                            cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
                         ),
-                    )
+                    ))
+                    .child(self.emoji_button(button_pad, cx))
                     .child(
                         div()
                             .flex_1()
@@ -1071,18 +1137,33 @@ impl RoomView {
                     }))
                     .child(
                         div().flex_none().p(button_pad).child(
-                            Button::new("send")
-                                .ghost()
-                                .icon(
-                                    Icon::new(IconName::SendHorizontal)
-                                        .text_color(theme.muted_foreground),
-                                )
+                            composer_button("send", IconName::SendHorizontal, cx)
                                 .loading(matches!(self.outbox, Outbox::Sending { .. }))
                                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                         ),
                     ),
             )
             .into_any_element()
+    }
+
+    /// The smiley next to the paperclip: the emoji picker, opening upwards
+    /// from it.
+    fn emoji_button(&self, button_pad: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let picker = self.composer_emoji.clone();
+        div().flex_none().py(button_pad).child(
+            Popover::new("composer-emoji")
+                // The popover's own corner at the button: it sits above,
+                // its left edge in line with the button's.
+                .anchor(Anchor::BottomLeft)
+                .open(picker.is_some())
+                .on_open_change(move |open, window, cx| {
+                    _ = view.update(cx, |view, cx| view.composer_emoji_open(*open, window, cx));
+                })
+                .trigger(composer_button("emoji", IconName::FaceSlightlySmiling, cx))
+                .w(px(356.))
+                .children(picker),
+        )
     }
 
     /// Asks the server for this room's messages as they happen; they come
@@ -1681,7 +1762,7 @@ impl RoomView {
         let picker = cx.new(|cx| {
             EmojiPicker::new(
                 self.emoji.clone(),
-                move |name, window, cx| {
+                move |name, _, window, cx| {
                     window.close_dialog(cx);
                     let message_id = message_id.clone();
                     // Adding only: picking one that's yours already keeps it.

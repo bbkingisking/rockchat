@@ -1,6 +1,6 @@
-//! The reaction picker: the server's own emoji, then every standard one by
-//! category, in a grid with a search field above. Enter picks the first
-//! found; clicking picks any.
+//! The emoji picker, for reacting and for writing: the server's own emoji,
+//! then every standard one by category, in a grid with a search field
+//! above. Enter picks the first found; clicking picks any.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -129,7 +129,9 @@ fn rows(found: &[Entry], headings: bool) -> Vec<Row> {
     rows
 }
 
-type OnPick = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+/// The emoji picked: its short name, and a standard one's character(s)
+/// (`None` for the server's own, which only have a name).
+type OnPick = Rc<dyn Fn(SharedString, Option<&'static str>, &mut Window, &mut App)>;
 
 pub struct EmojiPicker {
     search: Entity<InputState>,
@@ -145,10 +147,11 @@ pub struct EmojiPicker {
 }
 
 impl EmojiPicker {
-    /// `on_pick` gets the chosen emoji's short name.
+    /// `on_pick` gets the chosen emoji's short name, and a standard one's
+    /// character(s).
     pub fn new(
         emoji: Entity<CustomEmojis>,
-        on_pick: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+        on_pick: impl Fn(SharedString, Option<&'static str>, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -183,9 +186,10 @@ impl EmojiPicker {
                     InputEvent::PressEnter { .. } => {
                         if let Some(entry) = this.found.first() {
                             log::debug!("emoji picker: Enter picks {}", entry.name);
-                            let (pick, name) = (this.on_pick.clone(), entry.name.clone());
+                            let (pick, name, text) =
+                                (this.on_pick.clone(), entry.name.clone(), entry.text);
                             // Not while this picker is busy: picking closes it.
-                            window.defer(cx, move |window, cx| pick(name, window, cx));
+                            window.defer(cx, move |window, cx| pick(name, text, window, cx));
                         }
                     }
                     _ => {}
@@ -235,7 +239,7 @@ impl EmojiPicker {
                 rems(1.375),
             ),
         };
-        let (on_pick, name) = (self.on_pick.clone(), entry.name.clone());
+        let (on_pick, name, text) = (self.on_pick.clone(), entry.name.clone(), entry.text);
         let tip: SharedString = format!(":{}:", entry.name).into();
         div()
             .id(ElementId::Name(format!("pick-{}", entry.name).into()))
@@ -255,7 +259,7 @@ impl EmojiPicker {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(move |_, window, cx| {
                 log::debug!("emoji picker: picked {name}");
-                on_pick(name.clone(), window, cx)
+                on_pick(name.clone(), text, window, cx)
             })
             .into_any_element()
     }

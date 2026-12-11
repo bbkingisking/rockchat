@@ -29,8 +29,9 @@ icon_assets!(
         Copy,
         Pencil,
         Trash,
-        // The composer.
+        // The composer: sending, and its emoji picker.
         SendHorizontal,
+        FaceSlightlySmiling,
         // The settings window: the text size, and putting a default back.
         Minus,
         Plus,
