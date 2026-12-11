@@ -3236,7 +3236,7 @@ fn bubble_row(
             .flex()
             .px_4()
             .pt(px(2.))
-            .pb(px(2.))
+            .pb(px(8.))
             .when(mine, |line| line.justify_end())
             .when(!mine, |line| {
                 line.pl(px(16.) + AVATAR_SIZE + TAIL_WIDTH + px(8.))
