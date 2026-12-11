@@ -65,13 +65,16 @@ struct Rockchat {
 
 impl Rockchat {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // On macOS, closing this window only hides the app: it keeps
-        // running, so the notifications and the Dock badge keep coming, and
-        // Cmd+Q quits. Elsewhere there's no Dock to bring it back from, and
-        // closing it (the compositor's kill key too) quits.
+        // On macOS, closing this window (its close button) only hides the
+        // app, unless the `closing` setting says quit: it keeps running, so
+        // the notifications and the Dock badge keep coming, and Cmd+Q quits.
+        // On Linux this is the compositor's close (Super+Shift+Q on sway),
+        // which quits; Ctrl+W, which can close to the tray, is `menus`'.
         menus::set_main_window(window.window_handle(), cx);
         window.on_window_should_close(cx, |_, cx| {
-            if cfg!(target_os = "macos") {
+            if cfg!(target_os = "macos")
+                && settings::Settings::get(cx).closing == settings::Closing::KeepRunning
+            {
                 log::debug!("main window closed: hiding the app, still running");
                 cx.hide();
             } else {

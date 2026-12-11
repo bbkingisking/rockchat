@@ -60,13 +60,18 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
     cx.on_action(|_: &CloseWindow, cx| {
-        // The main window hides the app instead on macOS; on Linux it
-        // closes to the tray, if one's shown and someone's logged in; else
-        // it quits (as in `Rockchat::new`).
+        // The main window, as the `closing` setting says: keep running
+        // (hides the app on macOS; on Linux closes to the tray, if one's
+        // shown and someone's logged in, else quits) or quit.
         let main = cx.try_global::<MainWindow>().map(|main| main.0);
         if let Some(main) = main
             && cx.active_window() == Some(main)
         {
+            if crate::settings::Settings::get(cx).closing == crate::settings::Closing::Quit {
+                log::debug!("closing the main window: quitting, as set");
+                cx.quit();
+                return;
+            }
             if cfg!(target_os = "macos") {
                 log::debug!("Cmd+W on the main window: hiding the app, still running");
                 cx.hide();

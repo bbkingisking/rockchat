@@ -29,3 +29,11 @@ vim_mode: false
 #     runs from the next start
 #   off: don't look; "Check now" in settings still does
 updates: notify
+
+# What closing the main window does: Ctrl+W, or on macOS Cmd+W and its close
+# button. The window manager's own close (Super+Shift+Q on sway) always quits.
+#   keep_running: rockchat goes on, for notifications and unread counts: in
+#     the tray on Linux (with a tray shown and someone logged in; else it
+#     quits), hidden on macOS
+#   quit: rockchat quits
+closing: keep_running

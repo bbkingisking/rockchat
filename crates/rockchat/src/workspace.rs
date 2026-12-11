@@ -997,11 +997,6 @@ impl Workspace {
         }
     }
 
-    /// The server, as the top bar calls it.
-    pub(crate) fn server_name(&self) -> String {
-        top_bar_name(self.site_name.as_deref(), self.session.client().server())
-    }
-
     pub(crate) fn server_logo(&self) -> &Entity<ServerLogo> {
         &self.server_logo
     }

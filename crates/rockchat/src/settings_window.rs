@@ -18,7 +18,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::settings::{
-    self, Appearance, FONT_SIZES, FileProblem, ReduceMotion, Settings, Updates as UpdatesChoice,
+    self, Appearance, Closing, FONT_SIZES, FileProblem, ReduceMotion, Settings,
+    Updates as UpdatesChoice,
 };
 use crate::state::State;
 use crate::updates::{self, Status, Updater};
@@ -92,24 +93,24 @@ pub fn open(workspace: WeakEntity<Workspace>, cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Appearance,
+    Window,
     Keyboard,
-    Server,
     Updates,
 }
 
 impl Page {
     const ALL: [Page; 4] = [
         Page::Appearance,
+        Page::Window,
         Page::Keyboard,
-        Page::Server,
         Page::Updates,
     ];
 
     fn name(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance",
+            Page::Window => "Window",
             Page::Keyboard => "Keyboard",
-            Page::Server => "Server",
             Page::Updates => "Updates",
         }
     }
@@ -121,6 +122,7 @@ enum Setting {
     Appearance,
     TextSize,
     ReduceMotion,
+    Closing,
     VimMode,
     ServerLogo,
     Updates,
@@ -128,21 +130,25 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Setting; 7] = [
+    const ALL: [Setting; 8] = [
         Setting::TextSize,
         Setting::Appearance,
         Setting::ReduceMotion,
-        Setting::VimMode,
         Setting::ServerLogo,
+        Setting::Closing,
+        Setting::VimMode,
         Setting::Updates,
         Setting::AutoUpdates,
     ];
 
     fn page(self) -> Page {
         match self {
-            Setting::Appearance | Setting::TextSize | Setting::ReduceMotion => Page::Appearance,
+            Setting::Appearance
+            | Setting::TextSize
+            | Setting::ReduceMotion
+            | Setting::ServerLogo => Page::Appearance,
+            Setting::Closing => Page::Window,
             Setting::VimMode => Page::Keyboard,
-            Setting::ServerLogo => Page::Server,
             Setting::Updates | Setting::AutoUpdates => Page::Updates,
         }
     }
@@ -152,6 +158,7 @@ impl Setting {
             Setting::Appearance => "Theme",
             Setting::TextSize => "Text size",
             Setting::ReduceMotion => "Reduce motion",
+            Setting::Closing => "Closing the window",
             Setting::VimMode => "Vim mode",
             Setting::ServerLogo => "Server logo",
             Setting::Updates => "Check for updates",
@@ -159,8 +166,8 @@ impl Setting {
         }
     }
 
-    /// The muted line under the title. The server logo's names the server.
-    fn description(self, server: &str) -> String {
+    /// The muted line under the title.
+    fn description(self) -> String {
         match self {
             Setting::Appearance => "Light or dark, or follow the system.".into(),
             Setting::TextSize => {
@@ -169,11 +176,20 @@ impl Setting {
             Setting::ReduceMotion => "Keep animated emoji, pictures and transitions still. \
                  System follows the OS's Reduce motion."
                 .into(),
+            Setting::Closing => {
+                let stays = if cfg!(target_os = "macos") {
+                    "in the Dock"
+                } else {
+                    "in the tray (if there is one)"
+                };
+                format!(
+                    "What should happen after the last window is closed. Keep running: \
+                     rockchat stays {stays}. Quit: rockchat exits when its last window is \
+                     closed."
+                )
+            }
             Setting::VimMode => "Vim keys outside the composer; ? lists them.".into(),
-            Setting::ServerLogo => format!(
-                "For {server}, on this computer only. A WebAssembly file that draws \
-                 itself; it plays while you hover the server's name."
-            ),
+            Setting::ServerLogo => "An animated logo that plays on loop while hovered.".into(),
             // "Last checked" follows, where it's drawn (see `last_checked`).
             Setting::Updates => format!("Current version: {}.", updates::current()),
             Setting::AutoUpdates => "Notify: Automatically install updates and prompt for an \
@@ -185,10 +201,10 @@ impl Setting {
 
     /// Whether the search `query` (lowercase) finds it: in its title, its
     /// description or its page's name.
-    fn matches(self, query: &str, server: &str) -> bool {
+    fn matches(self, query: &str) -> bool {
         [
             self.title().to_lowercase(),
-            self.description(server).to_lowercase(),
+            self.description().to_lowercase(),
             self.page().name().to_lowercase(),
         ]
         .iter()
@@ -265,38 +281,22 @@ impl SettingsWindow {
         }
     }
 
-    /// The pages there are: the server's only while logged in.
-    fn pages(&self) -> Vec<Page> {
-        Page::ALL
-            .into_iter()
-            .filter(|page| *page != Page::Server || self.workspace.upgrade().is_some())
-            .collect()
-    }
-
-    /// The server, as the top bar calls it ("" while logged out).
-    fn server(&self, cx: &App) -> String {
-        self.workspace
-            .upgrade()
-            .map(|workspace| workspace.read(cx).server_name())
-            .unwrap_or_default()
-    }
-
     /// The settings shown for the search, or for the page if nothing's typed.
     fn shown(&self, cx: &App) -> Vec<Setting> {
-        let pages = self.pages();
-        let server = self.server(cx);
+        // The logo is the server's: only while logged in.
+        let logged_in = self.workspace.upgrade().is_some();
         // Choosing how updates come means nothing to a copy that doesn't
         // update itself (the Version row says why).
         let updating = Updater::get(cx).is_some_and(|u| u.read(cx).unavailable().is_none());
         Setting::ALL
             .into_iter()
-            .filter(|setting| pages.contains(&setting.page()))
+            .filter(|setting| logged_in || *setting != Setting::ServerLogo)
             .filter(|setting| updating || *setting != Setting::AutoUpdates)
             .filter(|setting| {
                 if self.query.is_empty() {
                     setting.page() == self.page
                 } else {
-                    setting.matches(&self.query, &server)
+                    setting.matches(&self.query)
                 }
             })
             .collect()
@@ -309,6 +309,7 @@ impl SettingsWindow {
             Setting::Appearance => settings.appearance != defaults.appearance,
             Setting::TextSize => settings.font_size != defaults.font_size,
             Setting::ReduceMotion => settings.reduce_motion != defaults.reduce_motion,
+            Setting::Closing => settings.closing != defaults.closing,
             Setting::VimMode => settings.vim_mode != defaults.vim_mode,
             Setting::ServerLogo => self
                 .workspace
@@ -331,6 +332,7 @@ impl SettingsWindow {
             Setting::ReduceMotion => {
                 Settings::update(window, cx, |s| s.reduce_motion = defaults.reduce_motion)
             }
+            Setting::Closing => Settings::update(window, cx, |s| s.closing = defaults.closing),
             Setting::VimMode => Settings::update(window, cx, |s| s.vim_mode = defaults.vim_mode),
             Setting::ServerLogo => {
                 _ = self
@@ -466,6 +468,31 @@ impl SettingsWindow {
                     )
                     .into_any_element()
             }
+            Setting::Closing => {
+                let choices = [
+                    (Closing::KeepRunning, "Keep running"),
+                    (Closing::Quit, "Quit"),
+                ];
+                ButtonGroup::new("closing")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(choices.iter().map(|(value, name)| {
+                        Button::new(*name)
+                            .flex_1()
+                            .min_w_0()
+                            .label(*name)
+                            .selected(settings.closing == *value)
+                    }))
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            log::debug!("closing the window: {value:?}");
+                            Settings::update(window, cx, |s| s.closing = value);
+                        }
+                    })
+                    .into_any_element()
+            }
             Setting::Updates => updates_control(cx),
             Setting::AutoUpdates => {
                 let choices = [
@@ -519,7 +546,7 @@ impl SettingsWindow {
         }
     }
 
-    fn row(&self, setting: Setting, server: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn row(&self, setting: Setting, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let modified = self.is_modified(setting, cx);
         let reset = cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -567,10 +594,10 @@ impl SettingsWindow {
                                 match setting {
                                     Setting::Updates => format!(
                                         "{} {}",
-                                        setting.description(server),
+                                        setting.description(),
                                         last_checked(cx)
                                     ),
-                                    _ => setting.description(server),
+                                    _ => setting.description(),
                                 },
                             )),
                     )
@@ -596,8 +623,7 @@ impl SettingsWindow {
         let theme = cx.theme();
         let searching = !self.query.is_empty();
         let shown = self.shown(cx);
-        let pages = self
-            .pages()
+        let pages = Page::ALL
             .into_iter()
             // While searching, only the pages with something found.
             .filter(|page| !searching || shown.iter().any(|s| s.page() == *page))
@@ -678,7 +704,6 @@ impl SettingsWindow {
 
     fn content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let server = self.server(cx);
         let shown = self.shown(cx);
         let problem = cx.try_global::<FileProblem>().and_then(|p| p.0.clone());
         let heading =
@@ -712,7 +737,7 @@ impl SettingsWindow {
         if self.query.is_empty() {
             content = content.child(heading(self.page.name()));
             for setting in shown {
-                content = content.child(self.row(setting, &server, cx));
+                content = content.child(self.row(setting, cx));
             }
         } else if shown.is_empty() {
             content = content.child(
@@ -724,14 +749,14 @@ impl SettingsWindow {
             );
         } else {
             // The pages in order, each with what was found on it.
-            for page in self.pages() {
+            for page in Page::ALL {
                 let found: Vec<_> = shown.iter().filter(|s| s.page() == page).collect();
                 if found.is_empty() {
                     continue;
                 }
                 content = content.child(heading(page.name()));
                 for setting in found {
-                    content = content.child(self.row(*setting, &server, cx));
+                    content = content.child(self.row(*setting, cx));
                 }
             }
         }
@@ -824,10 +849,6 @@ fn updates_control(cx: &App) -> AnyElement {
 
 impl Render for SettingsWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Logged out meanwhile: the server's page is gone.
-        if !self.pages().contains(&self.page) {
-            self.page = Page::Appearance;
-        }
         div()
             .track_focus(&self.focus)
             // Escape closes it, as a floating window (it floats on tiling
@@ -860,10 +881,11 @@ mod tests {
     fn every_setting_is_on_a_page_and_found_by_its_title() {
         for setting in Setting::ALL {
             assert!(Page::ALL.contains(&setting.page()));
-            assert!(setting.matches(&setting.title().to_lowercase(), "chat.example.com"));
+            assert!(setting.matches(&setting.title().to_lowercase()));
         }
-        assert!(Setting::ServerLogo.matches("chat.example", "chat.example.com"));
-        assert!(Setting::TextSize.matches("appearance", ""));
-        assert!(!Setting::TextSize.matches("logo", ""));
+        assert!(Setting::ServerLogo.matches("appearance"));
+        assert!(Setting::TextSize.matches("appearance"));
+        assert!(!Setting::TextSize.matches("logo"));
+        assert!(Setting::Closing.matches("tray") || Setting::Closing.matches("dock"));
     }
 }

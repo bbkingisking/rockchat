@@ -52,6 +52,20 @@ pub enum Updates {
     Off,
 }
 
+/// What closing the main window does (Ctrl+W, Cmd+W; on macOS its close
+/// button too). The compositor's own close (Super+Shift+Q on sway) quits
+/// either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Closing {
+    /// rockchat goes on: to the tray on Linux (if there's one, and someone
+    /// is logged in; else it quits), hidden on macOS.
+    #[default]
+    KeepRunning,
+    /// rockchat quits.
+    Quit,
+}
+
 /// The text sizes on offer, in pixels; everything else is laid out from it.
 pub const FONT_SIZES: std::ops::RangeInclusive<u8> = 11..=20;
 
@@ -63,6 +77,7 @@ pub struct Settings {
     pub reduce_motion: ReduceMotion,
     pub vim_mode: bool,
     pub updates: Updates,
+    pub closing: Closing,
 }
 
 impl Default for Settings {
@@ -107,6 +122,8 @@ struct Changes {
     vim_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     updates: Option<Updates>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closing: Option<Closing>,
 }
 
 impl Changes {
@@ -120,6 +137,7 @@ impl Changes {
             reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
             vim_mode: changed(settings.vim_mode, DEFAULTS.vim_mode),
             updates: changed(settings.updates, DEFAULTS.updates),
+            closing: changed(settings.closing, DEFAULTS.closing),
         }
     }
 
@@ -130,6 +148,7 @@ impl Changes {
             reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
             vim_mode: self.vim_mode.unwrap_or(DEFAULTS.vim_mode),
             updates: self.updates.unwrap_or(DEFAULTS.updates),
+            closing: self.closing.unwrap_or(DEFAULTS.closing),
         }
         .checked()
     }
@@ -142,6 +161,7 @@ impl Changes {
             reduce_motion: self.reduce_motion?,
             vim_mode: self.vim_mode?,
             updates: self.updates?,
+            closing: self.closing?,
         })
     }
 }
@@ -442,5 +462,7 @@ mod tests {
         assert!(parse("appearance: purple\n").is_err());
         assert_eq!(parse("updates: quiet\n").unwrap().updates, Updates::Quiet);
         assert!(parse("updates: sometimes\n").is_err());
+        assert_eq!(parse("closing: quit\n").unwrap().closing, Closing::Quit);
+        assert!(parse("closing: hide\n").is_err());
     }
 }
