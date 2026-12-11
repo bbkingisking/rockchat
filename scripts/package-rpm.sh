@@ -1,12 +1,13 @@
 #!/bin/sh
 # Builds rockchat for this Linux machine and packages it as an RPM (Fedora and
-# the like): the binary, a .desktop entry, and the icon. The same stripped
+# the like): the binary, a .desktop entry, and the icon (see render-icons.sh).
+# The same stripped
 # binary is also put on its own in a .tar.gz, for other distributions.
 #
 #   scripts/package-rpm.sh
 #
-# Needs rpmbuild (dnf install rpm-build). The .rpm and the .tar.gz end up in
-# target/rpm/.
+# Needs rpmbuild and rsvg-convert (dnf install rpm-build librsvg2-tools).
+# The .rpm and the .tar.gz end up in target/rpm/.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -20,10 +21,10 @@ cargo build --release -p rockchat
 echo "==> packaging"
 rm -rf "$TOP"
 mkdir -p "$TOP/SOURCES" "$TOP/SPECS"
-cp target/release/rockchat "$TOP/SOURCES/rockchat"
+cp "${CARGO_TARGET_DIR:-target}/release/rockchat" "$TOP/SOURCES/rockchat"
 strip "$TOP/SOURCES/rockchat"
 cp crates/rockchat/linux/rockchat.desktop "$TOP/SOURCES/"
-cp crates/rockchat/assets/icon.svg "$TOP/SOURCES/rockchat.svg"
+scripts/render-icons.sh "$TOP/SOURCES"
 rpmbuild -bb \
     --define "_topdir $TOP" \
     --define "version $VERSION" \

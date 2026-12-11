@@ -108,6 +108,8 @@ mod tests {
             tag_name: tag.into(),
             html_url: "https://example.com/release".into(),
             assets: vec![
+                // First, so picking it by mistake would show.
+                asset("rockchat-0.2.0-icons.tar.gz"),
                 asset("rockchat-0.2.0.dmg"),
                 asset("rockchat-0.2.0-1.fc42.x86_64.rpm"),
                 asset("rockchat-0.2.0-linux-x86_64.tar.gz"),
@@ -125,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_this_computers_file_never_an_rpm() {
+    fn picks_this_computers_file_never_an_rpm_or_the_icons() {
         let assets = release("v0.2.0").assets;
         let name = |os, arch| asset_for(&assets, os, arch).map(|a| a.name.as_str());
         assert_eq!(name("macos", "aarch64"), Some("rockchat-0.2.0.dmg"));

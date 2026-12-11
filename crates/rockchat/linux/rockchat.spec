@@ -7,7 +7,6 @@ Summary:        A Rocket.Chat client
 License:        Proprietary
 Source0:        rockchat
 Source1:        rockchat.desktop
-Source2:        rockchat.svg
 
 %description
 A desktop client for Rocket.Chat servers.
@@ -19,7 +18,9 @@ A desktop client for Rocket.Chat servers.
 %install
 install -Dm755 %{SOURCE0} %{buildroot}%{_bindir}/rockchat
 install -Dm644 %{SOURCE1} %{buildroot}%{_datadir}/applications/rockchat.desktop
-install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/rockchat.svg
+# The icon, as SVG and PNGs (scripts/render-icons.sh drew them).
+mkdir -p %{buildroot}%{_datadir}/icons
+cp -r %{_sourcedir}/hicolor %{buildroot}%{_datadir}/icons/
 # Tells rockchat a package manager looks after it, so it doesn't update
 # itself (src/updates/install.rs looks for it, next to the binary's folder).
 # Its text is shown in rockchat's settings.
@@ -29,6 +30,6 @@ echo "Updates are managed by your package manager." > %{buildroot}%{_prefix}/lib
 %files
 %{_bindir}/rockchat
 %{_datadir}/applications/rockchat.desktop
-%{_datadir}/icons/hicolor/scalable/apps/rockchat.svg
+%{_datadir}/icons/hicolor/*/apps/rockchat.*
 %dir %{_prefix}/lib/rockchat
 %{_prefix}/lib/rockchat/package-manager

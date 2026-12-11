@@ -1,5 +1,6 @@
 # Builds rockchat's packages: a macOS .dmg (Apple silicon only), and for
-# Linux on x86_64 and 64-bit ARM a Fedora RPM plus the plain binary (.tar.gz).
+# Linux on x86_64 and 64-bit ARM a Fedora RPM plus the plain binary (.tar.gz),
+# and the Linux icons once, on their own (.tar.gz).
 # Run it by hand from the Actions tab (the packages are kept with the run), or
 # push a tag like v0.1.0 to also attach them to a GitHub release.
 #
@@ -95,6 +96,7 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False \
             git gcc gcc-c++ clang cmake make perl pkgconf-pkg-config rpm-build tar gzip \
+            librsvg2-tools \
             fontconfig-devel freetype-devel wayland-devel \
             libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel \
             openssl-devel vulkan-loader-devel alsa-lib-devel
@@ -116,10 +118,33 @@ jobs:
             target/rpm/*.tar.gz
           if-no-files-found: error
 
+  # The Linux icons on their own, for installing by hand next to the plain
+  # binary: the same for every architecture, so made once.
+  icons:
+    name: Icons
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the icon renderer
+        run: sudo apt-get install -y --no-install-recommends librsvg2-bin
+      # icons/hicolor/... as under ~/.local/share: by hand,
+      # `tar -xzf <it> -C ~/.local/share/`. Not named -linux-<arch>.tar.gz,
+      # which the updater takes for the binary.
+      - name: Package the icons
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rockchat/Cargo.toml | head -1)
+          scripts/render-icons.sh target/icons/icons
+          tar -czf "target/icons/rockchat-$version-icons.tar.gz" -C target/icons icons
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rockchat-icons
+          path: target/icons/*.tar.gz
+          if-no-files-found: error
+
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, linux]
+    needs: [macos, linux, icons]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
