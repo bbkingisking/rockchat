@@ -52,6 +52,11 @@ impl EventEmitter<LoggedOut> for Workspace {}
 /// Width of the room list.
 const SIDEBAR_WIDTH: Pixels = px(256.);
 
+/// How wide your menu is: as wide as your name's row in the bar at the
+/// bottom, which is the sidebar less its right border, the bar's padding
+/// (12 px a side), and the settings button (24 px) with its gap (8 px).
+const ME_MENU_WIDTH: Pixels = px(256. - 1. - 2. * 12. - 24. - 8.);
+
 /// Height of the bars along the top of the room list and the open room,
 /// so their dividing lines meet.
 pub const TOP_BAR_HEIGHT: Pixels = px(54.);
@@ -1961,8 +1966,9 @@ impl Workspace {
     }
 
     /// The bottom of the sidebar, mirroring the server's bar on top: you,
-    /// as a row like the rooms', your @ green while you're online. Clicking
-    /// it opens your menu.
+    /// as a row like the rooms', your @ green while you're online, and a
+    /// settings button, as the server's name has the finder's. Clicking you
+    /// opens your menu (status, logging out), as wide as you.
     fn me_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let online = self.my_status == Some(UserStatus::Online);
@@ -1982,7 +1988,7 @@ impl Workspace {
                 return menu;
             };
             let current = workspace.read(cx).my_status;
-            let mut menu = menu.label("Status");
+            let mut menu = menu.min_w(ME_MENU_WIDTH).label("Status");
             for (status, name) in STATUSES {
                 let workspace = workspace.downgrade();
                 menu = menu.item(
@@ -1997,7 +2003,6 @@ impl Workspace {
             }
             let log_out = workspace.downgrade();
             menu.separator()
-                .item(PopupMenuItem::new("Settings…").on_click(|_, _, cx| open_settings(cx)))
                 .item(
                     PopupMenuItem::new("Log out")
                         .danger()
@@ -2021,7 +2026,26 @@ impl Workspace {
             .border_r_1()
             .border_t_1()
             .border_color(theme.sidebar_border)
-            .child(me)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(me))
+                    .child(
+                        Button::new("open-settings")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Settings).text_color(theme.muted_foreground))
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "Settings (⌘,)"
+                            } else {
+                                "Settings (Ctrl+,)"
+                            })
+                            .on_click(|_, _, cx| open_settings(cx)),
+                    ),
+            )
             // "Reconnecting…", "Logging out…" and such, under you.
             .children(
                 self.live_status()
