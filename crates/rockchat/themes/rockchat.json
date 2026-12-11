@@ -1,9 +1,9 @@
 {
-  "name": "Cinny",
-  "author": "rockchat, after Cinny's colours (https://github.com/cinnyapp/cinny, src/colors.css.ts)",
+  "name": "rockchat",
+  "author": "rockchat; base palette from Cinny's (https://github.com/cinnyapp/cinny, src/colors.css.ts)",
   "themes": [
     {
-      "name": "Cinny Light",
+      "name": "rockchat Light",
       "mode": "light",
       "font.size": 14,
       "font.family": ".SystemUIFont",
@@ -109,7 +109,7 @@
       }
     },
     {
-      "name": "Cinny Dark",
+      "name": "rockchat Dark",
       "mode": "dark",
       "font.size": 14,
       "font.family": ".SystemUIFont",

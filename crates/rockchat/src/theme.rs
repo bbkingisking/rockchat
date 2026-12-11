@@ -1,5 +1,5 @@
-//! rockchat's look: a light and a dark theme after Cinny's colours, in
-//! `themes/cinny.json`, in the OS's own interface font (`.SystemUIFont`,
+//! rockchat's look: a light and a dark theme on Cinny's palette, in
+//! `themes/rockchat.json`, in the OS's own interface font (`.SystemUIFont`,
 //! GPUI's name for it: San Francisco on macOS). Which theme shows, and the
 //! text size, are settings (`settings.rs`).
 //!
@@ -14,7 +14,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeSet};
 use gpui_kit::{App, Hsla, rgb, white};
 use rocketchat_api::user::UserStatus;
 
-const THEMES: &str = include_str!("../themes/cinny.json");
+const THEMES: &str = include_str!("../themes/rockchat.json");
 
 /// The colour of someone's @ for their status: green online, yellow away,
 /// red busy. `None` offline: the @ keeps the colour of the text around it.
