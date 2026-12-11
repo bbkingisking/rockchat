@@ -60,6 +60,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| in_front(cx, |window| window.minimize_window()));
     cx.on_action(|_: &Zoom, cx| in_front(cx, |window| window.zoom_window()));
     cx.on_action(|_: &CloseWindow, cx| {
+        // The main window: `close_main`, as for its close button.
         // The main window, as the `closing` setting says: keep running
         // (hides the app on macOS; on Linux closes to the tray, if one's
         // shown and someone's logged in, else quits) or quit.
@@ -67,28 +68,8 @@ pub fn install(cx: &mut App) {
         if let Some(main) = main
             && cx.active_window() == Some(main)
         {
-            if crate::settings::Settings::get(cx).closing == crate::settings::Closing::Quit {
-                log::debug!("closing the main window: quitting, as set");
-                cx.quit();
-                return;
-            }
-            if cfg!(target_os = "macos") {
-                log::debug!("Cmd+W on the main window: hiding the app, still running");
-                cx.hide();
-                return;
-            }
-            #[cfg(target_os = "linux")]
-            if crate::tray::shown(cx)
-                && let Some(handoff) = crate::workspace::for_tray(cx)
-            {
-                crate::tray::hide(handoff, cx);
-                cx.defer(move |cx| {
-                    _ = cx.update_window(main, |_, window, _| window.remove_window());
-                });
-                return;
-            }
-            log::debug!("Ctrl+W on the main window: quitting");
-            cx.quit();
+            log::debug!("Ctrl+W (Cmd+W) on the main window");
+            close_main(main, cx);
             return;
         }
         log::debug!("closing the window in front");
@@ -173,6 +154,38 @@ fn in_front(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
             log::warn!("couldn't reach the window in front: {error}");
         }
     });
+}
+
+/// Closes the main window as the `closing` setting says: keep running
+/// (hides the app on macOS; on Linux closes to the tray, if one's shown and
+/// someone's logged in, else quits) or quit. For Ctrl+W (Cmd+W) and the
+/// window's own close (its button, or the compositor's: Super+Shift+Q on
+/// sway) alike. Quitting is Ctrl+Q (Cmd+Q) or the tray's Quit.
+pub fn close_main(main: AnyWindowHandle, cx: &mut App) {
+    if crate::settings::Settings::get(cx).closing == crate::settings::Closing::Quit {
+        log::debug!("closing the main window: quitting, as set");
+        cx.quit();
+        return;
+    }
+    if cfg!(target_os = "macos") {
+        log::debug!("closing the main window: hiding the app, still running");
+        cx.hide();
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if crate::tray::shown(cx)
+        && let Some(handoff) = crate::workspace::for_tray(cx)
+    {
+        crate::tray::hide(handoff, cx);
+        cx.defer(move |cx| {
+            _ = cx.update_window(main, |_, window, _| window.remove_window());
+        });
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = main;
+    log::debug!("closing the main window: no tray to go to, quitting");
+    cx.quit();
 }
 
 #[cfg(test)]
