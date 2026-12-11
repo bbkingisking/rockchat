@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use reqwest::{RequestBuilder, Response};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
 use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
@@ -331,10 +331,29 @@ impl Session {
 
     /// Sends a message, Markdown and all. Returns it as the server stored it.
     pub async fn send(&self, room_id: &str, text: &str) -> Result<Message, Error> {
+        self.send_message(json!({ "rid": room_id, "msg": text }))
+            .await
+    }
+
+    /// Like [`Session::send`], but the message gets the ID `id`, made with
+    /// [`crate::message::new_id`]. Knowing it in advance, a client can show
+    /// the message before the server has it, and recognise the server's copy
+    /// (from this reply or from realtime) when it comes.
+    pub async fn send_with_id(
+        &self,
+        room_id: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<Message, Error> {
+        self.send_message(json!({ "_id": id, "rid": room_id, "msg": text }))
+            .await
+    }
+
+    async fn send_message(&self, message: Value) -> Result<Message, Error> {
         let request = self
             .client
             .post("/api/v1/chat.sendMessage")
-            .json(&json!({ "message": { "rid": room_id, "msg": text } }));
+            .json(&json!({ "message": message }));
         let response: MessageResponse = send(self.authenticate(request)).await?;
         Ok(response.message)
     }

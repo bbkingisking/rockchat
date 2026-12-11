@@ -146,6 +146,13 @@ impl World {
     }
 
     /// A fresh ID in Rocket.Chat's style: 17 letters and digits.
+    /// Whether any room has a message with this ID.
+    pub fn has_message(&self, id: &str) -> bool {
+        self.rooms
+            .iter()
+            .any(|room| room.messages.iter().any(|message| message.id == id))
+    }
+
     pub fn new_id(&mut self) -> String {
         self.next_id += 1;
         id_from(self.next_id)
@@ -240,9 +247,13 @@ impl World {
         true
     }
 
-    /// Adds our message to a room; returns its index there.
-    pub fn send(&mut self, room_id: &str, text: &str) -> Option<usize> {
+    /// We send `text` (as the message `id`, if the client chose one) to a
+    /// room; returns its index there.
+    pub fn send(&mut self, room_id: &str, id: Option<&str>, text: &str) -> Option<usize> {
         let index = self.add_message(room_id, 0, text)?;
+        if let Some(id) = id {
+            self.room_mut(room_id)?.messages[index].id = id.to_owned();
+        }
         // Sending marks the room read, as the real server does.
         self.mark_read(room_id);
         Some(index)

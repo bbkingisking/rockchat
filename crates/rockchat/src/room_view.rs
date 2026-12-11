@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -21,7 +21,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rocketchat_api::attachment::{Attachment, FileMessage};
-use rocketchat_api::message::Message;
+use rocketchat_api::message::{self, Message};
 use rocketchat_api::room::RoomKind;
 use rocketchat_api::{Realtime, Session};
 
@@ -42,6 +42,7 @@ use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
 use crate::uploads::{self, Pending};
 use crate::workspace::{TOP_BAR_HEIGHT, kind_icon};
+use serde_json::json;
 
 actions!(
     room_view,
@@ -88,6 +89,9 @@ const BUBBLE_MAX_WIDTH: Pixels = px(600.);
 const SEEK_PAGES: usize = 40;
 /// The most replies fetched for one thread.
 const THREAD_PAGE: usize = 100;
+/// How long a message of yours goes unanswered before it says "Sending…":
+/// long enough that a quick server never makes it flash.
+const SENDING_AFTER: Duration = Duration::from_secs(1);
 /// How long a message jumped to stays outlined.
 const FLASH: Duration = Duration::from_millis(1200);
 /// A sideways swipe on a bubble: how far it goes before it counts as one,
@@ -171,7 +175,8 @@ enum Following {
     Failed(SharedString),
 }
 
-/// The message being sent from the composer, if any.
+/// Files or an edit being sent from the composer, if any. (Text goes
+/// through [`Outgoing`] instead.)
 enum Outbox {
     Idle,
     /// One at a time keeps messages in the order they were written.
@@ -180,6 +185,38 @@ enum Outbox {
     },
     /// The text went back into the composer; this says why.
     Failed(SharedString),
+}
+
+/// A message you wrote that the server doesn't have yet. It's in the list
+/// at once, under an ID made here; the server keeps that ID, so its copy
+/// (from the reply or realtime) simply replaces this one. Never stored.
+struct Outgoing {
+    /// As shown until the server's copy comes.
+    message: Message,
+    /// What goes to the server: the text, after any quote's link.
+    text: String,
+    /// When it was written, or last retried.
+    since: Instant,
+    state: Sending,
+}
+
+#[derive(Clone, PartialEq)]
+enum Sending {
+    /// Behind others, sent one at a time to keep them in order.
+    Waiting,
+    Sent,
+    /// The server refused it, or couldn't be reached. Stays until retried
+    /// or deleted.
+    Failed,
+}
+
+/// What a message of yours on its way says beside it, if anything.
+#[derive(Clone, Copy, PartialEq)]
+enum OutStatus {
+    /// Just sent: nothing yet, so a quick server never makes it flash.
+    Quiet,
+    Sending,
+    Failed,
 }
 
 /// Telling the server the user has seen everything in the room.
@@ -240,6 +277,10 @@ pub struct RoomView {
     /// Files to send with the next message, shown above the composer.
     pending: Vec<Pending>,
     outbox: Outbox,
+    /// Messages you wrote that the server doesn't have yet, oldest first.
+    outgoing: Vec<Outgoing>,
+    /// Sending the first of `outgoing` that's waiting.
+    _sender: Option<Task<()>>,
     _composer_events: Subscription,
     _window_activation: Subscription,
     /// Bringing what's shown up to date (after opening from the cache, or
@@ -422,6 +463,8 @@ impl RoomView {
             composer,
             pending: Vec::new(),
             outbox: Outbox::Idle,
+            outgoing: Vec::new(),
+            _sender: None,
             _composer_events,
             _window_activation,
             _catch_up: None,
@@ -488,8 +531,9 @@ impl RoomView {
         }
     }
 
-    /// Sends what's in the composer, and empties it. If sending fails, the
-    /// text goes back in (unless something new was typed meanwhile).
+    /// Sends what's in the composer, and empties it. Text shows in the room
+    /// at once and goes in turn (see [`Outgoing`]); files go as before: if
+    /// they fail, they and the text go back above the composer.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Outbox::Sending { .. } = self.outbox {
             return;
@@ -515,36 +559,190 @@ impl RoomView {
             return self.send_files(text, quote, reply, files, window, cx);
         }
 
+        // Shown now, sent in turn.
+        let text = format!("{}{text}", quote.unwrap_or_default());
+        let message = draft_message(
+            message::new_id(),
+            self.room.id(),
+            &self.my_id,
+            &self.my_username,
+            &text,
+            reply.as_ref(),
+        );
+        log::debug!(
+            "room {}: message {} written, queued ({} before it)",
+            self.room.name(),
+            message.id,
+            self.outgoing.len()
+        );
+        self.remind(message.id.clone(), cx);
+        self.apply(message.clone());
+        self.outgoing.push(Outgoing {
+            message,
+            text,
+            since: Instant::now(),
+            state: Sending::Waiting,
+        });
+        self.outbox = Outbox::Idle;
+        self.send_next(cx);
+        cx.notify();
+    }
+
+    /// Sends the first message that's waiting, unless one is on its way.
+    /// One at a time: they arrive in the order they were written.
+    fn send_next(&mut self, cx: &mut Context<Self>) {
+        if self._sender.is_some() {
+            return;
+        }
+        let Some(next) = self
+            .outgoing
+            .iter_mut()
+            .find(|outgoing| outgoing.state == Sending::Waiting)
+        else {
+            return;
+        };
+        next.state = Sending::Sent;
+        let id = next.message.id.clone();
+        let text = next.text.clone();
+        log::debug!("room {}: sending message {id}", self.room.name());
         let session = self.session.clone();
         let room_id = self.room.id().to_owned();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let sent = format!("{}{text}", quote.unwrap_or_default());
+        self._sender = Some(cx.spawn(async move |this, cx| {
+            let sending = id.clone();
             let result =
-                tokio_bridge::run(async move { session.send(&room_id, &sent).await }).await;
-
-            _ = this.update_in(cx, |this, window, cx| {
+                tokio_bridge::run(
+                    async move { session.send_with_id(&room_id, &sending, &text).await },
+                )
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this._sender = None;
                 match result {
                     Ok(message) => {
-                        this.outbox = Outbox::Idle;
+                        log::debug!("room {}: message {id} sent", this.room.name());
                         // Realtime brings it too; whichever is second replaces the first.
-                        this.on_message(message, window, cx);
+                        this.take_in(vec![message]);
+                        this.want_avatars(cx);
                     }
                     Err(error) => {
-                        this.outbox = Outbox::Failed(format!("Couldn't send: {error}").into());
-                        if this.composer.read(cx).value().is_empty() {
-                            this.composer
-                                .update(cx, |composer, cx| composer.set_value(text, window, cx));
+                        log::warn!("room {}: message {id} not sent: {error}", this.room.name());
+                        if let Some(outgoing) =
+                            this.outgoing.iter_mut().find(|o| o.message.id == id)
+                        {
+                            outgoing.state = Sending::Failed;
                         }
-                        if this.replying.is_none() {
-                            this.replying = reply;
-                        }
+                        this.remeasure_message(&id);
                     }
                 }
+                this.send_next(cx);
                 cx.notify();
             });
-        });
-        self.outbox = Outbox::Sending { _task: task };
+        }));
+    }
+
+    /// Redraws a message of yours once it's waited long enough to say
+    /// "Sending…", if it's still on its way.
+    fn remind(&self, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SENDING_AFTER).await;
+            _ = this.update(cx, |this, cx| {
+                if this.outgoing.iter().any(|o| o.message.id == id) {
+                    log::debug!("room {}: message {id} still sending", this.room.name());
+                    this.remeasure_message(&id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// "Retry" on a message that wasn't sent: it goes again, at the end.
+    fn retry_outgoing(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .outgoing
+            .iter()
+            .position(|o| o.message.id == id && o.state == Sending::Failed)
+        else {
+            return;
+        };
+        log::debug!("room {}: retrying message {id}", self.room.name());
+        let mut outgoing = self.outgoing.remove(index);
+        self.remove_shown(id);
+        outgoing.message.sent_at = Timestamp::now();
+        outgoing.since = Instant::now();
+        outgoing.state = Sending::Waiting;
+        self.apply(outgoing.message.clone());
+        self.outgoing.push(outgoing);
+        self.remind(id.to_owned(), cx);
+        self.send_next(cx);
         cx.notify();
+    }
+
+    /// "Delete" on a message that wasn't sent: it's dropped.
+    fn discard_outgoing(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.outgoing.len();
+        self.outgoing
+            .retain(|o| !(o.message.id == id && o.state == Sending::Failed));
+        if self.outgoing.len() < before {
+            log::debug!("room {}: unsent message {id} deleted", self.room.name());
+            self.remove_shown(id);
+            cx.notify();
+        }
+    }
+
+    /// Whether this is a message of yours the server doesn't have yet.
+    fn is_outgoing(&self, id: &str) -> bool {
+        self.outgoing.iter().any(|o| o.message.id == id)
+    }
+
+    /// What each message on its way says beside it, by ID.
+    fn out_statuses(&self) -> HashMap<String, OutStatus> {
+        self.outgoing
+            .iter()
+            .map(|o| {
+                let status = match o.state {
+                    Sending::Failed => OutStatus::Failed,
+                    _ if o.since.elapsed() >= SENDING_AFTER => OutStatus::Sending,
+                    _ => OutStatus::Quiet,
+                };
+                (o.message.id.clone(), status)
+            })
+            .collect()
+    }
+
+    /// Puts messages on their way into the list, if it lost them (a fresh
+    /// load replaces everything).
+    fn show_outgoing(&mut self) {
+        let missing: Vec<Message> = self
+            .outgoing
+            .iter()
+            .filter(|o| !self.has_message(&o.message.id))
+            .map(|o| o.message.clone())
+            .collect();
+        for message in missing {
+            self.apply(message);
+        }
+    }
+
+    /// Takes a message out of the list, not the cache.
+    fn remove_shown(&mut self, id: &str) {
+        let Messages::Loaded { messages, .. } = &mut self.messages else {
+            return;
+        };
+        if let Some(index) = messages.iter().rposition(|m| m.id == id) {
+            Rc::make_mut(messages).remove(index);
+            self.list.splice(index + 1..index + 2, 0);
+            self.list.remeasure_items(index + 1..index + 2);
+        }
+    }
+
+    /// A message's row changed size, maybe.
+    fn remeasure_message(&mut self, id: &str) {
+        if let Some(index) = self
+            .loaded()
+            .and_then(|messages| messages.iter().rposition(|m| m.id == id))
+        {
+            self.list.remeasure_items(index + 1..index + 2);
+        }
     }
 
     /// The box at the bottom: floats on the room, a step lighter, like Cinny's.
@@ -1005,6 +1203,12 @@ impl RoomView {
     /// and the cache decides whether it keeps them.
     fn take_in(&mut self, mut messages: Vec<Message>) {
         self.cache.merge(self.room.id(), &messages);
+        // Ours, arrived: no longer on its way (even one that seemed to fail).
+        if !self.outgoing.is_empty() {
+            let arrived: HashSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+            self.outgoing
+                .retain(|o| !arrived.contains(o.message.id.as_str()));
+        }
         let Messages::Loaded {
             messages: loaded, ..
         } = &self.messages
@@ -1106,6 +1310,10 @@ impl RoomView {
     /// Starts a reply to `message`: the composer says so, and what's sent
     /// next quotes it. Replying to another message instead replaces it.
     pub fn reply_to(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        // The server doesn't have it yet: nothing to link to.
+        if self.is_outgoing(&message.id) {
+            return;
+        }
         log::debug!("room {}: replying to a message", self.room.name());
         self.cancel_edit(window, cx);
         self.replying = Some(Quoting {
@@ -1156,7 +1364,10 @@ impl RoomView {
     /// Starts editing one of your messages: its text in the composer (what
     /// was being written there comes back after), the message above it.
     pub fn edit(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
-        if message.author.id != self.my_id || message.system.is_some() {
+        if message.author.id != self.my_id
+            || message.system.is_some()
+            || self.is_outgoing(&message.id)
+        {
             return;
         }
         log::debug!("room {}: editing a message", self.room.name());
@@ -1213,6 +1424,9 @@ impl RoomView {
         }) else {
             return false;
         };
+        if self.is_outgoing(&message.id) {
+            return false;
+        }
         self.edit(message, window, cx);
         true
     }
@@ -1275,7 +1489,10 @@ impl RoomView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if message.author.id != self.my_id || message.system.is_some() {
+        if message.author.id != self.my_id
+            || message.system.is_some()
+            || self.is_outgoing(&message.id)
+        {
             return;
         }
         let this = cx.entity().downgrade();
@@ -1355,6 +1572,10 @@ impl RoomView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The server doesn't have it yet.
+        if self.is_outgoing(&message_id) {
+            return;
+        }
         let name = format!(":{emoji}:");
         let Some(mut message) = self
             .loaded()
@@ -2140,6 +2361,7 @@ impl RoomView {
                 };
                 // Those the history already had are simply replaced.
                 this.take_in(early);
+                this.show_outgoing();
                 this.want_avatars(cx);
                 this.seek(None, cx);
                 cx.notify();
@@ -2268,6 +2490,7 @@ impl RoomView {
         let my_id = self.my_id.clone();
         let my_username = self.my_username.clone();
         let option_held = self.option_held;
+        let outgoing = Rc::new(self.out_statuses());
         // Display names for reactions' usernames, if anything has reactions.
         let people: Rc<HashMap<String, String>> =
             Rc::new(if messages.iter().any(|m| !m.reactions.is_empty()) {
@@ -2302,8 +2525,12 @@ impl RoomView {
                     let answers = message.thread_id.as_deref().map(|parent_id| {
                         parent_quote(&messages, parent_id, overrides.read(cx), this.clone(), cx)
                     });
+                    // Yours, on its way: nothing to do with it yet but
+                    // retry or delete it, if it wasn't sent.
+                    let out = outgoing.get(&message.id).copied();
+                    let status = out.and_then(|out| out_status(out, &message.id, this.clone(), cx));
                     // Anything someone wrote can be answered; events can't.
-                    let can_reply = message.system.is_none();
+                    let can_reply = message.system.is_none() && out.is_none();
                     let offset = swiping
                         .as_ref()
                         .filter(|(id, _)| *id == message.id)
@@ -2317,10 +2544,11 @@ impl RoomView {
                         cx,
                     );
                     // Only events can't be reacted to.
-                    let quick = (option_held && message.system.is_none())
+                    let quick = (option_held && can_reply)
                         .then(|| reactions::quick_bar(message, &my_username, this.clone(), cx));
                     let row = bubble_row(
                         message,
+                        status,
                         answers,
                         reacted,
                         quick,
@@ -2741,6 +2969,7 @@ fn parent_quote(
 #[allow(clippy::too_many_arguments)]
 fn bubble_row(
     message: &Message,
+    status: Option<AnyElement>,
     answers: Option<AnyElement>,
     reactions: Option<AnyElement>,
     quick: Option<AnyElement>,
@@ -2776,14 +3005,18 @@ fn bubble_row(
     // Shown on hover only, beside the bubble at its foot. Hidden by opacity,
     // not colour: a text's colour is fixed when it's laid out, before GPUI
     // knows what the mouse is over; opacity is applied as it's drawn.
-    let time = div()
-        .flex_none()
-        .pb_1()
-        .text_xs()
-        .text_color(muted)
-        .opacity(0.)
-        .group_hover("message", |time| time.opacity(1.))
-        .child(sent.strftime("%H:%M").to_string());
+    // A message of yours on its way says so there instead, always.
+    let time = match status {
+        Some(status) => div().flex_none().pb_1().text_xs().child(status),
+        None => div()
+            .flex_none()
+            .pb_1()
+            .text_xs()
+            .text_color(muted)
+            .opacity(0.)
+            .group_hover("message", |time| time.opacity(1.))
+            .child(sent.strftime("%H:%M").to_string()),
+    };
     // Holding ⌥ Option: the reaction bar, past the time, over the empty side
     // of the row (never moving anything), on the message under the mouse.
     let time = div()
@@ -3022,6 +3255,83 @@ fn bubble_row(
         .child(row)
         .children(reactions)
         .into_any_element()
+}
+
+/// Your message as it'll look, before the server has it: by you, now, under
+/// the ID it'll be sent with. Its formatting comes with the server's copy;
+/// a quote is made here from the message quoted.
+fn draft_message(
+    id: String,
+    room_id: &str,
+    my_id: &str,
+    my_username: &str,
+    text: &str,
+    quoting: Option<&Quoting>,
+) -> Message {
+    let quote = quoting.map(|quoting| {
+        json!({
+            "author_name": timeline::author_name(&quoting.message),
+            "text": quoting.message.text,
+            "message_link": quoting.link,
+        })
+    });
+    let draft = json!({
+        "_id": id,
+        "rid": room_id,
+        "msg": text,
+        "ts": Timestamp::now().to_string(),
+        "u": { "_id": my_id, "username": my_username },
+        "attachments": quote.into_iter().collect::<Vec<_>>(),
+    });
+    // Always reads: the test below checks it.
+    serde_json::from_value(draft).expect("a draft message reads as one")
+}
+
+/// Beside a message of yours on its way: "Sending…" once it's taken a
+/// while, or "Not sent" with Retry and Delete.
+fn out_status(
+    status: OutStatus,
+    id: &str,
+    this: WeakEntity<RoomView>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let theme = cx.theme();
+    match status {
+        OutStatus::Quiet => None,
+        OutStatus::Sending => Some(
+            div()
+                .text_color(theme.muted_foreground)
+                .child("Sending…")
+                .into_any_element(),
+        ),
+        OutStatus::Failed => {
+            let action =
+                |label: &'static str, on: fn(&mut RoomView, &str, &mut Context<RoomView>)| {
+                    let this = this.clone();
+                    let id = id.to_owned();
+                    div()
+                        .id(SharedString::from(format!("{label}-{id}")))
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .hover(|link| link.underline())
+                        .child(label)
+                        .on_click(move |_, _, cx| {
+                            _ = this.update(cx, |this, cx| on(this, &id, cx));
+                        })
+                };
+            Some(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().text_color(theme.danger).child("Not sent"))
+                    .child(action("Retry", |this, id, cx| this.retry_outgoing(id, cx)))
+                    .child(action("Delete", |this, id, cx| {
+                        this.discard_outgoing(id, cx)
+                    }))
+                    .into_any_element(),
+            )
+        }
+    }
 }
 
 /// Which side of a bubble its tail sticks out of.
@@ -3312,5 +3622,45 @@ fn to_my_side(element: AnyElement, mine: bool) -> AnyElement {
             .into_any_element()
     } else {
         element
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Quoting, draft_message};
+    use rocketchat_api::attachment::Attachment;
+    use rocketchat_api::message::Message;
+    use serde_json::json;
+
+    #[test]
+    fn draft_message_reads_with_its_quote() {
+        let quoted: Message = serde_json::from_value(json!({
+            "_id": "q1",
+            "rid": "r1",
+            "msg": "the original",
+            "ts": "2026-12-11T10:00:00Z",
+            "u": { "_id": "u2", "username": "ana", "name": "Ana" },
+        }))
+        .unwrap();
+        let link = "[ ](https://chat/direct/r1?msg=q1) ".to_owned();
+        let quoting = Quoting {
+            message: quoted,
+            link: link.clone(),
+            forwarded: false,
+        };
+        let text = format!("{link}my answer");
+        let draft = draft_message("abc".into(), "r1", "u1", "me", &text, Some(&quoting));
+        assert_eq!(draft.id, "abc");
+        assert_eq!(draft.author.id, "u1");
+        assert_eq!(draft.shown_text(), "my answer");
+        let Some(Attachment::Quote(quote)) = draft.attachments().into_iter().next() else {
+            panic!("no quote");
+        };
+        assert_eq!(quote.text, "the original");
+        assert_eq!(quote.author.as_deref(), Some("Ana"));
+
+        let plain = draft_message("def".into(), "r1", "u1", "me", "hi", None);
+        assert_eq!(plain.text, "hi");
+        assert!(plain.attachments().is_empty());
     }
 }

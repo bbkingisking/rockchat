@@ -30,7 +30,7 @@ use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::markup;
-use rocketchat_api::message::Message;
+use rocketchat_api::message::{self, Message};
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
 use rocketchat_api::user::UserStatus;
@@ -541,6 +541,7 @@ async fn check_writes(session: &Session, username: &str) {
     }
     print_latest(session, &room, &sent.id, "history after edit").await;
     check_reactions(session, &room, &sent.id, username).await;
+    check_send_with_id(session, &room).await;
 
     // A reply: a label-less link to the message before the text, which
     // the server should turn into a quote of it.
@@ -605,6 +606,37 @@ async fn check_writes(session: &Session, username: &str) {
 /// Reacts to the probe's message and takes it back, printing what the
 /// history says each time: names with and without colons, setting what's
 /// already set, and whether a plain emoji character is taken.
+/// Sends with an ID of our own making: the server should keep it. Then
+/// sends again with the same ID, to see how a retry of a message that did
+/// arrive is answered. Deletes what it sent.
+async fn check_send_with_id(session: &Session, room: &Room) {
+    let id = message::new_id();
+    match session
+        .send_with_id(&room.id, &id, "rockchat probe own-id test")
+        .await
+    {
+        Ok(sent) if sent.id == id => println!("send with own ID → kept ({id})"),
+        Ok(sent) => println!("send with own ID → NOT kept: asked {id}, got {}", sent.id),
+        Err(error) => {
+            println!("send with own ID → {}", describe(&error));
+            return;
+        }
+    }
+    match session
+        .send_with_id(&room.id, &id, "rockchat probe own-id test (again)")
+        .await
+    {
+        Ok(again) => println!(
+            "send again, same ID → accepted: id {}, text {:?}",
+            again.id, again.text
+        ),
+        Err(error) => println!("send again, same ID → {}", describe(&error)),
+    }
+    if let Err(error) = session.delete(&room.id, &id).await {
+        println!("delete own-ID message → {}", describe(&error));
+    }
+}
+
 async fn check_reactions(session: &Session, room: &Room, message_id: &str, username: &str) {
     let show = |label: &'static str| async move {
         match session.history(&room.id, room.kind, 5, None).await {

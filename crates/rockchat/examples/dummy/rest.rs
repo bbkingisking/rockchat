@@ -457,10 +457,22 @@ async fn send_message(
     with_auth(&world, &headers, |world| {
         let room_id = body["message"]["rid"].as_str().unwrap_or_default();
         let text = body["message"]["msg"].as_str().unwrap_or_default();
+        // The client may choose the ID, as the real server allows.
+        let id = body["message"]["_id"].as_str();
         if !world.memberships.contains_key(room_id) {
             return error(StatusCode::BAD_REQUEST, "error-not-allowed", "Not allowed");
         }
-        let Some(index) = world.send(room_id, text) else {
+        if let Some(id) = id
+            && world.has_message(id)
+        {
+            // What the real server was seen to answer to an ID it already has.
+            let body = json!({
+                "success": false,
+                "error": "Cannot read properties of undefined (reading 'starred')",
+            });
+            return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+        }
+        let Some(index) = world.send(room_id, id, text) else {
             return bad_request("No such room.");
         };
         world.message_changed(room_id, index);
@@ -664,7 +676,7 @@ async fn confirm_media(
             return error(StatusCode::BAD_REQUEST, "invalid-file", "Invalid file");
         }
         let text = body["msg"].as_str().unwrap_or_default();
-        let Some(index) = world.send(&room_id, text) else {
+        let Some(index) = world.send(&room_id, None, text) else {
             return bad_request("No such room.");
         };
         // A description is ignored, as the real server was seen to.

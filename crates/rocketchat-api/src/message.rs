@@ -232,6 +232,24 @@ pub fn without_quote_links(text: &str) -> &str {
     }
 }
 
+/// A new random message ID, in the server's own style (17 characters from
+/// an alphabet without look-alikes), for [`crate::Session::send_with_id`].
+pub fn new_id() -> String {
+    const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut bytes = [0u8; 17];
+    // Only fails if the OS has no randomness at all; the time will do then.
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = Timestamp::now().as_nanosecond().to_le_bytes();
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = nanos[i % nanos.len()].wrapping_add(i as u8);
+        }
+    }
+    bytes
+        .iter()
+        .map(|byte| ALPHABET[*byte as usize % ALPHABET.len()] as char)
+        .collect()
+}
+
 /// The body of `chat.sendMessage` and `chat.update`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct MessageResponse {
