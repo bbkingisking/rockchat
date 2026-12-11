@@ -956,13 +956,14 @@ fn demo_conversation(world: &mut World) {
         (
             today(12) + SignedDuration::from_secs(135),
             her,
-            "But seriously: when you only _sometimes_ need a new `String`, like in\n\
+            "But seriously: when you only _sometimes_ need a new `String`.\n\
              ```rs\n\
-             fn with_slash(s: &str) -> Cow<str> {\n\
-             \x20   match s.ends_with('/') {\n\
-             \x20       true => Cow::Borrowed(s),\n\
-             \x20       false => Cow::Owned(format!(\"{s}/\")),\n\
-             \x20   }\n\
+             let text = String::from_utf8_lossy(&bytes);\n\
+             match text {\n\
+             \x20   // Valid UTF-8: borrowed from `bytes`, nothing copied.\n\
+             \x20   Cow::Borrowed(_) => {}\n\
+             \x20   // Not: a new String, with � for the bad bytes.\n\
+             \x20   Cow::Owned(_) => {}\n\
              }\n\
              ```",
             vec![],
