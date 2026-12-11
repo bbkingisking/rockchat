@@ -761,7 +761,10 @@ async fn check_thumbnail(session: &Session, room: &Room) {
                 image.height,
                 image.original.is_some(),
             );
-            for (what, url) in [("shown", image.file.url.as_str()), ("whole", image.full_url())] {
+            for (what, url) in [
+                ("shown", image.file.url.as_str()),
+                ("whole", image.full_url()),
+            ] {
                 match session.download(url).await {
                     Ok(download) => println!(
                         "  {what} picture → {} bytes, same as sent: {}",
@@ -787,7 +790,11 @@ fn grey_png(width: u32, height: u32) -> Vec<u8> {
         for &byte in bytes {
             crc ^= u32::from(byte);
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
