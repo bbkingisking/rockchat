@@ -13,6 +13,7 @@
 //! rooms becomes a short queue of small requests, not a flood. Failing is
 //! fine: the room fetches what it needs when opened, as it always did.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -42,6 +43,10 @@ pub struct Prefetch {
     waiting: VecDeque<(String, RoomKind)>,
     /// The work on the room being readied.
     running: Option<Task<()>>,
+    /// The room open in the workspace, if any: it keeps its own copy up to
+    /// date, so it's left alone. Shared with the work under way, which
+    /// checks it before writing what it fetched.
+    open: Rc<RefCell<Option<String>>>,
 }
 
 impl Prefetch {
@@ -60,7 +65,15 @@ impl Prefetch {
             emoji,
             waiting: VecDeque::new(),
             running: None,
+            open: Rc::default(),
         }
+    }
+
+    /// The room now open: it's taken off the queue, and work on it under
+    /// way writes nothing (the room may have stored newer than it found).
+    pub fn opened(&mut self, room_id: &str) {
+        self.waiting.retain(|(id, _)| id != room_id);
+        *self.open.borrow_mut() = Some(room_id.to_owned());
     }
 
     /// Asks for a room to be readied. A room already waiting keeps its place;
@@ -84,8 +97,9 @@ impl Prefetch {
         };
         let session = self.session.clone();
         let cache = self.cache.clone();
+        let open = self.open.clone();
         self.running = Some(cx.spawn(async move |this, cx| {
-            let stored = ready(session, &cache, &room_id, kind).await;
+            let stored = ready(session, &cache, &open, &room_id, kind).await;
             _ = this.update(cx, |this, cx| {
                 if !stored.is_empty() {
                     log::debug!(
@@ -110,18 +124,27 @@ impl Prefetch {
 /// Brings a room's stored copy up to date: what changed since its last sync,
 /// or, with nothing stored, its latest page. Returns the messages to fetch
 /// pictures for: those that changed, or the page's newest few.
-async fn ready(session: Session, cache: &Cache, room_id: &str, kind: RoomKind) -> Vec<Message> {
+async fn ready(
+    session: Session,
+    cache: &Cache,
+    open: &RefCell<Option<String>>,
+    room_id: &str,
+    kind: RoomKind,
+) -> Vec<Message> {
     // Not open yet (it opens in the background at login): nowhere to keep it.
     if !cache.is_open() {
         log::debug!("prefetch: room {room_id}: the cache isn't open, skipped");
         return Vec::new();
     }
     match cache.stored_room(room_id).synced_at {
-        None => fetch_latest(session, cache, room_id, kind).await,
+        None => fetch_latest(session, cache, open, room_id, kind).await,
         Some(since) => {
             let id = room_id.to_owned();
             let result =
                 tokio_bridge::run(async move { session.sync_messages(&id, since).await }).await;
+            if opened_meanwhile(open, room_id) {
+                return Vec::new();
+            }
             match result {
                 // As in an open room: never seen, but start afresh rather
                 // than leave a gap. The room fetches its latest page when
@@ -168,12 +191,16 @@ async fn ready(session: Session, cache: &Cache, room_id: &str, kind: RoomKind) -
 async fn fetch_latest(
     session: Session,
     cache: &Cache,
+    open: &RefCell<Option<String>>,
     room_id: &str,
     kind: RoomKind,
 ) -> Vec<Message> {
     let id = room_id.to_owned();
     let result =
         tokio_bridge::run(async move { session.history(&id, kind, PAGE, None).await }).await;
+    if opened_meanwhile(open, room_id) {
+        return Vec::new();
+    }
     match result {
         Ok(mut messages) => {
             log::debug!(
@@ -191,4 +218,15 @@ async fn fetch_latest(
             Vec::new()
         }
     }
+}
+
+/// Whether the room was opened while its fetch was under way: then what
+/// came isn't written, as the open room may have stored newer (its own
+/// sync fetches what this would have).
+fn opened_meanwhile(open: &RefCell<Option<String>>, room_id: &str) -> bool {
+    let opened = open.borrow().as_deref() == Some(room_id);
+    if opened {
+        log::debug!("prefetch: room {room_id}: opened meanwhile, not writing");
+    }
+    opened
 }

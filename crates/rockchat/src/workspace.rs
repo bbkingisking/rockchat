@@ -1157,6 +1157,10 @@ impl Workspace {
             Live::Connected { realtime, .. } => Some(realtime.clone()),
             Live::Connecting { .. } | Live::Waiting { .. } | Live::Ended | Live::HandedOver => None,
         };
+        // It keeps its own copy up to date now: prefetch leaves it alone.
+        let opened = room.id().to_owned();
+        self.prefetch
+            .update(cx, |prefetch, _| prefetch.opened(&opened));
         // Replacing the old view drops it, which cancels anything it was
         // loading and stops following its room.
         self.open = Some(cx.new(|cx| {
