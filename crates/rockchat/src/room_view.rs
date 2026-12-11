@@ -19,7 +19,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -3289,7 +3291,34 @@ impl Render for RoomView {
                         .child(error.clone()),
                 ),
                 Following::Off | Following::Starting { .. } | Following::On => None,
-            });
+            })
+            .child(div().flex_1())
+            // Finding in the room, at its right: the room finder's glass is
+            // the sidebar's, over the rooms; this one is over the messages.
+            // Lit while the bar's open; clicked again, it closes it. As far
+            // from the window's edge as the sidebar's is from the sidebar's
+            // (its bar has 12 px at the sides, this one 16).
+            .child(
+                div().mr(px(-4.)).child(
+                    Button::new("find-in-room")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
+                        .selected(self.find.is_some())
+                        .tooltip(if cfg!(target_os = "macos") {
+                            "Find in this room (⌘F)"
+                        } else {
+                            "Find in this room (Ctrl+F)"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.find.is_some() {
+                                this.close_find(window, cx);
+                            } else {
+                                this.open_find(window, cx);
+                            }
+                        })),
+                ),
+            );
 
         let body = match &self.messages {
             Messages::Loading { .. } => centered(Label::new("Loading messages…")),
