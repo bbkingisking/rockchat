@@ -29,7 +29,7 @@ use crate::cache::{self, Cache};
 use crate::emoji::CustomEmojis;
 use crate::formatting::Target;
 use crate::overrides::Overrides;
-use crate::presence::Online;
+use crate::presence::Statuses;
 use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
 use crate::room_view::{EditLastMessage, Forward, JumpTarget, Move, PasteFiles, RoomView};
@@ -38,6 +38,7 @@ use crate::server_logo::ServerLogo;
 use crate::settings::Settings;
 use crate::settings_window;
 use crate::state::State;
+use crate::theme;
 use crate::tokio_bridge;
 use crate::updates::{self, Updater};
 
@@ -429,7 +430,7 @@ pub struct Workspace {
     /// Logging out is in progress.
     logging_out: bool,
     /// Who's online, for the DM rows.
-    online: Online,
+    statuses: Statuses,
     /// Your own status, once known; set from your menu.
     my_status: Option<UserStatus>,
     _set_status: Option<Task<()>>,
@@ -522,7 +523,7 @@ impl Workspace {
             open: None,
             notice,
             logging_out: false,
-            online: Online::default(),
+            statuses: Statuses::default(),
             my_status,
             _set_status: None,
             cache,
@@ -789,9 +790,9 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                // Many a minute on a big server; redraw only when someone
-                // came online or left it.
-                if self.online.apply(presence) {
+                // Many a minute on a big server; redraw only when someone's
+                // status changed.
+                if self.statuses.apply(presence) {
                     self.show_presence_in_header(cx);
                     cx.notify();
                 }
@@ -880,7 +881,7 @@ impl Workspace {
                 match everyone {
                     Ok(everyone) => {
                         log::debug!("presence from the server: {} people around", everyone.len());
-                        this.online.replace(everyone);
+                        this.statuses.replace(everyone);
                         this.show_presence_in_header(cx);
                     }
                     Err(error) => log::warn!("couldn't fetch who's online: {error}"),
@@ -1757,19 +1758,22 @@ impl Workspace {
             .to_owned()
     }
 
-    /// Whether a room's @ is green: a DM whose other person is online.
-    fn is_online(&self, room: &RoomEntry) -> bool {
-        room.subscription.kind == RoomKind::Direct
-            && self
-                .online
-                .in_direct(&room.subscription.name, &self.user.username)
+    /// The status a room's @ shows: a DM's other person's; `None` for
+    /// rooms that aren't DMs, and DMs whose people are offline.
+    fn status_of(&self, room: &RoomEntry) -> Option<UserStatus> {
+        (room.subscription.kind == RoomKind::Direct)
+            .then(|| {
+                self.statuses
+                    .in_direct(&room.subscription.name, &self.user.username)
+            })
+            .flatten()
     }
 
-    /// Tells the open room's header whether its person is online.
+    /// Tells the open room's header its person's status.
     fn show_presence_in_header(&self, cx: &mut Context<Self>) {
         if let Some(view) = &self.open {
-            let online = self.is_online(view.read(cx).room());
-            view.update(cx, |view, cx| view.set_online(online, cx));
+            let status = self.status_of(view.read(cx).room());
+            view.update(cx, |view, cx| view.set_status(status, cx));
         }
     }
 
@@ -1971,7 +1975,9 @@ impl Workspace {
     /// opens your menu (status, logging out), as wide as you.
     fn me_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let online = self.my_status == Some(UserStatus::Online);
+        let color = self
+            .my_status
+            .and_then(|status| theme::status_color(status, cx));
         let name = self
             .user
             .name
@@ -1980,7 +1986,7 @@ impl Workspace {
             .unwrap_or_else(|| self.user.username.clone());
         let this = cx.entity().downgrade();
         let me = MeRow::new(
-            Icon::new(IconName::AtSign).when(online, |icon| icon.text_color(theme.green)),
+            Icon::new(IconName::AtSign).when_some(color, |icon, color| icon.text_color(color)),
             name,
         )
         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, cx| {
@@ -2139,10 +2145,12 @@ impl Workspace {
         let news = room.has_news();
 
         let kind = room.subscription.kind;
-        // A DM's @ turns green while the other person is online.
-        let online = self.is_online(room);
+        // A DM's @ takes the other person's status colour.
+        let color = self
+            .status_of(room)
+            .and_then(|status| theme::status_color(status, cx));
         let icon =
-            Icon::new(kind_icon(kind)).when(online, |icon| icon.text_color(cx.theme().green));
+            Icon::new(kind_icon(kind)).when_some(color, |icon, color| icon.text_color(color));
 
         SidebarMenuItem::new(self.room_name(room, cx))
             .icon(icon)
@@ -2366,18 +2374,6 @@ const STATUSES: [(UserStatus, &str); 4] = [
     (UserStatus::Offline, "Invisible"),
 ];
 
-/// The colour of each status's @: Rocket.Chat's own (green, yellow, red,
-/// grey).
-fn status_color(status: UserStatus, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match status {
-        UserStatus::Online => theme.green,
-        UserStatus::Away => theme.yellow,
-        UserStatus::Busy => theme.red,
-        _ => theme.muted_foreground,
-    }
-}
-
 /// Your menu's status row: an @ per status in its colour, spread evenly
 /// across the menu, yours on a highlight, wider, and spelled out beside its
 /// @. Clicking one sets it and closes the menu.
@@ -2410,7 +2406,10 @@ fn status_picker(
             _ = workspace.update(cx, |workspace, cx| workspace.set_status(status, window, cx));
             window.dispatch_action(Box::new(Cancel), cx);
         })
-        .child(Icon::new(IconName::AtSign).text_color(status_color(status, cx)))
+        .child(Icon::new(IconName::AtSign).text_color(
+            // Invisible's @ in grey, not the text's colour, to read as one.
+            theme::status_color(status, cx).unwrap_or_else(|| theme::invisible_color(cx)),
+        ))
         .when(yours, |this| {
             this.child(
                 div()

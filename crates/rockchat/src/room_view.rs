@@ -23,6 +23,7 @@ use jiff::tz::TimeZone;
 use rocketchat_api::attachment::{Attachment, FileMessage};
 use rocketchat_api::message::{self, Message};
 use rocketchat_api::room::RoomKind;
+use rocketchat_api::user::UserStatus;
 use rocketchat_api::{Realtime, Session};
 
 use crate::attachments::{self, Attachments};
@@ -262,7 +263,8 @@ pub struct RoomView {
     room: RoomEntry,
     /// For a DM: whether the other person is online, which turns the
     /// header's @ green. Kept up to date by the workspace.
-    online: bool,
+    /// The DM's other person's status, if they're not offline.
+    status: Option<UserStatus>,
     /// The connection the room is followed on, if any; see [`Drop`].
     realtime: Option<Realtime>,
     following: Following,
@@ -455,7 +457,7 @@ impl RoomView {
             option_held: false,
             reading: Reading::Idle,
             room,
-            online: false,
+            status: None,
             realtime,
             following,
             messages,
@@ -2299,10 +2301,10 @@ impl RoomView {
         .detach();
     }
 
-    /// The workspace says whether the DM's other person is online.
-    pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
-        if self.online != online {
-            self.online = online;
+    /// The workspace says the DM's other person's status.
+    pub fn set_status(&mut self, status: Option<UserStatus>, cx: &mut Context<Self>) {
+        if self.status != status {
+            self.status = status;
             cx.notify();
         }
     }
@@ -2601,7 +2603,7 @@ impl Render for RoomView {
             .items_center()
             .gap_2()
             // The room's kind, as in the sidebar: # or @, in the name's
-            // colour, or green while a DM's person is online.
+            // colour, or a DM's person's status colour.
             .child(
                 div()
                     .id("room-title")
@@ -2615,8 +2617,11 @@ impl Render for RoomView {
                     .py_1()
                     .rounded(cx.theme().radius)
                     .child(
-                        Icon::new(kind_icon(self.room.subscription.kind))
-                            .when(self.online, |icon| icon.text_color(cx.theme().green)),
+                        Icon::new(kind_icon(self.room.subscription.kind)).when_some(
+                            self.status
+                                .and_then(|status| theme::status_color(status, cx)),
+                            |icon, color| icon.text_color(color),
+                        ),
                     )
                     .child(
                         div()

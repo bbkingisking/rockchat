@@ -1,43 +1,59 @@
-//! Who's online: kept from the server's list and its live changes. Only
-//! "online" counts here; away, busy and offline are all "not online".
+//! Who's around: everyone's status, kept from the server's list and its live
+//! changes. Online, away and busy are kept; offline (and a status newer than
+//! us) is not, so anyone missing is offline.
 //!
 //! Plain data, no GPUI, so it can be tested on its own.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use rocketchat_api::user::{Presence, UserStatus};
 
-/// The usernames of everyone online.
+/// The status of everyone who isn't offline, by username.
 #[derive(Default)]
-pub struct Online(HashSet<String>);
+pub struct Statuses(HashMap<String, UserStatus>);
 
-impl Online {
+/// Whether a status is worth keeping: anything but offline.
+fn around(status: UserStatus) -> bool {
+    matches!(
+        status,
+        UserStatus::Online | UserStatus::Away | UserStatus::Busy
+    )
+}
+
+impl Statuses {
     /// Starts over from the server's list (anyone missing is offline).
     pub fn replace(&mut self, everyone: Vec<Presence>) {
         self.0 = everyone
             .into_iter()
-            .filter(|presence| presence.status == UserStatus::Online)
-            .map(|presence| presence.username)
+            .filter(|presence| around(presence.status))
+            .map(|presence| (presence.username, presence.status))
             .collect();
     }
 
-    /// Takes in one change. Says whether anyone came or went: going from
-    /// away to busy, say, changes nothing here.
+    /// Takes in one change. Says whether anyone's status changed: going
+    /// from offline to "invisible", say, changes nothing here.
     pub fn apply(&mut self, presence: Presence) -> bool {
-        if presence.status == UserStatus::Online {
-            self.0.insert(presence.username)
+        if around(presence.status) {
+            self.0.insert(presence.username, presence.status) != Some(presence.status)
         } else {
-            self.0.remove(&presence.username)
+            self.0.remove(&presence.username).is_some()
         }
     }
 
-    /// Whether anyone in a DM, besides `me`, is online. A DM's name is the
-    /// other person's username; a DM with several people lists theirs,
-    /// separated by commas.
-    pub fn in_direct(&self, name: &str, me: &str) -> bool {
+    /// The status of the people in a DM, besides `me`; `None` if they're all
+    /// offline. A DM's name is the other person's username; a DM with
+    /// several people lists theirs, separated by commas, and shows the most
+    /// around of them: online, then busy, then away.
+    pub fn in_direct(&self, name: &str, me: &str) -> Option<UserStatus> {
         name.split(',')
             .map(str::trim)
-            .any(|username| username != me && self.0.contains(username))
+            .filter(|username| *username != me)
+            .filter_map(|username| self.0.get(username).copied())
+            .max_by_key(|status| match status {
+                UserStatus::Online => 3,
+                UserStatus::Busy => 2,
+                _ => 1,
+            })
     }
 }
 
@@ -54,37 +70,54 @@ mod tests {
     }
 
     #[test]
-    fn online_from_the_list_and_changes() {
-        let mut online = Online::default();
-        online.replace(vec![
+    fn statuses_from_the_list_and_changes() {
+        let mut statuses = Statuses::default();
+        statuses.replace(vec![
             presence("alice", UserStatus::Online),
             presence("bob", UserStatus::Away),
+            presence("erin", UserStatus::Offline),
         ]);
-        assert!(online.in_direct("alice", "me"));
-        assert!(!online.in_direct("bob", "me"), "away isn't online");
+        assert_eq!(statuses.in_direct("alice", "me"), Some(UserStatus::Online));
+        assert_eq!(statuses.in_direct("bob", "me"), Some(UserStatus::Away));
+        assert_eq!(statuses.in_direct("erin", "me"), None);
 
-        assert!(online.apply(presence("bob", UserStatus::Online)));
-        assert!(online.in_direct("bob", "me"));
-        assert!(online.apply(presence("alice", UserStatus::Busy)));
-        assert!(!online.in_direct("alice", "me"));
+        assert!(statuses.apply(presence("bob", UserStatus::Busy)));
+        assert_eq!(statuses.in_direct("bob", "me"), Some(UserStatus::Busy));
+        assert!(statuses.apply(presence("alice", UserStatus::Offline)));
+        assert_eq!(statuses.in_direct("alice", "me"), None);
         assert!(
-            !online.apply(presence("alice", UserStatus::Away)),
-            "busy to away: no news"
+            !statuses.apply(presence("bob", UserStatus::Busy)),
+            "busy again: no news"
+        );
+        assert!(
+            !statuses.apply(presence("alice", UserStatus::Unknown)),
+            "offline to something new: still offline, no news"
         );
     }
 
     #[test]
     fn several_people_and_yourself() {
-        let mut online = Online::default();
-        online.replace(vec![
+        let mut statuses = Statuses::default();
+        statuses.replace(vec![
             presence("me", UserStatus::Online),
-            presence("carol", UserStatus::Online),
+            presence("carol", UserStatus::Away),
+            presence("frank", UserStatus::Busy),
         ]);
-        assert!(
-            online.in_direct("dave, carol", "me"),
-            "anyone online counts"
+        assert_eq!(
+            statuses.in_direct("dave, carol", "me"),
+            Some(UserStatus::Away),
+            "anyone around counts"
         );
-        assert!(!online.in_direct("dave", "me"));
-        assert!(!online.in_direct("me", "me"), "your own note-to-self DM");
+        assert_eq!(
+            statuses.in_direct("carol, frank", "me"),
+            Some(UserStatus::Busy),
+            "the most around of them"
+        );
+        assert_eq!(statuses.in_direct("dave", "me"), None);
+        assert_eq!(
+            statuses.in_direct("me", "me"),
+            None,
+            "your own note-to-self DM"
+        );
     }
 }

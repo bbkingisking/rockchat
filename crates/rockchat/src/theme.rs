@@ -12,8 +12,43 @@ use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeSet};
 use gpui_kit::{App, Hsla, rgb, white};
+use rocketchat_api::user::UserStatus;
 
 const THEMES: &str = include_str!("../themes/cinny.json");
+
+/// The colour of someone's @ for their status: green online, yellow away,
+/// red busy. `None` offline: the @ keeps the colour of the text around it.
+/// Our own, not the theme's `green`/`yellow`/`red`, which GPUI Kit also uses
+/// for warnings and errors; bright in both modes, so away and busy differ at
+/// a glance.
+pub fn status_color(status: UserStatus, cx: &App) -> Option<Hsla> {
+    let [online, away, busy] = if cx.theme().mode.is_dark() {
+        STATUS_DARK
+    } else {
+        STATUS_LIGHT
+    };
+    let color = match status {
+        UserStatus::Online => online,
+        UserStatus::Away => away,
+        UserStatus::Busy => busy,
+        UserStatus::Offline | UserStatus::Unknown => return None,
+    };
+    Some(rgb(color).into())
+}
+
+/// Online, away, busy.
+const STATUS_DARK: [u32; 3] = [0x34D399, 0xF3BE08, 0xF5455C];
+const STATUS_LIGHT: [u32; 3] = [0x10B981, 0xE0A800, 0xEF3E55];
+
+/// The grey of "Invisible" in your menu, where an @ in the text's colour
+/// wouldn't read as a choice.
+pub fn invisible_color(cx: &App) -> Hsla {
+    if cx.theme().mode.is_dark() {
+        rgb(0xB3B3B3).into()
+    } else {
+        rgb(0x8A8A8A).into()
+    }
+}
 
 /// Makes our themes the ones for light and dark mode.
 /// Call after GPUI Kit's `init`; the next switch to a mode
