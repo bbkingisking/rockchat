@@ -41,12 +41,15 @@ pub fn start() -> Start {
     start_at(&path)
 }
 
+/// Asks the copy listening at `path` to show its window.
+fn ask_to_show(path: &Path) -> std::io::Result<usize> {
+    let socket = UnixDatagram::unbound()?;
+    socket.connect(path)?;
+    socket.send(SHOW)
+}
+
 fn start_at(path: &Path) -> Start {
-    let asked = UnixDatagram::unbound().and_then(|socket| {
-        socket.connect(path)?;
-        socket.send(SHOW)
-    });
-    match asked {
+    match ask_to_show(path) {
         Ok(_) => {
             log::info!("instance: rockchat is already running; showing it");
             return Start::Shown;
@@ -64,10 +67,20 @@ fn start_at(path: &Path) -> Start {
         log::warn!("instance: couldn't make {}: {error}", folder.display());
         return Start::Unchecked;
     }
+    listen_or_show(path)
+}
+
+/// Listens at `path`; if another copy started at the same moment got there
+/// first (both found nobody), asks it to show instead of running as well.
+fn listen_or_show(path: &Path) -> Start {
     match UnixDatagram::bind(path) {
         Ok(socket) => {
             log::debug!("instance: listening on {}", path.display());
             Start::Alone(socket)
+        }
+        Err(error) if error.kind() == ErrorKind::AddrInUse && ask_to_show(path).is_ok() => {
+            log::info!("instance: another copy started just now; showing it");
+            Start::Shown
         }
         Err(error) => {
             log::warn!("instance: couldn't listen on {}: {error}", path.display());
@@ -104,7 +117,7 @@ pub fn listen(socket: UnixDatagram, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHOW, Start, start_at};
+    use super::{SHOW, Start, listen_or_show, start_at};
     use std::path::PathBuf;
 
     /// A fresh folder for one test, gone again at the end.
@@ -133,6 +146,22 @@ mod tests {
             panic!("the first copy should listen");
         };
         assert!(matches!(start_at(&path), Start::Shown));
+        let mut buffer = [0; 16];
+        let length = first.recv(&mut buffer).unwrap();
+        assert_eq!(&buffer[..length], SHOW);
+    }
+
+    #[test]
+    fn two_started_at_once_end_up_as_one() {
+        let folder = Folder::new("race");
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("rockchat.sock");
+        // Both found nobody; the first was quicker to listen...
+        let Start::Alone(first) = start_at(&path) else {
+            panic!("the first copy should listen");
+        };
+        // ...so the second, trying to listen now, asks it to show instead.
+        assert!(matches!(listen_or_show(&path), Start::Shown));
         let mut buffer = [0; 16];
         let length = first.recv(&mut buffer).unwrap();
         assert_eq!(&buffer[..length], SHOW);
