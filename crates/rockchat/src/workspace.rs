@@ -29,6 +29,7 @@ use crate::cache::{self, Cache};
 use crate::emoji::CustomEmojis;
 use crate::formatting::Target;
 use crate::overrides::Overrides;
+use crate::prefetch::Prefetch;
 use crate::presence::Statuses;
 use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
@@ -431,6 +432,8 @@ pub struct Workspace {
     logging_out: bool,
     /// Who's online, for the DM rows.
     statuses: Statuses,
+    /// Readies rooms that get messages while they aren't open.
+    prefetch: Entity<Prefetch>,
     /// Your own status, once known; set from your menu.
     my_status: Option<UserStatus>,
     _set_status: Option<Task<()>>,
@@ -511,6 +514,15 @@ impl Workspace {
         let emoji = cx.new(|_| CustomEmojis::new(session.clone(), cache.clone()));
         let previews = cx.new(|_| Previews::new(cache.clone()));
         let attachments = cx.new(|_| Attachments::new(session.clone(), cache.clone()));
+        let prefetch = cx.new(|_| {
+            Prefetch::new(
+                session.clone(),
+                cache.clone(),
+                avatars.clone(),
+                attachments.clone(),
+                emoji.clone(),
+            )
+        });
         let mut this = Self {
             session,
             user,
@@ -524,6 +536,7 @@ impl Workspace {
             notice,
             logging_out: false,
             statuses: Statuses::default(),
+            prefetch,
             my_status,
             _set_status: None,
             cache,
@@ -623,6 +636,9 @@ impl Workspace {
                 cx.notify();
             }
         }
+        // The fresh list came first (a first login, say): the rooms with
+        // news couldn't be readied then, with nowhere to keep them.
+        let fresh = matches!(self.rooms, Rooms::Loaded(_));
         // Also over a failed fetch (e.g. offline): stale beats nothing.
         if let Rooms::Loading | Rooms::Failed(_) = self.rooms
             && let Some(rooms) = self.cache.room_list()
@@ -636,6 +652,10 @@ impl Workspace {
             cx.notify();
         }
         self.reopen_last_room(window, cx);
+        // After reopening, so the open room isn't fetched twice.
+        if fresh {
+            self.prefetch_news(cx);
+        }
     }
 
     /// Opens the realtime connection and follows the room list. If that
@@ -835,7 +855,27 @@ impl Workspace {
             Event::SubscriptionChanged(subscription) => {
                 room_list::apply_subscription(entries, subscription)
             }
-            Event::RoomChanged(room) => room_list::apply_room(entries, &room),
+            Event::RoomChanged(room) => {
+                // A new message in a room that isn't open: fetch it now, so
+                // the room opens with it. (The open room gets it live.)
+                let open = self
+                    .open
+                    .as_ref()
+                    .map(|view| view.read(cx).room_id().to_owned());
+                let newer = entries
+                    .iter()
+                    .find(|entry| entry.id() == room.id)
+                    .filter(|entry| {
+                        room.last_message_at > entry.last_message_at
+                            && open.as_deref() != Some(room.id.as_str())
+                    });
+                if let Some(entry) = newer {
+                    let kind = entry.subscription.kind;
+                    self.prefetch
+                        .update(cx, |prefetch, cx| prefetch.want(&room.id, kind, cx));
+                }
+                room_list::apply_room(entries, &room)
+            }
             Event::SubscriptionRemoved { room_id } | Event::RoomRemoved { room_id } => {
                 room_list::remove(entries, &room_id)
             }
@@ -954,6 +994,7 @@ impl Workspace {
                         log::debug!("fresh room list from the server: {} rooms", rooms.len());
                         this.cache.save_room_list(&rooms);
                         this.rooms = Rooms::Loaded(rooms);
+                        this.prefetch_news(cx);
                         this.update_badge(cx);
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
@@ -968,6 +1009,34 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+
+    /// After the room list (re)loads: readies the rooms with news, newest
+    /// first, as their messages may have come while we weren't listening.
+    /// Only so many: a first login can find every room "new".
+    fn prefetch_news(&mut self, cx: &mut Context<Self>) {
+        const MOST: usize = 20;
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return;
+        };
+        // Still opening (after a login): it asks again once open.
+        if !self.cache.is_open() {
+            log::debug!("prefetch: the cache isn't open yet, the rooms with news wait");
+            return;
+        }
+        let open = self.open_id(cx);
+        let news: Vec<(String, RoomKind)> = rooms
+            .iter()
+            .filter(|room| room.has_news() && open.as_deref() != Some(room.id()))
+            .take(MOST)
+            .map(|room| (room.id().to_owned(), room.subscription.kind))
+            .collect();
+        log::debug!("prefetch: {} rooms with news", news.len());
+        self.prefetch.update(cx, |prefetch, cx| {
+            for (room_id, kind) in &news {
+                prefetch.want(room_id, *kind, cx);
+            }
+        });
     }
 
     /// Opens `room` on the right, unless it's open already.

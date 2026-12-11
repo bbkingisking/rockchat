@@ -82,7 +82,7 @@ const TEXTAREA_PADDING_Y: Pixels = px(8.);
 const TEXTAREA_LINE_HEIGHT: f32 = 1.25;
 
 /// How many messages to fetch at a time.
-const PAGE: u32 = 50;
+pub const PAGE: u32 = 50;
 /// How many older pages going to a quoted message loads before giving up.
 /// The widest a bubble gets: about 75 characters of text a line, past
 /// which lines are hard to read. Narrow rooms wrap sooner (see `bubble_row`).
@@ -1235,19 +1235,7 @@ impl RoomView {
             return;
         };
         let messages = messages.clone();
-        self.avatars.update(cx, |avatars, cx| {
-            avatars.want(messages.iter().map(|m| m.author.username.as_str()), cx)
-        });
-        self.attachments
-            .update(cx, |attachments, cx| attachments.want(messages.iter(), cx));
-        let codes: Vec<String> = messages
-            .iter()
-            .filter_map(Message::markup)
-            .flat_map(|blocks| formatting::emoji_codes(&blocks))
-            // And those reacted with.
-            .chain(messages.iter().flat_map(reactions::custom_codes))
-            .collect();
-        self.emoji.update(cx, |emoji, cx| emoji.want(codes, cx));
+        want_pictures(&messages, &self.avatars, &self.attachments, &self.emoji, cx);
         let pictures: Vec<String> = messages
             .iter()
             .flat_map(Message::link_previews)
@@ -2582,6 +2570,32 @@ impl RoomView {
         .flex_1()
         .into_any_element()
     }
+}
+
+/// Asks for the pictures `messages` need from our own server: their
+/// writers' avatars, the pictures sent in them, and the custom emoji in
+/// them or reacted with. Those already here (or tried) aren't asked for
+/// again. (Link previews' pictures, from other servers, are asked for by
+/// an open room only.)
+pub fn want_pictures(
+    messages: &[Message],
+    avatars: &Entity<Avatars>,
+    attachments: &Entity<Attachments>,
+    emoji: &Entity<CustomEmojis>,
+    cx: &mut App,
+) {
+    avatars.update(cx, |avatars, cx| {
+        avatars.want(messages.iter().map(|m| m.author.username.as_str()), cx)
+    });
+    attachments.update(cx, |attachments, cx| attachments.want(messages.iter(), cx));
+    let codes: Vec<String> = messages
+        .iter()
+        .filter_map(Message::markup)
+        .flat_map(|blocks| formatting::emoji_codes(&blocks))
+        // And those reacted with.
+        .chain(messages.iter().flat_map(reactions::custom_codes))
+        .collect();
+    emoji.update(cx, |emoji, cx| emoji.want(codes, cx));
 }
 
 impl Render for RoomView {

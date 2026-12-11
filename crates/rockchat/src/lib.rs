@@ -21,6 +21,7 @@ mod night_sky;
 mod notifications;
 mod overrides;
 mod paths;
+mod prefetch;
 mod presence;
 mod previews;
 mod reactions;
