@@ -48,6 +48,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/users.setStatus", post(set_my_status))
         .route("/api/v1/chat.syncMessages", get(sync_messages))
         .route("/api/v1/chat.getThreadMessages", get(thread_messages))
+        .route("/api/v1/chat.search", get(search))
         .route("/api/v1/rooms.media/{rid}", post(upload_media))
         .route(
             "/api/v1/rooms.mediaConfirm/{rid}/{file_id}",
@@ -354,6 +355,48 @@ async fn thread_messages(
             "offset": offset,
             "total": replies.len(),
         }))
+    })
+}
+
+/// A room's messages that match `searchText` (see `world::Search`), newest
+/// first: `count` of them after skipping `offset`. Deleted ones and system
+/// messages aren't searched; thread replies are.
+async fn search(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Query(params): Params,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let Some(room) = params.get("roomId").and_then(|id| world.room(id)) else {
+            return bad_request("The required \"roomId\" param is missing or wrong.");
+        };
+        let Some(text) = params.get("searchText") else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-searchText-param-not-provided",
+                "The required \"searchText\" query param is missing. \
+                 [error-searchText-param-not-provided]",
+            );
+        };
+        let count: usize = params
+            .get("count")
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(20);
+        let offset: usize = params
+            .get("offset")
+            .and_then(|o| o.parse().ok())
+            .unwrap_or(0);
+        let search = world::Search::new(text);
+        let messages: Vec<Value> = room
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.system.is_none() && search.matches(&m.text))
+            .skip(offset)
+            .take(count)
+            .map(|m| world.message_json(m, Dates::Iso))
+            .collect();
+        ok(json!({ "messages": messages }))
     })
 }
 

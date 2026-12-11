@@ -11,12 +11,14 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::button::{
     Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
 };
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, MoveToEnd, Textarea, TextareaState,
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -34,6 +36,7 @@ use crate::avatars::Avatars;
 use crate::cache::Cache;
 use crate::emoji::CustomEmojis;
 use crate::emoji_picker::EmojiPicker;
+use crate::find;
 use crate::formatting;
 use crate::overrides::{Overrides, Subject};
 use crate::previews::Previews;
@@ -57,6 +60,8 @@ actions!(
         /// Up in an empty composer: edits your newest message, or else
         /// moves the cursor up as usual.
         EditLastMessage,
+        /// Escape in the find bar: closes it.
+        CloseFind,
     ]
 );
 
@@ -114,6 +119,10 @@ const SENDING_AFTER: Duration = Duration::from_secs(1);
 /// How long the "Jump to present" tab takes to rise out of the composer,
 /// and to sink back in.
 const TAB_SLIDE: Duration = Duration::from_millis(160);
+/// How long typing in the find bar pauses before the server's asked.
+const FIND_PAUSE: Duration = Duration::from_millis(300);
+/// The most matches the find bar asks for. Past these, it says "100+".
+const FIND_LIMIT: usize = 100;
 /// How long a message jumped to stays outlined.
 const FLASH: Duration = Duration::from_millis(1200);
 /// A sideways swipe on a bubble: how far it goes before it counts as one,
@@ -349,6 +358,38 @@ pub struct RoomView {
     /// Back at the present, the tab sinking into the composer: it's shown
     /// until this ends. (Not with reduce motion: it just goes.)
     tab_leaving: Option<Task<()>>,
+    find: Option<Find>,
+}
+
+/// The find bar, while it's open: what's typed, and what the server found.
+struct Find {
+    input: Entity<InputState>,
+    /// What's typed is a regular expression, not text.
+    regex: bool,
+    /// The search for what's typed: its matches are marked in the
+    /// messages as soon as it's typed, while the server's asked.
+    query: Option<Rc<find::Query>>,
+    results: Found,
+    /// Waiting out the typing, then asking the server.
+    _search: Option<Task<()>>,
+    _input_events: Subscription,
+}
+
+/// What the find bar found.
+enum Found {
+    /// Nothing typed.
+    Nothing,
+    Searching,
+    /// The matching messages, newest first, and which one was gone to.
+    /// `more`: there may be more than these.
+    Messages {
+        ids: Vec<String>,
+        at: Option<usize>,
+        more: bool,
+    },
+    Failed(SharedString),
+    /// What's typed isn't a regular expression.
+    NotRegex(SharedString),
 }
 
 impl RoomView {
@@ -524,6 +565,7 @@ impl RoomView {
             away: false,
             unseen: 0,
             tab_leaving: None,
+            find: None,
         };
         if from_cache {
             this.want_avatars(cx);
@@ -2232,6 +2274,313 @@ impl RoomView {
         }
     }
 
+    /// Opens the find bar (Cmd+F), or puts the focus back in it with what's
+    /// typed selected, to type afresh.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+            return;
+        }
+        log::debug!("room {}: find bar opened", self.room.name());
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("Find in {}", self.shown_name(cx)))
+        });
+        let _input_events = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            match event {
+                InputEvent::Change => this.find_changed(window, cx),
+                // Enter goes back in time (up, as ⌃ does), from the newest
+                // match; Shift+Enter forward (down, as ⌄). In vim mode it's
+                // vim's: the match shown as you typed is kept, and the field
+                // is left for normal mode, where `n` and `N` go on.
+                InputEvent::PressEnter { shift, .. } => {
+                    if !Settings::get(cx).vim_mode {
+                        this.find_step(!shift, window, cx);
+                        return;
+                    }
+                    if !this.find_at_match() {
+                        this.find_step(!shift, window, cx);
+                    }
+                    log::debug!("room {}: find bar left for normal mode", this.room.name());
+                    // With nothing focused, normal mode takes the focus
+                    // (see the workspace's render).
+                    window.blur(cx);
+                }
+                _ => {}
+            }
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.find = Some(Find {
+            input,
+            regex: false,
+            query: None,
+            results: Found::Nothing,
+            _search: None,
+            _input_events,
+        });
+        cx.notify();
+    }
+
+    /// Escape or ✕: closes the find bar, its marks going with it, and the
+    /// focus goes back to the composer. Escape in vim's normal mode closes
+    /// it too, staying in normal mode.
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_find(true, window, cx);
+    }
+
+    pub fn close_find_in_normal_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_find(false, window, cx);
+    }
+
+    fn end_find(&mut self, to_composer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            log::debug!("room {}: find bar closed", self.room.name());
+            if to_composer {
+                self.focus_composer(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The regex checkbox: what's typed is searched for again, the other
+    /// way, and the focus goes back to the field.
+    fn toggle_find_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find {
+            find.regex = !find.regex;
+            log::debug!(
+                "room {}: find bar regex {}",
+                self.room.name(),
+                if find.regex { "on" } else { "off" }
+            );
+            let input = find.input.clone();
+            self.find_changed(window, cx);
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    /// What's typed changed (or how it's read): marks it at once, and asks
+    /// the server once typing pauses. The newest match is gone to.
+    fn find_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let typed = find.input.read(cx).value().to_string();
+        find._search = None;
+        let query = match find::query(&typed, find.regex) {
+            Ok(Some(query)) => Rc::new(query),
+            Ok(None) => {
+                find.query = None;
+                find.results = Found::Nothing;
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                log::debug!("room {}: find bar: not a regex: {error}", self.room.name());
+                find.query = None;
+                find.results = Found::NotRegex(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        find.query = Some(query.clone());
+        find.results = Found::Searching;
+        let session = self.session.clone();
+        let room_id = self.room.id().to_owned();
+        let name = self.room.name().to_owned();
+        find._search = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FIND_PAUSE).await;
+            log::debug!("room {name}: searching the server");
+            let server = query.server.clone();
+            let result =
+                tokio_bridge::run(
+                    async move { session.search(&room_id, &server, FIND_LIMIT, 0).await },
+                )
+                .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                let Some(find) = &mut this.find else {
+                    return;
+                };
+                match result {
+                    Ok(messages) => {
+                        let more = messages.len() == FIND_LIMIT;
+                        // Thread replies only in their thread aren't in the
+                        // room's history, so they can't be gone to here.
+                        let ids: Vec<String> = messages
+                            .into_iter()
+                            .filter(|m| m.thread_id.is_none() || m.also_in_room)
+                            .map(|m| m.id)
+                            .collect();
+                        log::debug!(
+                            "room {name}: found {}{}",
+                            ids.len(),
+                            if more { " (or more)" } else { "" }
+                        );
+                        find.results = Found::Messages {
+                            ids,
+                            at: None,
+                            more,
+                        };
+                        this.find_step(true, window, cx);
+                    }
+                    Err(error) => {
+                        log::warn!("room {name}: search failed: {error}");
+                        find.results = Found::Failed(error.to_string().into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Whether the find bar has gone to one of its matches.
+    fn find_at_match(&self) -> bool {
+        matches!(
+            &self.find,
+            Some(Find {
+                results: Found::Messages { at: Some(_), .. },
+                ..
+            })
+        )
+    }
+
+    /// To the next match back in time (`older`) or forward, from the one
+    /// gone to last; the first time, the newest. (Also vim's `n` and `N`;
+    /// nothing with the find bar closed.)
+    pub fn find_step(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Find {
+            results: Found::Messages { ids, at, .. },
+            ..
+        }) = &mut self.find
+        else {
+            return;
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let next = match *at {
+            None => 0,
+            Some(at) if older => (at + 1).min(ids.len() - 1),
+            Some(at) => at.saturating_sub(1),
+        };
+        if *at == Some(next) {
+            return;
+        }
+        *at = Some(next);
+        let id = ids[next].clone();
+        log::debug!(
+            "room {}: find bar at match {} of {}",
+            self.room.name(),
+            next + 1,
+            ids.len()
+        );
+        self.go_to_message(id, window, cx);
+        cx.notify();
+    }
+
+    /// The find bar, under the header: the field, with how many were found
+    /// in it, then the regex checkbox, older (up), newer (down) and close.
+    fn find_bar(&self, find: &Find, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (count, problem): (SharedString, bool) = match &find.results {
+            Found::Nothing => ("".into(), false),
+            Found::Searching => ("Searching…".into(), false),
+            Found::Messages { ids, .. } if ids.is_empty() => ("No results".into(), false),
+            Found::Messages { ids, at, more } => {
+                let total = format!("{}{}", ids.len(), if *more { "+" } else { "" });
+                let count = match at {
+                    Some(at) => format!("{} of {total}", at + 1),
+                    None => format!("{total} found"),
+                };
+                (count.into(), false)
+            }
+            Found::Failed(_) => ("Search failed".into(), true),
+            Found::NotRegex(_) => ("Not a valid regex".into(), true),
+        };
+        // Why it failed, on hover: the server's or the regex's own words.
+        let why = match &find.results {
+            Found::Failed(why) | Found::NotRegex(why) => Some(why.clone()),
+            _ => None,
+        };
+        let can_step = matches!(&find.results, Found::Messages { ids, .. } if !ids.is_empty());
+        let suffix = div().flex().items_center().gap_1().child(
+            div()
+                .id("find-count")
+                .text_xs()
+                .whitespace_nowrap()
+                .text_color(if problem {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                })
+                .child(count)
+                .when_some(why, |count, why| {
+                    count.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+                }),
+        );
+        div()
+            .key_context("Find")
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_4()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&find.input)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                        .suffix(suffix),
+                ),
+            )
+            .child(
+                div().pl_2().pr_1().child(
+                    Checkbox::new("find-regex")
+                        .small()
+                        .label("Regex")
+                        .checked(find.regex)
+                        .tooltip("Read what's typed as a regular expression")
+                        .on_click(cx.listener(|this, _: &bool, window, cx| {
+                            this.toggle_find_regex(window, cx)
+                        })),
+                ),
+            )
+            // Up the screen is back in time, as the messages go.
+            .child(
+                Button::new("find-older")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronUp)
+                    .tooltip("Older (Enter)")
+                    .disabled(!can_step)
+                    .on_click(cx.listener(|this, _, window, cx| this.find_step(true, window, cx))),
+            )
+            .child(
+                Button::new("find-newer")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronDown)
+                    .tooltip("Newer (Shift+Enter)")
+                    .disabled(!can_step)
+                    .on_click(cx.listener(|this, _, window, cx| this.find_step(false, window, cx))),
+            )
+            .child(
+                Button::new("find-close")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Close)
+                    .tooltip("Close (Escape)")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
+            )
+            .into_any_element()
+    }
+
     /// Scrolls to the message with this ID and outlines it, loading older
     /// messages until it turns up (or the room's start, or a limit).
     pub fn go_to_message(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -2281,7 +2630,7 @@ impl RoomView {
     }
 
     /// Scrolls to the message at `index` and outlines it for a moment:
-    /// where clicking a thread reply's quote goes.
+    /// where clicking a thread reply's quote goes, and the find bar.
     fn reveal(&mut self, index: usize, cx: &mut Context<Self>) {
         let Messages::Loaded { messages, .. } = &self.messages else {
             return;
@@ -2289,10 +2638,11 @@ impl RoomView {
         let Some(message) = messages.get(index) else {
             return;
         };
-        log::debug!(
-            "room {}: jumping to the message a reply answers",
-            self.room.name()
-        );
+        log::debug!("room {}: jumping to message {index}", self.room.name());
+        // Following the newest message would put the list straight back
+        // at the bottom (as it is in a room just opened, not scrolled yet).
+        // Paused, it follows again once back there.
+        self.list.pause_following_tail();
         // Rows are one below their message (row 0 is the top row).
         self.list.scroll_to_reveal_item(index + 1);
         self.flash = Some(message.id.clone());
@@ -2759,6 +3109,8 @@ impl RoomView {
                 HashMap::new()
             });
         let flash = self.flash.clone();
+        // The find bar's search, its matches marked.
+        let finding = self.find.as_ref().and_then(|find| find.query.clone());
         // Vim mode's cursor, in normal mode only.
         let cursor = self.vim.filter(|normal| *normal).and(self.cursor.clone());
         // The bubble being swiped, and how far it's followed the fingers.
@@ -2824,6 +3176,7 @@ impl RoomView {
                         emoji.read(cx),
                         previews.read(cx),
                         &attachments,
+                        finding.as_ref().map(|query| &query.pattern),
                         today,
                         cx,
                     );
@@ -2991,6 +3344,7 @@ impl Render for RoomView {
                 this.focus_composer(window, cx);
             }))
             .child(header)
+            .children(self.find.as_ref().map(|find| self.find_bar(find, cx)))
             .child(body)
             .child(self.composer(cx))
     }
@@ -3280,6 +3634,7 @@ fn bubble_row(
     emoji: &CustomEmojis,
     previews: &Previews,
     attachments: &Entity<Attachments>,
+    finding: Option<&fancy_regex::Regex>,
     today: Date,
     cx: &App,
 ) -> AnyElement {
@@ -3368,24 +3723,31 @@ fn bubble_row(
                 &message.id,
                 &blocks,
                 edited,
-                formatting::Look::new(text, mine, emoji, cx),
+                formatting::Look::new(text, mine, emoji, cx).finding(finding),
                 cx,
             )
         }
-        Body::Text {
-            text,
-            edited: false,
-        } => div().child(text.to_owned()).into_any_element(),
-        // "(edited)" follows the text, in grey, wrapping along with it.
-        Body::Text { text, edited: true } => {
-            let all = format!("{text} (edited)");
-            let note = text.len() + 1..all.len();
-            let grey = HighlightStyle {
-                color: Some(muted),
-                ..Default::default()
-            };
+        // Plain text, the find bar's matches marked; "(edited)" follows it,
+        // in grey, wrapping along with it.
+        Body::Text { text, edited } => {
+            let look = formatting::Look::new(cx.theme().foreground, mine, emoji, cx);
+            let marks = finding
+                .map(|pattern| find::matches(pattern, text))
+                .unwrap_or_default();
+            let mut highlights = find::mark(Vec::new(), &marks, look.found);
+            let mut all = text.to_owned();
+            if edited {
+                all.push_str(" (edited)");
+                highlights.push((
+                    text.len() + 1..all.len(),
+                    HighlightStyle {
+                        color: Some(muted),
+                        ..Default::default()
+                    },
+                ));
+            }
             StyledText::new(all)
-                .with_highlights([(note, grey)])
+                .with_highlights(highlights)
                 .into_any_element()
         }
     };

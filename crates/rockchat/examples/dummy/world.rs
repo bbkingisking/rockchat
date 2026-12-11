@@ -1108,8 +1108,71 @@ fn quoted_id(text: &str) -> Option<&str> {
     Some(id.split('&').next().unwrap_or(id))
 }
 
+/// How `chat.search` reads its `searchText`, as the real server does (see
+/// the probe): a regular expression between slashes, with its flags
+/// (`/deploy(ed)?/i`), matching anywhere; otherwise whole words, any of
+/// them, case ignored. (The real server also matches other forms of a word,
+/// "deployed" for "deploy", and takes filters like `from:me`; this doesn't.)
+pub enum Search {
+    Regex(fancy_regex::Regex),
+    Words(Vec<String>),
+}
+
+impl Search {
+    pub fn new(text: &str) -> Search {
+        if let Some(body) = text.strip_prefix('/')
+            && let Some((pattern, flags)) = body.rsplit_once('/')
+            && flags.chars().all(|c| "imxs".contains(c))
+        {
+            let flags = if flags.is_empty() {
+                String::new()
+            } else {
+                format!("(?{flags})")
+            };
+            // A bad one finds nothing, as a pattern nothing matches.
+            let regex = fancy_regex::Regex::new(&format!("{flags}{pattern}"))
+                .unwrap_or_else(|_| fancy_regex::Regex::new("[^\\s\\S]").unwrap());
+            return Search::Regex(regex);
+        }
+        // Filters like `from:me` aren't supported here: left out.
+        let plain: Vec<&str> = text
+            .split_whitespace()
+            .filter(|token| !token.contains(':'))
+            .collect();
+        Search::Words(words(&plain.join(" ")))
+    }
+
+    pub fn matches(&self, text: &str) -> bool {
+        match self {
+            Search::Regex(regex) => regex.is_match(text).unwrap_or(false),
+            Search::Words(wanted) => {
+                let have = words(text);
+                wanted.iter().any(|word| have.contains(word))
+            }
+        }
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_reads_regexes_and_words() {
+        let regex = Search::new("/depl.y/i");
+        assert!(regex.matches("Redeploy it"));
+        assert!(!Search::new("/DEPLOY/").matches("deploy"));
+        let words = Search::new("deploy");
+        assert!(words.matches("The Deploy went fine"));
+        assert!(!words.matches("redeploy"));
+        assert!(!Search::new("depl").matches("deploy"));
+    }
+
     use super::*;
 
     #[test]

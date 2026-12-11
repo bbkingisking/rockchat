@@ -16,6 +16,7 @@ use gpui_kit::*;
 use rocketchat_api::markup::{Block, Emoji, Inline, LinkPreview};
 
 use crate::emoji::CustomEmojis;
+use crate::find;
 use crate::settings::Settings;
 
 /// Stands in for a custom emoji in a flattened paragraph's text.
@@ -44,6 +45,10 @@ pub struct Look<'a> {
     pub code_bar: Hsla,
     pub code_rule: Hsla,
     pub emoji: &'a CustomEmojis,
+    /// The find bar's pattern, while it's open: its matches are marked.
+    pub find: Option<&'a fancy_regex::Regex>,
+    /// What a match looks like: a tint behind it.
+    pub found: HighlightStyle,
 }
 
 impl<'a> Look<'a> {
@@ -51,6 +56,12 @@ impl<'a> Look<'a> {
         let theme = cx.theme();
         Self {
             emoji,
+            find: None,
+            // The theme's accent, faint, so the text reads on both bubbles.
+            found: HighlightStyle {
+                background_color: Some(theme.primary.opacity(0.4)),
+                ..Default::default()
+            },
             muted: if mine {
                 text.opacity(0.7)
             } else {
@@ -72,6 +83,19 @@ impl<'a> Look<'a> {
             code_bar: text.opacity(0.08),
             code_rule: text.opacity(0.12),
         }
+    }
+
+    /// With the find bar's pattern, if it's open.
+    pub fn finding(mut self, find: Option<&'a fancy_regex::Regex>) -> Self {
+        self.find = find;
+        self
+    }
+
+    /// Where the find bar's pattern matches in `text`, if it's open.
+    fn marks(&self, text: &str) -> Vec<Range<usize>> {
+        self.find
+            .map(|pattern| find::matches(pattern, text))
+            .unwrap_or_default()
     }
 }
 
@@ -366,10 +390,11 @@ fn paragraph(id: ElementId, flat: Flat, note: Option<&str>, look: &Look) -> AnyE
         ..
     } = flat;
     let fonts = code_fonts(&styles, 0..text.len(), look);
-    let mut highlights: Vec<_> = styles
+    let highlights: Vec<_> = styles
         .into_iter()
         .map(|(range, style)| (range, highlight(style, look)))
         .collect();
+    let mut highlights = find::mark(highlights, &look.marks(&text), look.found);
     if let Some(note) = note {
         let start = text.len() + 1;
         text.push(' ');
@@ -405,10 +430,12 @@ fn paragraph_with_emoji(id: ElementId, flat: Flat, note: Option<&str>, look: &Lo
     let mut pieces: Vec<AnyElement> = Vec::new();
     let mut start = 0;
     let text = flat.text.as_str();
+    // Found in the whole text, so a match can run across words.
+    let marks = look.marks(text);
     // The words from `start` to `end`, as one piece.
     let cut = |start: &mut usize, end: usize, pieces: &mut Vec<AnyElement>| {
         if end > *start {
-            pieces.push(word(&id, pieces.len(), *start..end, &flat, look));
+            pieces.push(word(&id, pieces.len(), *start..end, &flat, &marks, look));
         }
         *start = end;
     };
@@ -451,8 +478,16 @@ fn paragraph_with_emoji(id: ElementId, flat: Flat, note: Option<&str>, look: &Lo
         .into_any_element()
 }
 
-/// One word of a paragraph, with its styles, clickable if it's in a link.
-fn word(id: &ElementId, index: usize, range: Range<usize>, flat: &Flat, look: &Look) -> AnyElement {
+/// One word of a paragraph, with its styles and the find bar's `marks`
+/// (in the whole paragraph), clickable if it's in a link.
+fn word(
+    id: &ElementId,
+    index: usize,
+    range: Range<usize>,
+    flat: &Flat,
+    marks: &[Range<usize>],
+    look: &Look,
+) -> AnyElement {
     let text = flat.text[range.clone()].to_owned();
     let highlights: Vec<_> = flat
         .styles
@@ -468,6 +503,7 @@ fn word(id: &ElementId, index: usize, range: Range<usize>, flat: &Flat, look: &L
             })
         })
         .collect();
+    let highlights = find::mark(highlights, &find::clip(marks, &range), look.found);
     let len = text.len();
     let styled = StyledText::new(text)
         .with_highlights(highlights)

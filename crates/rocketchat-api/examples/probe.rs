@@ -115,6 +115,9 @@ async fn run_checks(session: &Session) {
                     check_history(session, &room.room_id, kind).await;
                 }
             }
+            if let Some(room) = rooms.iter().find(|r| r.kind == RoomKind::Group && r.open) {
+                check_search(session, &room.room_id, room.kind).await;
+            }
         }
         Err(error) => println!("GET /api/v1/subscriptions.get → {}", describe(&error)),
     }
@@ -964,6 +967,93 @@ async fn check_activity(session: &Session, subscriptions: &[Subscription], me: &
         by_others(1),
         direct.len() - by_others(0) - by_others(1),
     );
+}
+
+/// Searching a group: for a word from one of its recent messages, as
+/// typed, in capitals, cut short, and as regular expressions, to see how
+/// the server matches. Counts only; the word isn't shown.
+async fn check_search(session: &Session, room_id: &str, kind: RoomKind) {
+    let label = "GET /api/v1/chat.search";
+    let messages = match session.history(room_id, kind, 50, None).await {
+        Ok(messages) => messages,
+        Err(error) => {
+            println!(
+                "{label} → no history to pick a word from: {}",
+                describe(&error)
+            );
+            return;
+        }
+    };
+    // A plain word of 6+ letters, from the newest message that has one.
+    let Some((source, word)) = messages.iter().find_map(|m| {
+        m.text
+            .split(|c: char| !c.is_alphabetic())
+            .find(|w| w.chars().count() >= 6 && w.chars().all(|c| c.is_ascii_lowercase()))
+            .map(|w| (m, w.to_owned()))
+    }) else {
+        println!("{label} → no plain word to search for in the latest messages");
+        return;
+    };
+    let start: String = word.chars().take(4).collect();
+    let middle: String = word.chars().skip(1).take(4).collect();
+    let tries = [
+        ("the word", word.clone()),
+        ("in capitals", word.to_uppercase()),
+        ("its first 4 letters", start.clone()),
+        ("4 letters from its middle", middle.clone()),
+        ("/word/i", format!("/{word}/i")),
+        ("/WORD/i", format!("/{}/i", word.to_uppercase())),
+        ("/WORD/ (no i)", format!("/{}/", word.to_uppercase())),
+        ("/middle/i", format!("/{middle}/i")),
+        ("/^start/i", format!("/^{start}/i")),
+        ("/start.*/i (a regex-only pattern)", format!("/{start}.*/i")),
+        ("the word, from:me", format!("{word} from:me")),
+    ];
+    for (what, text) in &tries {
+        match session.search(room_id, text, 20, 0).await {
+            Ok(found) => {
+                let newest_first = found.windows(2).all(|w| w[0].sent_at >= w[1].sent_at);
+                println!(
+                    "{label} {what} → {} found{}; source message {}",
+                    found.len(),
+                    if found.len() > 1 {
+                        if newest_first {
+                            ", newest first"
+                        } else {
+                            ", NOT newest first"
+                        }
+                    } else {
+                        ""
+                    },
+                    if found.iter().any(|m| m.id == source.id) {
+                        "among them"
+                    } else {
+                        "missing"
+                    },
+                );
+            }
+            Err(error) => println!("{label} {what} → {}", describe(&error)),
+        }
+    }
+    // Paging: the second page of 2 follows the first.
+    match (
+        session.search(room_id, &format!("/{start}/i"), 2, 0).await,
+        session.search(room_id, &format!("/{start}/i"), 2, 2).await,
+    ) {
+        (Ok(first), Ok(second)) => println!(
+            "{label} paging (2 at a time) → pages of {} and {}, {}",
+            first.len(),
+            second.len(),
+            if first.iter().any(|m| second.iter().any(|n| n.id == m.id)) {
+                "OVERLAPPING"
+            } else {
+                "no overlap"
+            }
+        ),
+        (Err(error), _) | (_, Err(error)) => {
+            println!("{label} paging → {}", describe(&error))
+        }
+    }
 }
 
 async fn check_history(session: &Session, room_id: &str, kind: RoomKind) {

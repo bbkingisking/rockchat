@@ -276,6 +276,27 @@ impl Session {
         Ok(response.messages)
     }
 
+    /// Messages in a room that match `text`: up to `count`, skipping the
+    /// first `offset`. The server reads `text` itself: plain words, or a
+    /// regular expression between slashes (`/deploy(ed)?/i`), and words
+    /// such as `from:username`, `has:url` or `before:`.
+    pub async fn search(
+        &self,
+        room_id: &str,
+        text: &str,
+        count: usize,
+        offset: usize,
+    ) -> Result<Vec<Message>, Error> {
+        let request = self.client.get("/api/v1/chat.search").query(&[
+            ("roomId", room_id.to_owned()),
+            ("searchText", text.to_owned()),
+            ("count", count.to_string()),
+            ("offset", offset.to_string()),
+        ]);
+        let response: HistoryResponse = send(self.authenticate(request)).await?;
+        Ok(response.messages)
+    }
+
     /// What changed in a room after `since`: messages sent or changed, and
     /// messages deleted. To keep a stored copy of a room current, pass the
     /// newest [`Message::updated_at`] (or [`crate::message::DeletedMessage::deleted_at`])

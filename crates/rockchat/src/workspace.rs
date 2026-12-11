@@ -33,7 +33,9 @@ use crate::prefetch::Prefetch;
 use crate::presence::Statuses;
 use crate::previews::Previews;
 use crate::room_list::{self, Filter, RoomEntry};
-use crate::room_view::{EditLastMessage, Forward, JumpTarget, Move, PasteFiles, RoomView};
+use crate::room_view::{
+    CloseFind, EditLastMessage, Forward, JumpTarget, Move, PasteFiles, RoomView,
+};
 use crate::saved_session::SavedSession;
 use crate::server_logo::ServerLogo;
 use crate::settings::Settings;
@@ -269,6 +271,8 @@ actions!(
     [
         /// Opens the room finder.
         FindRoom,
+        /// Opens the open room's find bar.
+        FindInRoom,
         /// Takes the focus out of the composer, so keys like `/` are shortcuts.
         LeaveComposer,
         /// Puts the focus back in the composer.
@@ -288,6 +292,8 @@ actions!(
         PreviousMessage,
         FirstMessage,
         LastMessage,
+        OlderMatch,
+        NewerMatch,
         HalfPageDown,
         HalfPageUp,
         ReplyToMessage,
@@ -325,7 +331,9 @@ const VIM_KEYS: &[(&str, &str)] = &[
     ("J  K", "Next or previous room"),
     ("gu", "Next room with something unread"),
     ("gt  gT", "Next or previous tab"),
-    ("/", "Find a room"),
+    ("/", "Find in this room"),
+    ("n  N", "Older or newer match (Escape: done)"),
+    (":", "Find a room"),
     ("i", "Back to the composer (insert mode)"),
     ("Escape", "Leave the composer (normal mode)"),
     ("?", "This list"),
@@ -362,17 +370,31 @@ const FIND_ROOM_KEY: &str = if cfg!(target_os = "macos") {
     "ctrl-k"
 };
 
+/// Cmd+F on macOS, Ctrl+F elsewhere.
+const FIND_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
+
 /// Apart from `bind_keys` so a test can check they all parse: a bad one
 /// panics at start-up.
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         // Works even while typing.
         KeyBinding::new(FIND_ROOM_KEY, FindRoom, Some("Workspace")),
+        // Finding in the room, from anywhere in it; in a text field too,
+        // over GPUI Kit's own Cmd+F (a code editor's search).
+        KeyBinding::new(FIND_KEY, FindInRoom, Some("Workspace")),
+        KeyBinding::new(FIND_KEY, FindInRoom, Some("Workspace > Input")),
+        // Escape in the find bar closes it, over the field's own Escape.
+        KeyBinding::new("escape", CloseFind, Some("Find > Input")),
         // Anywhere: the settings window has no workspace in it, and the
         // main window may have nothing focused.
         KeyBinding::new(SETTINGS_KEY, OpenSettings, None),
         // Like vim: shortcuts when no text field has the focus...
-        KeyBinding::new("/", FindRoom, Some("Workspace && !Input")),
+        KeyBinding::new("/", FindInRoom, Some("Workspace && !Input")),
+        KeyBinding::new(":", FindRoom, Some("Workspace && !Input")),
         KeyBinding::new("i", BackToComposer, Some("Workspace && !Input")),
         // ...and Escape leaves the composer (once it has nothing of its own
         // to close, like a menu).
@@ -394,6 +416,10 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("k", PreviousMessage, Some(VIM)),
         KeyBinding::new("up", PreviousMessage, Some(VIM)),
         KeyBinding::new("g g", FirstMessage, Some(VIM)),
+        // The find bar's matches, while it's open.
+        KeyBinding::new("n", OlderMatch, Some(VIM)),
+        KeyBinding::new("N", NewerMatch, Some(VIM)),
+        KeyBinding::new("escape", CloseFind, Some(VIM)),
         KeyBinding::new("G", LastMessage, Some(VIM)),
         KeyBinding::new("ctrl-d", HalfPageDown, Some(VIM)),
         KeyBinding::new("ctrl-u", HalfPageUp, Some(VIM)),
@@ -2370,6 +2396,19 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &HalfPageUp, _, cx| this.vim_move(Move::HalfPageUp, cx)),
             )
+            .on_action(cx.listener(|this, _: &FindInRoom, window, cx| {
+                this.on_open_room(cx, |view, cx| view.open_find(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OlderMatch, window, cx| {
+                this.on_open_room(cx, |view, cx| view.find_step(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &NewerMatch, window, cx| {
+                this.on_open_room(cx, |view, cx| view.find_step(false, window, cx))
+            }))
+            // Escape in normal mode: the find bar closes, if it's open.
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
+                this.on_open_room(cx, |view, cx| view.close_find_in_normal_mode(window, cx))
+            }))
             .on_action(cx.listener(|this, _: &ReplyToMessage, window, cx| {
                 this.on_open_room(cx, |view, cx| view.reply_at_cursor(window, cx))
             }))
