@@ -122,6 +122,7 @@ enum Setting {
     Appearance,
     TextSize,
     ReduceMotion,
+    CodeColors,
     Closing,
     VimMode,
     ServerLogo,
@@ -130,10 +131,11 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Setting; 8] = [
+    const ALL: [Setting; 9] = [
         Setting::TextSize,
         Setting::Appearance,
         Setting::ReduceMotion,
+        Setting::CodeColors,
         Setting::ServerLogo,
         Setting::Closing,
         Setting::VimMode,
@@ -146,6 +148,7 @@ impl Setting {
             Setting::Appearance
             | Setting::TextSize
             | Setting::ReduceMotion
+            | Setting::CodeColors
             | Setting::ServerLogo => Page::Appearance,
             Setting::Closing => Page::Window,
             Setting::VimMode => Page::Keyboard,
@@ -158,6 +161,7 @@ impl Setting {
             Setting::Appearance => "Theme",
             Setting::TextSize => "Text size",
             Setting::ReduceMotion => "Reduce motion",
+            Setting::CodeColors => "Code colors",
             Setting::Closing => "Closing the window",
             Setting::VimMode => "Vim mode",
             Setting::ServerLogo => "Server logo",
@@ -188,6 +192,7 @@ impl Setting {
                      closed."
                 )
             }
+            Setting::CodeColors => "Syntax highlighting for code blocks.".into(),
             Setting::VimMode => "Vim keys outside the composer; ? lists them.".into(),
             Setting::ServerLogo => "An animated logo that plays on loop while hovered.".into(),
             // "Last checked" follows, where it's drawn (see `last_checked`).
@@ -310,6 +315,7 @@ impl SettingsWindow {
             Setting::TextSize => settings.font_size != defaults.font_size,
             Setting::ReduceMotion => settings.reduce_motion != defaults.reduce_motion,
             Setting::Closing => settings.closing != defaults.closing,
+            Setting::CodeColors => settings.code_colors != defaults.code_colors,
             Setting::VimMode => settings.vim_mode != defaults.vim_mode,
             Setting::ServerLogo => self
                 .workspace
@@ -333,6 +339,9 @@ impl SettingsWindow {
                 Settings::update(window, cx, |s| s.reduce_motion = defaults.reduce_motion)
             }
             Setting::Closing => Settings::update(window, cx, |s| s.closing = defaults.closing),
+            Setting::CodeColors => {
+                Settings::update(window, cx, |s| s.code_colors = defaults.code_colors)
+            }
             Setting::VimMode => Settings::update(window, cx, |s| s.vim_mode = defaults.vim_mode),
             Setting::ServerLogo => {
                 _ = self
@@ -426,6 +435,14 @@ impl SettingsWindow {
                     })
                     .into_any_element()
             }
+            Setting::CodeColors => Switch::new("code-colors")
+                .checked(settings.code_colors)
+                .on_click(|checked, window, cx| {
+                    let checked = *checked;
+                    log::debug!("code colors: {}", if checked { "on" } else { "off" });
+                    Settings::update(window, cx, |s| s.code_colors = checked);
+                })
+                .into_any_element(),
             Setting::VimMode => Switch::new("vim-mode")
                 .checked(settings.vim_mode)
                 .on_click(|checked, window, cx| {

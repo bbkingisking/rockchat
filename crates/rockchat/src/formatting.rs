@@ -16,6 +16,7 @@ use gpui_kit::*;
 use rocketchat_api::markup::{Block, Emoji, Inline, LinkPreview};
 
 use crate::emoji::CustomEmojis;
+use crate::settings::Settings;
 
 /// Stands in for a custom emoji in a flattened paragraph's text.
 const PLACEHOLDER: char = '\u{FFFC}';
@@ -762,6 +763,8 @@ fn code_block(
 ) -> AnyElement {
     let theme = cx.theme();
     let colours = match language {
+        // Not wanted (the default): plain, and nothing worked out.
+        Some(_) if !Settings::get(cx).code_colors => Vec::new(),
         // Plain until worked out, off the main thread (see `code_highlight`).
         Some(language) => crate::code_highlight::highlights(language, &text)
             .map(|found| {

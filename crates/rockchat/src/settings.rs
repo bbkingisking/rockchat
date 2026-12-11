@@ -1,5 +1,6 @@
 //! What you can change about rockchat: light or dark, the text size,
-//! whether to reduce motion, vim mode, and how it updates itself.
+//! whether to reduce motion, syntax highlighting, vim mode, and how it
+//! updates itself.
 //!
 //! As in Zed, the defaults come from a file that's part of the app
 //! (`settings/default.yaml`, every setting documented), and yours sit on
@@ -75,6 +76,8 @@ pub struct Settings {
     pub appearance: Appearance,
     pub font_size: u8,
     pub reduce_motion: ReduceMotion,
+    /// Colour code blocks that name their language (see `code_highlight`).
+    pub code_colors: bool,
     pub vim_mode: bool,
     pub updates: Updates,
     pub closing: Closing,
@@ -119,6 +122,8 @@ struct Changes {
     #[serde(skip_serializing_if = "Option::is_none")]
     reduce_motion: Option<ReduceMotion>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    code_colors: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     vim_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     updates: Option<Updates>,
@@ -135,6 +140,7 @@ impl Changes {
             appearance: changed(settings.appearance, DEFAULTS.appearance),
             font_size: changed(settings.font_size, DEFAULTS.font_size),
             reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
+            code_colors: changed(settings.code_colors, DEFAULTS.code_colors),
             vim_mode: changed(settings.vim_mode, DEFAULTS.vim_mode),
             updates: changed(settings.updates, DEFAULTS.updates),
             closing: changed(settings.closing, DEFAULTS.closing),
@@ -146,6 +152,7 @@ impl Changes {
             appearance: self.appearance.unwrap_or(DEFAULTS.appearance),
             font_size: self.font_size.unwrap_or(DEFAULTS.font_size),
             reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
+            code_colors: self.code_colors.unwrap_or(DEFAULTS.code_colors),
             vim_mode: self.vim_mode.unwrap_or(DEFAULTS.vim_mode),
             updates: self.updates.unwrap_or(DEFAULTS.updates),
             closing: self.closing.unwrap_or(DEFAULTS.closing),
@@ -159,6 +166,7 @@ impl Changes {
             appearance: self.appearance?,
             font_size: self.font_size?,
             reduce_motion: self.reduce_motion?,
+            code_colors: self.code_colors?,
             vim_mode: self.vim_mode?,
             updates: self.updates?,
             closing: self.closing?,

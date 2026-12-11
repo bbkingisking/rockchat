@@ -18,6 +18,11 @@ font_size: 14
 #   off: always moving
 reduce_motion: system
 
+# Syntax highlighting for code blocks that name their language (```py).
+# Off by default: working out the colors takes a moment for each language,
+# not worth it if you don't read code here.
+code_colors: false
+
 # Vim keys outside the composer; ? lists them.
 vim_mode: false
 
