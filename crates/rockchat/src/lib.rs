@@ -232,6 +232,8 @@ pub fn run() {
         cx.set_quit_mode(QuitMode::Explicit);
         // Colour emoji wherever the system's fallback wouldn't find them.
         fonts::init(cx);
+        // Code blocks get their colours off the main thread; this redraws.
+        code_highlight::init(cx);
         // Ours after GPUI Kit's, so ours win where both bind a key.
         workspace::bind_keys(cx);
         // The menu bar, and Cmd+W, Cmd+Q and the like.

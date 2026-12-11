@@ -573,6 +573,9 @@ impl Workspace {
         }
         this.load_site_name(cx);
         this.emoji.update(cx, |emoji, cx| emoji.load(cx));
+        // Ready before the first room with code is drawn.
+        cx.background_spawn(async { crate::code_highlight::warm_up() })
+            .detach();
         this
     }
 

@@ -10,11 +10,18 @@
 //!
 //! The names are worked out once per block and kept ([`highlights`]): the
 //! timeline is drawn many times a second while it scrolls.
+//!
+//! Never on the main thread: the first block in a language compiles that
+//! language's patterns, a tenth of a second or more, and a long block takes
+//! a while too. A block is drawn plain until its colours are worked out, on
+//! a thread of its own; then the windows are drawn again (see [`init`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::mpsc;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+use gpui_kit::App;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
@@ -22,48 +29,124 @@ use syntect::util::LinesWithEndings;
 /// and only the stretches that get a colour.
 pub type Highlights = Vec<(Range<usize>, &'static str)>;
 
-/// The language definitions. Unpacking them takes tens of milliseconds, so
-/// it's done on the first block with a language, and only once.
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
-    log::debug!("code highlighting: loading the language definitions");
-    two_face::syntax::extra_newlines()
-});
+/// The language definitions, once loaded: by [`warm_up`] or the first
+/// block's colouring, both off the main thread. Unpacking them takes tens
+/// of milliseconds (several times that in a debug build).
+static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
 
-/// Blocks already worked out, by language and code.
-static KNOWN: LazyLock<Mutex<HashMap<Block, Arc<Highlights>>>> = LazyLock::new(Default::default);
+/// The language definitions, loading them if no one has yet. Not for the
+/// main thread.
+fn syntaxes() -> &'static SyntaxSet {
+    SYNTAXES.get_or_init(|| {
+        let started = std::time::Instant::now();
+        let syntaxes = two_face::syntax::extra_newlines();
+        log::debug!(
+            "code highlighting: loaded the language definitions in {:?}",
+            started.elapsed()
+        );
+        syntaxes
+    })
+}
+
+/// Loads the language definitions; for a background thread, so they're
+/// ready by the first block.
+pub fn warm_up() {
+    syntaxes();
+}
+
+/// Blocks worked out (`Some`) or being worked out (`None`), by language
+/// and code.
+static KNOWN: LazyLock<Mutex<HashMap<Block, Option<Arc<Highlights>>>>> =
+    LazyLock::new(Default::default);
 
 /// A block, as [`KNOWN`] tells them apart: its language and its code.
 type Block = (String, String);
 
-/// What each stretch of `code` is, for a block marked as `language`. Empty for
-/// a language we don't know, which then shows as plain text.
-pub fn highlights(language: &str, code: &str) -> Arc<Highlights> {
+/// Where blocks go to be worked out: one thread, one block at a time.
+static WORKER: OnceLock<Mutex<mpsc::Sender<Block>>> = OnceLock::new();
+
+/// Where the worker says a block is done; [`init`] listens.
+static DONE: OnceLock<async_channel::Sender<()>> = OnceLock::new();
+
+/// Once at startup: draws the windows again whenever blocks get their
+/// colours (several at once, once).
+pub fn init(cx: &mut App) {
+    let (done, finished) = async_channel::unbounded();
+    _ = DONE.set(done);
+    cx.spawn(async move |cx| {
+        while finished.recv().await.is_ok() {
+            while finished.try_recv().is_ok() {}
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+}
+
+/// What each stretch of `code` is, for a block marked as `language`; empty
+/// for a language we don't know, which then shows as plain text. `None`
+/// until worked out: the block is handed to the worker the first time it's
+/// asked for, and shows plain until then.
+pub fn highlights(language: &str, code: &str) -> Option<Arc<Highlights>> {
     let key = (language.to_owned(), code.to_owned());
-    if let Some(known) = KNOWN.lock().unwrap().get(&key) {
-        return known.clone();
+    let mut known = KNOWN.lock().unwrap();
+    if let Some(found) = known.get(&key) {
+        return found.clone();
     }
-    let found = match find_syntax(language) {
+    known.insert(key.clone(), None);
+    drop(known);
+    let worker = WORKER.get_or_init(|| Mutex::new(start_worker()));
+    _ = worker.lock().unwrap().send(key);
+    None
+}
+
+/// The thread that works blocks out, as they come.
+fn start_worker() -> mpsc::Sender<Block> {
+    let (send, blocks) = mpsc::channel::<Block>();
+    let started = std::thread::Builder::new()
+        .name("code highlighting".to_owned())
+        .spawn(move || {
+            for (language, code) in blocks {
+                let found = Arc::new(work_out(&language, &code));
+                KNOWN.lock().unwrap().insert((language, code), Some(found));
+                if let Some(done) = DONE.get() {
+                    _ = done.try_send(());
+                }
+            }
+        });
+    if let Err(error) = started {
+        // Code then stays plain; nothing else is lost.
+        log::warn!("code highlighting: couldn't start its thread: {error}");
+    }
+    send
+}
+
+/// What each stretch of `code` is, worked out here and now. Not for the
+/// main thread.
+fn work_out(language: &str, code: &str) -> Highlights {
+    match find_syntax(language) {
         Some(syntax) => {
+            let started = std::time::Instant::now();
+            let found = parse(syntax, code);
             log::debug!(
-                "code highlighting: {} bytes of {language} as {}",
+                "code highlighting: {} bytes of {language} as {}, in {:?}",
                 code.len(),
-                syntax.name
+                syntax.name,
+                started.elapsed()
             );
-            parse(syntax, code)
+            found
         }
         None => {
             log::debug!("code highlighting: no language called {language:?}");
             Highlights::new()
         }
-    };
-    let found = Arc::new(found);
-    KNOWN.lock().unwrap().insert(key, found.clone());
-    found
+    }
 }
 
 /// The proper name of a language a code block names (`py`: "Python"), or
-/// nothing if we don't know it.
+/// nothing if we don't know it, or don't yet: the definitions aren't
+/// loaded on the main thread, so until they're in, nothing.
 pub fn language_name(language: &str) -> Option<&'static str> {
+    SYNTAXES.get()?;
     find_syntax(language).map(|syntax| syntax.name.as_str())
 }
 
@@ -71,7 +154,7 @@ pub fn language_name(language: &str) -> Option<&'static str> {
 /// languages by file extension (`py`, `rs`, `sh`) and by name, any case
 /// (`python`, `Rust`), which covers what people write after ```.
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
-    SYNTAXES
+    syntaxes()
         .find_syntax_by_token(language)
         .filter(|syntax| syntax.name != "Plain Text")
 }
@@ -86,7 +169,7 @@ fn parse(syntax: &SyntaxReference, code: &str) -> Highlights {
     for line in LinesWithEndings::from(code) {
         // A line syntect can't parse is left plain; the next one carries on
         // from where this one started.
-        if let Ok(changes) = state.parse_line(line, &SYNTAXES) {
+        if let Ok(changes) = state.parse_line(line, syntaxes()) {
             // `changes` says, at each position in the line, how the scopes
             // change there; the text between two positions has the scopes
             // as they were after the first.
@@ -187,11 +270,11 @@ fn name_of(scope: Scope) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{highlights, language_name};
+    use super::{language_name, warm_up, work_out};
 
     /// The names `code`'s stretches got, with their text.
     fn named<'a>(language: &str, code: &'a str) -> Vec<(&'a str, &'static str)> {
-        highlights(language, code)
+        work_out(language, code)
             .iter()
             .map(|(range, name)| (&code[range.clone()], *name))
             .collect()
@@ -217,12 +300,13 @@ mod tests {
 
     #[test]
     fn languages_by_name_in_any_case() {
-        assert!(!highlights("Rust", "fn main() {}").is_empty());
-        assert!(!highlights("python", "x = 1").is_empty());
+        assert!(!work_out("Rust", "fn main() {}").is_empty());
+        assert!(!work_out("python", "x = 1").is_empty());
     }
 
     #[test]
     fn proper_names() {
+        warm_up();
         assert_eq!(language_name("py"), Some("Python"));
         assert_eq!(language_name("RUST"), Some("Rust"));
         assert_eq!(language_name("no-such-language"), None);
@@ -230,13 +314,13 @@ mod tests {
 
     #[test]
     fn unknown_languages_stay_plain() {
-        assert!(highlights("no-such-language", "fn main() {}").is_empty());
-        assert!(highlights("text", "fn main() {}").is_empty());
+        assert!(work_out("no-such-language", "fn main() {}").is_empty());
+        assert!(work_out("text", "fn main() {}").is_empty());
     }
 
     #[test]
     fn stretches_are_in_order_and_apart() {
-        let found = highlights("rust", "fn main() {\n    println!(\"{}\", 1 + 2);\n}\n");
+        let found = work_out("rust", "fn main() {\n    println!(\"{}\", 1 + 2);\n}\n");
         for pair in found.windows(2) {
             assert!(pair[0].0.end <= pair[1].0.start, "{found:?}");
         }

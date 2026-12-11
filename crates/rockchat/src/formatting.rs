@@ -762,10 +762,17 @@ fn code_block(
 ) -> AnyElement {
     let theme = cx.theme();
     let colours = match language {
+        // Plain until worked out, off the main thread (see `code_highlight`).
         Some(language) => crate::code_highlight::highlights(language, &text)
-            .iter()
-            .filter_map(|(range, name)| Some((range.clone(), theme.highlight_theme.style(name)?)))
-            .collect(),
+            .map(|found| {
+                found
+                    .iter()
+                    .filter_map(|(range, name)| {
+                        Some((range.clone(), theme.highlight_theme.style(name)?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         None => Vec::new(),
     };
     // "Python" for `py`; a language we don't know, as it was written.
