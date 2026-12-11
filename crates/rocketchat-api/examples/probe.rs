@@ -1008,6 +1008,13 @@ async fn check_search(session: &Session, room_id: &str, kind: RoomKind) {
         ("/^start/i", format!("/^{start}/i")),
         ("/start.*/i (a regex-only pattern)", format!("/{start}.*/i")),
         ("the word, from:me", format!("{word} from:me")),
+        // A slash inside the pattern: cut there, if the server splits on
+        // slashes, leaving a dangling backslash; written as \x2F, not.
+        (r"/word\/?/i (a slash, escaped)", format!(r"/{word}\/?/i")),
+        (
+            r"/word\x2F?/i (a slash, as \x2F)",
+            format!(r"/{word}\x2F?/i"),
+        ),
     ];
     for (what, text) in &tries {
         match session.search(room_id, text, 20, 0).await {

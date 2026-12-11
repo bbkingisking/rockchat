@@ -1120,18 +1120,25 @@ pub enum Search {
 
 impl Search {
     pub fn new(text: &str) -> Search {
-        if let Some(body) = text.strip_prefix('/')
-            && let Some((pattern, flags)) = body.rsplit_once('/')
-            && flags.chars().all(|c| "imxs".contains(c))
-        {
-            let flags = if flags.is_empty() {
-                String::new()
-            } else {
-                format!("(?{flags})")
-            };
-            // A bad one finds nothing, as a pattern nothing matches.
-            let regex = fancy_regex::Regex::new(&format!("{flags}{pattern}"))
-                .unwrap_or_else(|_| fancy_regex::Regex::new("[^\\s\\S]").unwrap());
+        // Cut at every slash, as the real server does: `/a\/b/i` is the
+        // pattern `a\` with flags `b` (and finds nothing).
+        let parts: Vec<&str> = text.split('/').collect();
+        if parts.len() >= 3 && parts[0].is_empty() {
+            let (pattern, flags) = (parts[1], parts[2]);
+            let regex = flags
+                .chars()
+                .all(|c| "imxs".contains(c))
+                .then(|| {
+                    let flags = if flags.is_empty() {
+                        String::new()
+                    } else {
+                        format!("(?{flags})")
+                    };
+                    fancy_regex::Regex::new(&format!("{flags}{pattern}")).ok()
+                })
+                .flatten()
+                // A bad one finds nothing, as a pattern nothing matches.
+                .unwrap_or_else(|| fancy_regex::Regex::new("[^\\s\\S]").unwrap());
             return Search::Regex(regex);
         }
         // Filters like `from:me` aren't supported here: left out.
@@ -1171,6 +1178,9 @@ mod tests {
         assert!(words.matches("The Deploy went fine"));
         assert!(!words.matches("redeploy"));
         assert!(!Search::new("depl").matches("deploy"));
+        // Cut at the slash, as the real server: nothing found.
+        assert!(!Search::new(r"/a\/b/i").matches("a/b"));
+        assert!(Search::new(r"/a\x2Fb/i").matches("A/B"));
     }
 
     use super::*;

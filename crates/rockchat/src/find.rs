@@ -41,9 +41,34 @@ pub fn query(typed: &str, regex: bool) -> Result<Option<Query>, String> {
     // Checked here before it's sent: the server says little about a bad one.
     let pattern = Regex::new(&format!("(?i){source}")).map_err(|error| error.to_string())?;
     Ok(Some(Query {
-        server: format!("/{source}/i"),
+        server: format!("/{}/i", without_slashes(&source)),
         pattern,
     }))
+}
+
+/// `pattern` with each slash (`/`, or `\/` escaped) written `\x2F`, which
+/// matches the same: the server cuts its `/pattern/flags` at every slash,
+/// even an escaped one (see the probe).
+fn without_slashes(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' => out.push_str(r"\x2F"),
+            // An escape and what it escapes, as they are, unless that's
+            // a slash.
+            '\\' => match chars.next() {
+                Some('/') => out.push_str(r"\x2F"),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            },
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Where `pattern` matches in `text`, in order and apart. Empty matches
@@ -142,6 +167,22 @@ mod tests {
         let query = query(r"deploy(ed)?\b", true).unwrap().unwrap();
         assert_eq!(query.server, r"/deploy(ed)?\b/i");
         assert_eq!(matches(&query.pattern, "Deployed deploys"), [0..8]);
+    }
+
+    #[test]
+    fn slashes_go_as_x2f() {
+        let query = query("https://example.com/a", false).unwrap().unwrap();
+        assert_eq!(query.server, r"/https:\x2F\x2Fexample\.com\x2Fa/i");
+        assert_eq!(
+            matches(&query.pattern, "see https://example.com/a"),
+            [4..25]
+        );
+        // Typed as a regex: escaped or not, and an escaped backslash kept.
+        assert_eq!(query_server(r"a/b\/c\\d", true), r"/a\x2Fb\x2Fc\\d/i");
+    }
+
+    fn query_server(typed: &str, regex: bool) -> String {
+        query(typed, regex).unwrap().unwrap().server
     }
 
     #[test]
