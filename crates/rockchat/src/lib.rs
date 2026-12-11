@@ -225,6 +225,11 @@ pub fn run() {
     app.run(|cx| {
         // Sets up themes and component state; must run before any window opens.
         init(cx);
+        // Quit only when we say. GPUI otherwise quits on Linux as soon as
+        // the last window closes, as it does when Ctrl+W closes the window
+        // to the tray; `menus::install` quits when the last window closes
+        // and it didn't go to the tray.
+        cx.set_quit_mode(QuitMode::Explicit);
         // Colour emoji wherever the system's fallback wouldn't find them.
         fonts::init(cx);
         // Ours after GPUI Kit's, so ours win where both bind a key.
