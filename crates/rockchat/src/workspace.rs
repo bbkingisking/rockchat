@@ -1,7 +1,7 @@
 //! The signed-in part of the app: the room list on the left, the open room on the right.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::actions::{SelectDown, SelectUp};
+use gpui_kit::base::actions::{Cancel, SelectDown, SelectUp};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
@@ -1988,19 +1988,14 @@ impl Workspace {
                 return menu;
             };
             let current = workspace.read(cx).my_status;
-            let mut menu = menu.min_w(ME_MENU_WIDTH).label("Status");
-            for (status, name) in STATUSES {
-                let workspace = workspace.downgrade();
-                menu = menu.item(
-                    PopupMenuItem::new(name)
-                        .checked(current == Some(status))
-                        .on_click(move |_, window, cx| {
-                            _ = workspace.update(cx, |workspace, cx| {
-                                workspace.set_status(status, window, cx)
-                            });
-                        }),
-                );
-            }
+            let picker = workspace.downgrade();
+            let menu = menu.min_w(ME_MENU_WIDTH).item(
+                // Disabled so the row as a whole doesn't light up or close
+                // the menu: its @s are the buttons.
+                PopupMenuItem::element(move |_, cx| status_picker(picker.clone(), current, cx))
+                    .accessibility_label("Status")
+                    .disabled(true),
+            );
             let log_out = workspace.downgrade();
             menu.separator()
                 .item(
@@ -2370,6 +2365,70 @@ const STATUSES: [(UserStatus, &str); 4] = [
     (UserStatus::Busy, "Busy"),
     (UserStatus::Offline, "Invisible"),
 ];
+
+/// The colour of each status's @: Rocket.Chat's own (green, yellow, red,
+/// grey).
+fn status_color(status: UserStatus, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match status {
+        UserStatus::Online => theme.green,
+        UserStatus::Away => theme.yellow,
+        UserStatus::Busy => theme.red,
+        _ => theme.muted_foreground,
+    }
+}
+
+/// Your menu's status row: an @ per status in its colour, spread evenly
+/// across the menu, yours on a highlight, wider, and spelled out beside its
+/// @. Clicking one sets it and closes the menu.
+fn status_picker(
+    workspace: WeakEntity<Workspace>,
+    current: Option<UserStatus>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let ats = STATUSES.iter().map(|&(status, label)| {
+        let workspace = workspace.clone();
+        let yours = current == Some(status);
+        let mut cell = div()
+            .id(label)
+            .h_6()
+            .min_w_0()
+            .flex()
+            .gap_1()
+            .items_center()
+            .justify_center()
+            .rounded(ITEM_RADIUS)
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.accent))
+            .when(yours, |this| this.bg(theme.accent));
+        // Equal shares, yours almost three.
+        cell.style().flex_basis = Some(px(0.).into());
+        cell.style().flex_grow = Some(if yours { 2.8 } else { 1. });
+        cell.on_click(move |_, window, cx| {
+            log::debug!("status picked: {label}");
+            _ = workspace.update(cx, |workspace, cx| workspace.set_status(status, window, cx));
+            window.dispatch_action(Box::new(Cancel), cx);
+        })
+        .child(Icon::new(IconName::AtSign).text_color(status_color(status, cx)))
+        .when(yours, |this| {
+            this.child(
+                div()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(label),
+            )
+        })
+    });
+    div()
+        .w_full()
+        .flex()
+        .gap_1()
+        .py_1()
+        .children(ats)
+        .into_any_element()
+}
 
 /// You in the sidebar's bottom bar: a row drawn like the rooms' (GPUI Kit's
 /// sidebar rows: 28 px tall, 8 px in, the accent on hover and while your
