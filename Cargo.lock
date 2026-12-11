@@ -6298,7 +6298,7 @@ dependencies = [
 
 [[package]]
 name = "rockchat"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "axum",
@@ -6337,7 +6337,7 @@ dependencies = [
 
 [[package]]
 name = "rocketchat-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
