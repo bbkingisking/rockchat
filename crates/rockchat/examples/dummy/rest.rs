@@ -707,6 +707,15 @@ async fn file_upload(
             return StatusCode::FORBIDDEN.into_response();
         }
     }
+    // The thumbnail of a picture the user sent, made as it's asked for.
+    if let Some(original) = id.strip_suffix("-thumb")
+        && let Some(upload) = world.lock().unwrap().uploads.get(original)
+    {
+        return match crate::files::shrunk(&upload.bytes) {
+            Some(bytes) => ([(header::CONTENT_TYPE, "image/png")], bytes).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     // Something the user sent, or something made up.
     if let Some(upload) = world.lock().unwrap().uploads.get(&id) {
         return (

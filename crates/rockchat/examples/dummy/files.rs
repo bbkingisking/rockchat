@@ -3,7 +3,9 @@
 //! the world.
 //!
 //! Shaped like the real server's (see the probe): a picture has its URL,
-//! type, dimensions and a tiny base64 preview; a video, its URL and type; a
+//! type, dimensions and a tiny base64 preview, and if it's bigger than
+//! 480×360 the URL and dimensions are a thumbnail's (a file of its own, at
+//! `/file-upload/{id}-thumb/...`), the title linking the whole picture; a video, its URL and type; a
 //! file, a link; a quote, a link to the quoted message. The files are served
 //! at `/file-upload/{id}/{name}`, for the login's cookies only, as for real.
 
@@ -15,6 +17,21 @@ use serde_json::{Value, json};
 /// The sizes pictures come in: landscape, portrait, square, and one bigger
 /// than any screen bubble.
 const SIZES: [(u32, u32); 4] = [(640, 400), (360, 540), (480, 480), (2000, 1200)];
+
+/// The server's default thumbnail size: bigger pictures get a copy within it.
+const THUMBNAIL: (u32, u32) = (480, 360);
+
+/// A picture's thumbnail size, if it needs one (as the server: only when
+/// it's bigger than the thumbnail).
+fn thumbnail((width, height): (u32, u32)) -> Option<(u32, u32)> {
+    let scale = (THUMBNAIL.0 as f32 / width as f32).min(THUMBNAIL.1 as f32 / height as f32);
+    (scale < 1.).then(|| {
+        (
+            ((width as f32 * scale).round() as u32).max(1),
+            ((height as f32 * scale).round() as u32).max(1),
+        )
+    })
+}
 
 /// FNV-1a: a stable number from a string.
 fn hash(text: &str) -> u32 {
@@ -28,14 +45,19 @@ pub fn attachment(id: &str, quoting: (&str, &str, &str)) -> Value {
     let base = format!("/file-upload/{id}");
     match hash(id) % 10 {
         0..=5 => {
-            let (width, height) = SIZES[(hash(id) / 10) as usize % SIZES.len()];
+            let size = SIZES[(hash(id) / 10) as usize % SIZES.len()];
             let url = format!("{base}/photo.png");
+            // What the message shows: the thumbnail, if there's one.
+            let (shown, (width, height)) = match thumbnail(size) {
+                Some(small) => (format!("{base}-thumb/photo.png"), small),
+                None => (url.clone(), size),
+            };
             json!({
                 "type": "file",
                 "title": "photo.png",
                 "title_link": url,
                 "title_link_download": true,
-                "image_url": url,
+                "image_url": shown,
                 "image_type": "image/png",
                 "image_dimensions": { "width": width, "height": height },
                 "image_preview": base64::engine::general_purpose::STANDARD
@@ -100,7 +122,17 @@ pub fn uploaded(id: &str, upload: &crate::world::Upload) -> Value {
             let decoder = png::Decoder::new(Cursor::new(&upload.bytes));
             if let Ok(reader) = decoder.read_info() {
                 let info = reader.info();
-                json["image_dimensions"] = json!({ "width": info.width, "height": info.height });
+                let size = (info.width, info.height);
+                // Bigger than a thumbnail: the message shows one (served by
+                // `shrunk`), the title links the whole picture.
+                let (width, height) = match thumbnail(size) {
+                    Some(small) => {
+                        json["image_url"] = json!(format!("/file-upload/{id}-thumb/{name}"));
+                        small
+                    }
+                    None => size,
+                };
+                json["image_dimensions"] = json!({ "width": width, "height": height });
             }
         }
         "video" | "audio" => {
@@ -128,6 +160,12 @@ const NOT_A_VIDEO: &[u8] = b"not a real video, from the dummy server\n";
 pub fn file(id: &str, name: &str) -> Option<(&'static str, Vec<u8>)> {
     match name {
         "photo.png" => {
+            // The thumbnail: the same picture, smaller (same colours: same seed).
+            if let Some(original) = id.strip_suffix("-thumb") {
+                let size = SIZES[(hash(original) / 10) as usize % SIZES.len()];
+                let (width, height) = thumbnail(size)?;
+                return Some(("image/png", picture(original, width, height)));
+            }
             let (width, height) = SIZES[(hash(id) / 10) as usize % SIZES.len()];
             Some(("image/png", picture(id, width, height)))
         }
@@ -135,6 +173,34 @@ pub fn file(id: &str, name: &str) -> Option<(&'static str, Vec<u8>)> {
         "notes.txt" => Some(("text/plain", NOTES.as_bytes().to_vec())),
         _ => None,
     }
+}
+
+/// An uploaded PNG at its thumbnail size (nearest pixel: it's pretend), or
+/// `None` if it isn't a PNG bigger than a thumbnail.
+pub fn shrunk(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    let (small_width, small_height) = thumbnail((width, height))?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    let channels = frame.color_type.samples();
+    let mut small = Vec::with_capacity((small_width * small_height) as usize * channels);
+    for y in 0..small_height {
+        for x in 0..small_width {
+            let from_x = (x * width / small_width) as usize;
+            let from_y = (y * height / small_height) as usize;
+            let at = from_y * frame.line_size + from_x * channels;
+            small.extend_from_slice(&pixels[at..at + channels]);
+        }
+    }
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(Cursor::new(&mut png), small_width, small_height);
+    encoder.set_color(frame.color_type);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().ok()?.write_image_data(&small).ok()?;
+    Some(png)
 }
 
 /// A diagonal gradient between two colours picked from `seed`, as PNG.

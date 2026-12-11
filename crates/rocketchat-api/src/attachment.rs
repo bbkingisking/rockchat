@@ -50,7 +50,11 @@ impl Attachment {
                     .and_then(Value::as_u64)
                     .and_then(|n| u32::try_from(n).ok())
             };
+            // Rocket.Chat links the original from the title; with thumbnails
+            // on, `image_url` (and its dimensions) is the thumbnail's.
+            let original = text("title_link").filter(|link| *link != url);
             return Some(Attachment::Image(Image {
+                original,
                 width: side("width"),
                 height: side("height"),
                 // A tiny picture as base64, for while the real one loads.
@@ -111,13 +115,26 @@ pub struct File {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
+    /// The picture to show in a message. With thumbnails on (the server's
+    /// default), a smaller copy: [`Image::full_url`] is the whole picture.
     pub file: File,
+    /// The whole picture, when the server made a smaller copy for `file`
+    /// (a thumbnail): the attachment's `title_link`.
+    pub original: Option<String>,
     /// In pixels, if the server says: enough to make room before loading.
+    /// Those of `file` (so of the thumbnail, if there is one).
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// A tiny version (a few pixels across, usually JPEG) to show blurred
     /// while the real one loads.
     pub preview: Option<Vec<u8>>,
+}
+
+impl Image {
+    /// Where the whole picture is: the original, if there's a thumbnail.
+    pub fn full_url(&self) -> &str {
+        self.original.as_deref().unwrap_or(&self.file.url)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +222,22 @@ mod tests {
         assert_eq!(image.file.size, Some(1234));
         assert_eq!((image.width, image.height), (Some(640), Some(400)));
         assert_eq!(image.preview.as_deref(), Some(&b"hello"[..]));
+        // No thumbnail: the picture is the whole picture.
+        assert_eq!(image.original, None);
+        assert_eq!(image.full_url(), "/file-upload/a/photo.png");
+
+        // With a thumbnail: `image_url` is the small copy, the title the original.
+        let thumbnailed = Attachment::from_json(&json!({
+            "title": "photo.png",
+            "title_link": "/file-upload/a/photo.png",
+            "image_url": "/file-upload/t/photo.png",
+            "image_dimensions": { "width": 480, "height": 300 },
+        }));
+        let Some(Attachment::Image(thumbnailed)) = thumbnailed else {
+            panic!("not an image: {thumbnailed:?}");
+        };
+        assert_eq!(thumbnailed.file.url, "/file-upload/t/photo.png");
+        assert_eq!(thumbnailed.full_url(), "/file-upload/a/photo.png");
 
         let video = Attachment::from_json(&json!({
             "title": "clip.mp4", "video_url": "/file-upload/b/clip.mp4", "video_type": "video/mp4",

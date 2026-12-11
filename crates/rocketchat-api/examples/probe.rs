@@ -717,6 +717,121 @@ async fn check_upload(session: &Session, room: &Room) {
         Ok(()) => println!("  delete it → ok"),
         Err(error) => println!("  delete it → {}", describe(&error)),
     }
+    check_thumbnail(session, room).await;
+}
+
+/// Sends a picture bigger than the server's default thumbnail (480×360):
+/// does the message show a smaller copy, and link the whole picture?
+async fn check_thumbnail(session: &Session, room: &Room) {
+    let (width, height) = (960, 720);
+    let png = grey_png(width, height);
+    let uploaded = match session
+        .upload(&room.id, "probe-big.png", "image/png", png.clone())
+        .await
+    {
+        Ok(uploaded) => uploaded,
+        Err(error) => {
+            println!("big picture: upload → {}", describe(&error));
+            return;
+        }
+    };
+    let with = FileMessage {
+        msg: Some("rockchat probe thumbnail test".into()),
+        description: None,
+        thread_id: None,
+    };
+    let sent = match session.send_upload(&room.id, &uploaded.id, &with).await {
+        Ok(message) => message,
+        Err(error) => {
+            println!("big picture: send → {}", describe(&error));
+            return;
+        }
+    };
+    let attachments = sent.attachments();
+    match attachments.iter().find_map(|a| match a {
+        Attachment::Image(image) => Some(image),
+        _ => None,
+    }) {
+        None => println!("big picture ({width}×{height}) → no picture in the message"),
+        Some(image) => {
+            println!(
+                "big picture ({width}×{height}, {} bytes) → shown {:?}×{:?}; a separate original: {}",
+                png.len(),
+                image.width,
+                image.height,
+                image.original.is_some(),
+            );
+            for (what, url) in [("shown", image.file.url.as_str()), ("whole", image.full_url())] {
+                match session.download(url).await {
+                    Ok(download) => println!(
+                        "  {what} picture → {} bytes, same as sent: {}",
+                        download.bytes.len(),
+                        download.bytes == png
+                    ),
+                    Err(error) => println!("  {what} picture → {}", describe(&error)),
+                }
+            }
+        }
+    }
+    match session.delete(&room.id, &sent.id).await {
+        Ok(()) => println!("  delete it → ok"),
+        Err(error) => println!("  delete it → {}", describe(&error)),
+    }
+}
+
+/// A greyscale gradient as a PNG, uncompressed (stored deflate blocks): no
+/// image library needed.
+fn grey_png(width: u32, height: u32) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        png.extend((data.len() as u32).to_be_bytes());
+        let start = png.len();
+        png.extend(kind);
+        png.extend(data);
+        let crc = crc32(&png[start..]);
+        png.extend(crc.to_be_bytes());
+    }
+    // Each row: filter 0, then a pixel per byte.
+    let mut raw = Vec::with_capacity(((width + 1) * height) as usize);
+    for y in 0..height {
+        raw.push(0);
+        raw.extend((0..width).map(|x| ((x + y) % 256) as u8));
+    }
+    // zlib: header, stored blocks of up to 65535 bytes, Adler-32.
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(i + 1 == blocks.len()));
+        let len = block.len() as u16;
+        zlib.extend(len.to_le_bytes());
+        zlib.extend((!len).to_le_bytes());
+        zlib.extend(*block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &raw {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend(((b << 16) | a).to_be_bytes());
+
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut header = Vec::new();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]); // 8-bit greyscale
+    chunk(&mut png, b"IHDR", &header);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    png
 }
 
 async fn print_latest(session: &Session, room: &Room, message_id: &str, label: &str) {

@@ -557,8 +557,9 @@ pub fn quote_box(author: Option<SharedString>, text: SharedString, cx: &App) -> 
 }
 
 /// Shows a picture full size in a dialog: what the bubble has (or the
-/// preview) at once, the whole picture as it arrives. Escape or a click
-/// outside closes it.
+/// preview) at once, the whole picture as it arrives: the original, not
+/// the server's thumbnail the bubble shows. Escape or a click outside
+/// closes it.
 fn show_full(
     image: attachment::Image,
     store: Entity<Attachments>,
@@ -566,15 +567,18 @@ fn show_full(
     cx: &mut App,
 ) {
     let session = store.read(cx).session.clone();
-    let viewer = cx.new(|cx| Viewer::new(session, image.file.url.clone(), cx));
+    let viewer = cx.new(|cx| Viewer::new(session, image.full_url().to_owned(), cx));
     window.open_dialog(cx, move |dialog, window, cx| {
-        let full = match &viewer.read(cx).full {
-            Some(prepared) => Some(prepared.clone()),
-            None => store.read(cx).prepared(&image.file.url).cloned(),
-        };
-        let (width, height) = match (image.width, image.height, &full) {
-            (Some(width), Some(height), _) => (width, height),
-            (_, _, Some(full)) => (full.width, full.height),
+        let whole = viewer.read(cx).full.clone();
+        let full = whole
+            .clone()
+            .or_else(|| store.read(cx).prepared(&image.file.url).cloned());
+        // The whole picture's own size once it's here: the message's is the
+        // thumbnail's, and a picture is never drawn larger than it is.
+        let (width, height) = match (&whole, image.width, image.height, &full) {
+            (Some(whole), ..) => (whole.width, whole.height),
+            (None, Some(width), Some(height), _) => (width, height),
+            (None, _, _, Some(full)) => (full.width, full.height),
             _ => UNSIZED,
         };
         let viewport = window.viewport_size();
@@ -634,6 +638,7 @@ struct Viewer {
 
 impl Viewer {
     fn new(session: Session, url: String, cx: &mut Context<Self>) -> Self {
+        log::debug!("viewer: downloading the whole picture, {url}");
         let task = cx.spawn(async move |this, cx| {
             let download = tokio_bridge::run(async move { session.download(&url).await }).await;
             let prepared = match download {
@@ -646,6 +651,13 @@ impl Viewer {
                     None
                 }
             };
+            if let Some(prepared) = &prepared {
+                log::debug!(
+                    "viewer: the whole picture, {}×{}",
+                    prepared.width,
+                    prepared.height
+                );
+            }
             _ = this.update(cx, |this, cx| {
                 this.full = prepared;
                 cx.notify();
