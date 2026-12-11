@@ -592,11 +592,9 @@ impl SettingsWindow {
                             .child(title)
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
                                 match setting {
-                                    Setting::Updates => format!(
-                                        "{} {}",
-                                        setting.description(),
-                                        last_checked(cx)
-                                    ),
+                                    Setting::Updates => {
+                                        format!("{} {}", setting.description(), last_checked(cx))
+                                    }
                                     _ => setting.description(),
                                 },
                             )),
