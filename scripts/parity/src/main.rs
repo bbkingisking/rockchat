@@ -34,6 +34,9 @@ struct Feature {
     status: Option<Status>,
     linux: Option<Status>,
     macos: Option<Status>,
+    /// Whether the official client has it: yes when left out, as it has
+    /// nearly everything; no for rockchat's own features.
+    official: Option<Status>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -94,7 +97,7 @@ fn page(categories: &[Category]) -> Result<String, String> {
     for category in categories {
         write!(
             rows,
-            "<tbody><tr class=\"category\"><th colspan=\"3\">{}</th></tr>",
+            "<tbody><tr class=\"category\"><th colspan=\"4\">{}</th></tr>",
             escape(&category.category)
         )
         .unwrap();
@@ -109,6 +112,13 @@ fn page(categories: &[Category]) -> Result<String, String> {
             };
             let linux = status(feature.linux, "Linux")?;
             let macos = status(feature.macos, "macOS")?;
+            let official = feature.official.unwrap_or(Status::Done);
+            if official == Status::Never {
+                return Err(format!(
+                    "\"{}\" ({}): official can only be done or todo",
+                    feature.name, category.category
+                ));
+            }
             write!(
                 rows,
                 "<tr><td class=\"feature\">{}</td>",
@@ -119,6 +129,8 @@ fn page(categories: &[Category]) -> Result<String, String> {
                 let (class, text) = platform.cell();
                 write!(rows, "<td class=\"status {class}\">{text}</td>").unwrap();
             }
+            let (class, text) = official.cell();
+            write!(rows, "<td class=\"status official {class}\">{text}</td>").unwrap();
             rows.push_str("</tr>");
             count += 1;
         }
@@ -140,7 +152,10 @@ fn page(categories: &[Category]) -> Result<String, String> {
 <h1>Feature parity</h1>
 <p class="lede">rockchat vs the official Rocket.Chat client · {count} features</p>
 <table>
-<thead><tr><th class="feature">Feature</th><th class="platform">Linux</th><th class="platform">macOS</th></tr></thead>
+<thead>
+<tr class="who"><th class="feature" rowspan="2">Feature</th><th class="group" colspan="2">rockchat</th><th class="group official" rowspan="2">Official</th></tr>
+<tr class="platforms"><th class="platform">Linux</th><th class="platform">macOS</th></tr>
+</thead>
 {rows}
 </table>
 </div>

@@ -9,8 +9,10 @@
 #   where:  where it lives in the official client, then the endpoint or
 #           stream; optional, not shown on the page
 #   status: done | todo | never (not planned)
-#           for both platforms; when they differ, give linux: and macos:
-#           instead (either one overrides status:)
+#           rockchat's, for both platforms; when they differ, give linux:
+#           and macos: instead (either one overrides status:)
+#   official: done | todo, whether the official client has it; done when
+#           left out, so only rockchat's own features need it (todo)
 
 - category: Signing in
   features:
@@ -29,9 +31,6 @@
     - name: Log out
       where: user menu; logout
       status: done
-    - name: Log in with a personal access token (the library can; the login screen can't)
-      where: X-Auth-Token
-      status: never
     - name: "SSO: OAuth, SAML, CAS"
       where: login page; settings.oauth
       status: todo
@@ -143,6 +142,9 @@
     - name: Server-synced preferences
       where: users.getPreferences, users.setPreferences
       status: never
+    - name: Portable settings
+      status: done
+      official: todo
 
 - category: Status and presence
   features:
@@ -224,6 +226,9 @@
     - name: Teams panel
       where: sidebar → Teams
       status: todo
+    - name: Name and avatar overrides
+      status: done
+      official: todo
 
 - category: Creating and finding
   features:
@@ -267,7 +272,7 @@
       where: Create new, composer +, message menu; rooms.createDiscussion
       status: todo
 
-- category: The room's toolbar
+- category: Rooms
   features:
     - name: Find in the room (server search, regex)
       where: Search messages; chat.search
@@ -320,21 +325,6 @@
     - name: Banned users
       where: Banned users
       status: todo
-    - name: "Team: its channels, its info"
-      where: Team channels, Team info; teams.*
-      status: todo
-    - name: Call, video call
-      where: Call, Video call; media-calls.*, video-conference.*
-      status: todo
-    - name: Encrypted room toggle
-      where: E2E; e2e.*
-      status: todo
-    - name: Outlook calendar
-      where: Outlook; calendar-events.*
-      status: never
-    - name: Apps' buttons
-      where: Apps; apps/*
-      status: never
 
 - category: Messages
   features:
@@ -699,10 +689,16 @@
       status: never
     - name: Server's own logo / favicon in the window
       status: done
+    - name: Your own animated logo for your server, kept on your machine
+      status: done
+      official: todo
     - name: Settings window
       status: done
-    - name: Keyboard shortcuts; vim mode (rockchat's own)
+    - name: Keyboard shortcuts
       status: done
+    - name: Vim keys for getting around
+      status: done
+      official: todo
     - name: Only one copy running
       status: done
     - name: Remembers the last room

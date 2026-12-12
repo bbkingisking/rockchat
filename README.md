@@ -20,3 +20,16 @@ To try the client without a real account, clone the repo and run:
 cargo run --example sandbox --release
 ```
 
+## Features
+
+A full feature breakdown between rockchat and the official Electron client can be seen on the [feature parity page](https://rockchat-parity.surge.sh/). The current TL;DR is that if you use RocketChat for basic text messaging, file attachments, and status management, then rockchat is ready to be your daily driver. If you rely on voice, video calls, and integrations with external plugins, it is not.
+
+The goal for v1.0.0 is to support all features currently marked as "No" on the feature parity page.
+
+Rockchat also has several features not present in the official client:
+
+- Name and avatar overrides for contacts. Kept client side.
+- Vim keys for navigating the client.
+- Portable settings (all settings are stored in a single YAML file).
+- Custom animated logos for your server. Kept client side.
+- `linux-aarch64` native client.
