@@ -7,6 +7,7 @@ mod cache;
 mod code_highlight;
 mod dock;
 mod emoji;
+mod emoji_names;
 mod emoji_picker;
 mod find;
 mod fonts;

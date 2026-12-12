@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::emoji::CustomEmojis;
+use crate::emoji_names;
 use crate::formatting;
 
 /// Emoji to a row, a cell's side, the emoji's size in it.
@@ -35,30 +36,45 @@ struct Entry {
     category: &'static str,
 }
 
-/// The standard ones, in JoyPixels' order (`data/joypixels-picker.tsv`).
+/// The standard ones, in Unicode's order and groups (from the `emojis`
+/// crate), none newer than the server knows ([`emoji_names::NEWEST`]); each
+/// found by the name it's sent as, GitHub's names and its Unicode name.
 fn standard() -> &'static [Entry] {
     static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
     ENTRIES.get_or_init(|| {
-        include_str!("../data/joypixels-picker.tsv")
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| {
-                let mut fields = line.split('\t');
-                let (category, name, text, words) = (
-                    fields.next()?,
-                    fields.next()?,
-                    fields.next()?,
-                    fields.next()?,
-                );
-                Some(Entry {
+        let names = emoji_names::standard();
+        let entries: Vec<Entry> = emojis::iter()
+            .filter(|emoji| emoji.unicode_version() <= emoji_names::NEWEST)
+            .map(|emoji| {
+                let name = names.name(emoji);
+                let mut words = vec![name.clone()];
+                words.extend(emoji.shortcodes().filter(|s| *s != name).map(str::to_owned));
+                words.push(emoji.name().to_lowercase());
+                Entry {
                     name: name.into(),
-                    text: Some(text),
-                    words: format!("{name} {words}").into(),
-                    category,
-                })
+                    text: Some(emoji.as_str()),
+                    words: words.join(" ").into(),
+                    category: category(emoji.group()),
+                }
             })
-            .collect()
+            .collect();
+        log::debug!("emoji picker: {} standard emoji", entries.len());
+        entries
     })
+}
+
+/// A Unicode group's category: smileys and people together.
+fn category(group: emojis::Group) -> &'static str {
+    match group {
+        emojis::Group::SmileysAndEmotion | emojis::Group::PeopleAndBody => "people",
+        emojis::Group::AnimalsAndNature => "nature",
+        emojis::Group::FoodAndDrink => "food",
+        emojis::Group::TravelAndPlaces => "travel",
+        emojis::Group::Activities => "activity",
+        emojis::Group::Objects => "objects",
+        emojis::Group::Symbols => "symbols",
+        emojis::Group::Flags => "flags",
+    }
 }
 
 /// A category's heading in the grid.

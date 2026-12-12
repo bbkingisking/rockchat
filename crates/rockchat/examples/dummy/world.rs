@@ -1077,11 +1077,11 @@ fn react_with_everything(world: &mut World) {
     else {
         return;
     };
-    let standard = include_str!("../../data/joypixels-picker.tsv")
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .filter_map(|line| line.split('\t').nth(1));
-    let custom = crate::markup::CUSTOM_EMOJI.iter().map(|(name, _, _)| *name);
+    let names = crate::emoji_names::standard();
+    let standard = emojis::iter()
+        .filter(|emoji| emoji.unicode_version() <= crate::emoji_names::NEWEST)
+        .map(|emoji| names.name(emoji));
+    let custom = crate::markup::CUSTOM_EMOJI.iter().map(|(name, _, _)| (*name).to_owned());
     message.reactions = custom
         .chain(standard)
         .enumerate()
@@ -1102,17 +1102,11 @@ fn react_with_everything(world: &mut World) {
 }
 
 /// Whether the real server would take `name` (no colons) as an emoji: a
-/// JoyPixels short name, or one of the custom emoji or their aliases.
+/// JoyPixels short name, or one of the custom emoji or their aliases. Looser
+/// than the server: any name the app reads (`emoji_names`) passes, GitHub's
+/// and Unicode's too.
 pub fn emoji_exists(name: &str) -> bool {
-    static NAMES: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
-        std::sync::LazyLock::new(|| {
-            include_str!("../../data/joypixels-shortcodes.tsv")
-                .lines()
-                .filter(|line| !line.starts_with('#'))
-                .filter_map(|line| line.split('\t').next())
-                .collect()
-        });
-    NAMES.contains(name)
+    crate::emoji_names::standard().emoji(name).is_some()
         || crate::markup::CUSTOM_EMOJI
             .iter()
             .any(|(custom, aliases, _)| *custom == name || aliases.contains(&name))

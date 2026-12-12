@@ -3,6 +3,10 @@
 //! point the app (or the probe) at the address it prints.
 
 mod commands;
+// The app's emoji names, so the dummy reads and sends the same.
+#[path = "../../src/emoji_names.rs"]
+#[allow(dead_code)]
+mod emoji_names;
 mod files;
 mod markup;
 mod rest;

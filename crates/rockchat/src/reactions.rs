@@ -482,6 +482,17 @@ impl Render for AllReactions {
 
 #[cfg(test)]
 mod tests {
+
+    /// Each favourite is the name the picker sends for its emoji, so it
+    /// lands on the same reaction as one picked there.
+    #[test]
+    fn favourites_are_what_the_picker_sends() {
+        let names = crate::emoji_names::standard();
+        for name in super::FAVOURITES {
+            let emoji = names.emoji(name).and_then(emojis::get).unwrap();
+            assert_eq!(names.name(emoji), name);
+        }
+    }
     // Not `super::*`: that brings GPUI's own `test` attribute along.
     use super::{HashMap, Message, Reaction, by_count, set, who};
 

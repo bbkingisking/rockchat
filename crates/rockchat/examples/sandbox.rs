@@ -16,6 +16,9 @@
 // because they sit at this crate's top here too, as in the dummy's own.
 #[path = "dummy/commands.rs"]
 mod commands;
+#[path = "../src/emoji_names.rs"]
+#[allow(dead_code)]
+mod emoji_names;
 #[path = "dummy/files.rs"]
 mod files;
 #[path = "dummy/markup.rs"]

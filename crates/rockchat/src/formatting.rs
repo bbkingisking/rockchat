@@ -5,9 +5,8 @@
 //! Each paragraph is first flattened into one string plus styled stretches
 //! ([`flatten`]), which is plain data and tested on its own.
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{ActiveTheme, Sizable as _};
@@ -15,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rocketchat_api::markup::{Block, Emoji, Inline, LinkPreview};
 
+use crate::emoji_names;
 use crate::emoji::CustomEmojis;
 use crate::find;
 use crate::settings::Settings;
@@ -299,22 +299,10 @@ pub fn emoji_text(emoji: &Emoji) -> String {
 
 /// The emoji a standard short code stands for. Rocket.Chat's picker writes
 /// JoyPixels' names (`slight_smile`); others write GitHub's
-/// (`slightly_smiling_face`). Both are known; anything else is the server's own.
+/// (`slightly_smiling_face`). Both are known (`emoji_names`); anything else
+/// is the server's own.
 pub fn standard_emoji(code: &str) -> Option<&'static str> {
-    if let Some(emoji) = emojis::get_by_shortcode(code) {
-        return Some(emoji.as_str());
-    }
-    static JOYPIXELS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    JOYPIXELS
-        .get_or_init(|| {
-            include_str!("../data/joypixels-shortcodes.tsv")
-                .lines()
-                .filter(|line| !line.starts_with('#'))
-                .filter_map(|line| line.split_once('\t'))
-                .collect()
-        })
-        .get(code)
-        .copied()
+    emoji_names::standard().emoji(code)
 }
 
 fn highlight(style: Style, look: &Look) -> HighlightStyle {

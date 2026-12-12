@@ -1,0 +1,1173 @@
+# Rocket.Chat's emoji names (JoyPixels' short names) that GitHub's and
+# Unicode's don't give; see src/emoji_names.rs. Made by
+# examples/emoji-names.rs. One emoji per line, a tab, its names
+# (space-separated; the first is the one to send).
+🙂	slight_smile
+🙃	upside_down
+🥰	smiling_face_with_3_hearts
+🤑	money_mouth
+🤗	hugging hugging_face
+🤭	face_with_hand_over_mouth
+🤐	zipper_mouth
+🤨	face_with_raised_eyebrow
+🙄	rolling_eyes
+🤥	lying_face liar
+🤤	drooling_face drool
+🤒	thermometer_face
+🤕	head_bandage
+🤢	nauseated_face sick
+🤮	face_vomiting
+🤧	sneezing_face sneeze
+🤠	cowboy face_with_cowboy_hat
+🤓	nerd
+🧐	face_with_monocle
+🙁	slight_frown
+☹️	frowning2 white_frowning_face
+😡	rage pouting_face
+🤬	face_with_symbols_over_mouth
+💀	skull skeleton
+☠️	skull_crossbones
+💩	poop poo
+🤡	clown
+🤖	robot robot_face
+❣️	heart_exclamation heavy_heart_exclamation_mark_ornament
+👁️‍🗨️	eye_in_speech_bubble
+🗨️	speech_left
+🗯️	anger_right
+🤚	raised_back_of_hand back_of_hand
+🖐️	hand_splayed
+✋	raised_hand
+🖖	vulcan raised_hand_with_part_between_middle_and_ring_fingers
+🤞	fingers_crossed hand_with_index_and_middle_finger_crossed
+🤞🏻	fingers_crossed_tone1 hand_with_index_and_middle_fingers_crossed_tone1
+🤞🏼	fingers_crossed_tone2 hand_with_index_and_middle_fingers_crossed_tone2
+🤞🏽	fingers_crossed_tone3 hand_with_index_and_middle_fingers_crossed_tone3
+🤞🏾	fingers_crossed_tone4 hand_with_index_and_middle_fingers_crossed_tone4
+🤞🏿	fingers_crossed_tone5 hand_with_index_and_middle_fingers_crossed_tone5
+🤙	call_me
+🖕	middle_finger reversed_hand_with_middle_finger_extended
+👍	thumbsup thumbup
+👎	thumbsdown thumbdown
+✊	fist
+👊	punch
+🤛	left_facing_fist left_fist
+🤜	right_facing_fist right_fist
+🤝	handshake shaking_hands
+🫱🏻‍🫲🏼	handshake_tone1_tone2
+🫱🏻‍🫲🏽	handshake_tone1_tone3
+🫱🏻‍🫲🏾	handshake_tone1_tone4
+🫱🏻‍🫲🏿	handshake_tone1_tone5
+🫱🏼‍🫲🏻	handshake_tone2_tone1
+🫱🏼‍🫲🏽	handshake_tone2_tone3
+🫱🏼‍🫲🏾	handshake_tone2_tone4
+🫱🏼‍🫲🏿	handshake_tone2_tone5
+🫱🏽‍🫲🏻	handshake_tone3_tone1
+🫱🏽‍🫲🏼	handshake_tone3_tone2
+🫱🏽‍🫲🏾	handshake_tone3_tone4
+🫱🏽‍🫲🏿	handshake_tone3_tone5
+🫱🏾‍🫲🏻	handshake_tone4_tone1
+🫱🏾‍🫲🏼	handshake_tone4_tone2
+🫱🏾‍🫲🏽	handshake_tone4_tone3
+🫱🏾‍🫲🏿	handshake_tone4_tone5
+🫱🏿‍🫲🏻	handshake_tone5_tone1
+🫱🏿‍🫲🏼	handshake_tone5_tone2
+🫱🏿‍🫲🏽	handshake_tone5_tone3
+🫱🏿‍🫲🏾	handshake_tone5_tone4
+🧑🏻	adult_tone1 adult_light_skin_tone
+🧑🏼	adult_tone2 adult_medium_light_skin_tone
+🧑🏽	adult_tone3 adult_medium_skin_tone
+🧑🏾	adult_tone4 adult_medium_dark_skin_tone
+🧑🏿	adult_tone5 adult_dark_skin_tone
+👱	blond_haired_person person_with_blond_hair
+🧔🏻	bearded_person_tone1 bearded_person_light_skin_tone
+🧔🏼	bearded_person_tone2 bearded_person_medium_light_skin_tone
+🧔🏽	bearded_person_tone3 bearded_person_medium_skin_tone
+🧔🏾	bearded_person_tone4 bearded_person_medium_dark_skin_tone
+🧔🏿	bearded_person_tone5 bearded_person_dark_skin_tone
+🧔🏻‍♂️	man_tone1_beard
+🧔🏼‍♂️	man_tone2_beard
+🧔🏽‍♂️	man_tone3_beard
+🧔🏾‍♂️	man_tone4_beard
+🧔🏿‍♂️	man_tone5_beard
+🧔🏻‍♀️	woman_tone1_beard
+🧔🏼‍♀️	woman_tone2_beard
+🧔🏽‍♀️	woman_tone3_beard
+🧔🏾‍♀️	woman_tone4_beard
+🧔🏿‍♀️	woman_tone5_beard
+👨‍🦰	man_red_haired
+👨🏻‍🦰	man_red_haired_tone1 man_red_haired_light_skin_tone
+👨🏼‍🦰	man_red_haired_tone2 man_red_haired_medium_light_skin_tone
+👨🏽‍🦰	man_red_haired_tone3 man_red_haired_medium_skin_tone
+👨🏾‍🦰	man_red_haired_tone4 man_red_haired_medium_dark_skin_tone
+👨🏿‍🦰	man_red_haired_tone5 man_red_haired_dark_skin_tone
+👨‍🦱	man_curly_haired
+👨🏻‍🦱	man_curly_haired_tone1 man_curly_haired_light_skin_tone
+👨🏼‍🦱	man_curly_haired_tone2 man_curly_haired_medium_light_skin_tone
+👨🏽‍🦱	man_curly_haired_tone3 man_curly_haired_medium_skin_tone
+👨🏾‍🦱	man_curly_haired_tone4 man_curly_haired_medium_dark_skin_tone
+👨🏿‍🦱	man_curly_haired_tone5 man_curly_haired_dark_skin_tone
+👨‍🦳	man_white_haired
+👨🏻‍🦳	man_white_haired_tone1 man_white_haired_light_skin_tone
+👨🏼‍🦳	man_white_haired_tone2 man_white_haired_medium_light_skin_tone
+👨🏽‍🦳	man_white_haired_tone3 man_white_haired_medium_skin_tone
+👨🏾‍🦳	man_white_haired_tone4 man_white_haired_medium_dark_skin_tone
+👨🏿‍🦳	man_white_haired_tone5 man_white_haired_dark_skin_tone
+👨‍🦲	man_bald
+👨🏻‍🦲	man_bald_tone1 man_bald_light_skin_tone
+👨🏼‍🦲	man_bald_tone2 man_bald_medium_light_skin_tone
+👨🏽‍🦲	man_bald_tone3 man_bald_medium_skin_tone
+👨🏾‍🦲	man_bald_tone4 man_bald_medium_dark_skin_tone
+👨🏿‍🦲	man_bald_tone5 man_bald_dark_skin_tone
+👩‍🦰	woman_red_haired
+👩🏻‍🦰	woman_red_haired_tone1 woman_red_haired_light_skin_tone
+👩🏼‍🦰	woman_red_haired_tone2 woman_red_haired_medium_light_skin_tone
+👩🏽‍🦰	woman_red_haired_tone3 woman_red_haired_medium_skin_tone
+👩🏾‍🦰	woman_red_haired_tone4 woman_red_haired_medium_dark_skin_tone
+👩🏿‍🦰	woman_red_haired_tone5 woman_red_haired_dark_skin_tone
+🧑🏻‍🦰	person_tone1_red_hair
+🧑🏼‍🦰	person_tone2_red_hair
+🧑🏽‍🦰	person_tone3_red_hair
+🧑🏾‍🦰	person_tone4_red_hair
+🧑🏿‍🦰	person_tone5_red_hair
+👩‍🦱	woman_curly_haired
+👩🏻‍🦱	woman_curly_haired_tone1 woman_curly_haired_light_skin_tone
+👩🏼‍🦱	woman_curly_haired_tone2 woman_curly_haired_medium_light_skin_tone
+👩🏽‍🦱	woman_curly_haired_tone3 woman_curly_haired_medium_skin_tone
+👩🏾‍🦱	woman_curly_haired_tone4 woman_curly_haired_medium_dark_skin_tone
+👩🏿‍🦱	woman_curly_haired_tone5 woman_curly_haired_dark_skin_tone
+🧑🏻‍🦱	person_tone1_curly_hair
+🧑🏼‍🦱	person_tone2_curly_hair
+🧑🏽‍🦱	person_tone3_curly_hair
+🧑🏾‍🦱	person_tone4_curly_hair
+🧑🏿‍🦱	person_tone5_curly_hair
+👩‍🦳	woman_white_haired
+👩🏻‍🦳	woman_white_haired_tone1 woman_white_haired_light_skin_tone
+👩🏼‍🦳	woman_white_haired_tone2 woman_white_haired_medium_light_skin_tone
+👩🏽‍🦳	woman_white_haired_tone3 woman_white_haired_medium_skin_tone
+👩🏾‍🦳	woman_white_haired_tone4 woman_white_haired_medium_dark_skin_tone
+👩🏿‍🦳	woman_white_haired_tone5 woman_white_haired_dark_skin_tone
+🧑🏻‍🦳	person_tone1_white_hair
+🧑🏼‍🦳	person_tone2_white_hair
+🧑🏽‍🦳	person_tone3_white_hair
+🧑🏾‍🦳	person_tone4_white_hair
+🧑🏿‍🦳	person_tone5_white_hair
+👩‍🦲	woman_bald
+👩🏻‍🦲	woman_bald_tone1 woman_bald_light_skin_tone
+👩🏼‍🦲	woman_bald_tone2 woman_bald_medium_light_skin_tone
+👩🏽‍🦲	woman_bald_tone3 woman_bald_medium_skin_tone
+👩🏾‍🦲	woman_bald_tone4 woman_bald_medium_dark_skin_tone
+👩🏿‍🦲	woman_bald_tone5 woman_bald_dark_skin_tone
+🧑🏻‍🦲	person_tone1_bald
+🧑🏼‍🦲	person_tone2_bald
+🧑🏽‍🦲	person_tone3_bald
+🧑🏾‍🦲	person_tone4_bald
+🧑🏿‍🦲	person_tone5_bald
+👱‍♀️	blond-haired_woman
+👱🏻‍♀️	blond-haired_woman_tone1 blond-haired_woman_light_skin_tone
+👱🏼‍♀️	blond-haired_woman_tone2 blond-haired_woman_medium_light_skin_tone
+👱🏽‍♀️	blond-haired_woman_tone3 blond-haired_woman_medium_skin_tone
+👱🏾‍♀️	blond-haired_woman_tone4 blond-haired_woman_medium_dark_skin_tone
+👱🏿‍♀️	blond-haired_woman_tone5 blond-haired_woman_dark_skin_tone
+👱‍♂️	blond-haired_man
+👱🏻‍♂️	blond-haired_man_tone1 blond-haired_man_light_skin_tone
+👱🏼‍♂️	blond-haired_man_tone2 blond-haired_man_medium_light_skin_tone
+👱🏽‍♂️	blond-haired_man_tone3 blond-haired_man_medium_skin_tone
+👱🏾‍♂️	blond-haired_man_tone4 blond-haired_man_medium_dark_skin_tone
+👱🏿‍♂️	blond-haired_man_tone5 blond-haired_man_dark_skin_tone
+🧓🏻	older_adult_tone1 older_adult_light_skin_tone
+🧓🏼	older_adult_tone2 older_adult_medium_light_skin_tone
+🧓🏽	older_adult_tone3 older_adult_medium_skin_tone
+🧓🏾	older_adult_tone4 older_adult_medium_dark_skin_tone
+🧓🏿	older_adult_tone5 older_adult_dark_skin_tone
+👵	older_woman grandma
+🙍	person_frowning
+🙍‍♂️	man_frowning
+🙍‍♀️	woman_frowning
+🙎	person_pouting person_with_pouting_face
+🙎‍♂️	man_pouting
+🙎‍♀️	woman_pouting
+🙅	person_gesturing_no
+🙅‍♂️	man_gesturing_no
+🙅‍♀️	woman_gesturing_no
+🙆	person_gesturing_ok ok_woman
+🙆‍♂️	man_gesturing_ok
+🙆‍♀️	woman_gesturing_ok
+💁	person_tipping_hand
+💁‍♂️	man_tipping_hand
+💁‍♀️	woman_tipping_hand
+🙋	person_raising_hand
+🙋‍♂️	man_raising_hand
+🙋‍♀️	woman_raising_hand
+🙇	person_bowing
+🙇‍♂️	man_bowing
+🙇‍♀️	woman_bowing
+🤦	person_facepalming face_palm
+🤷	person_shrugging
+👮‍♂️	man_police_officer
+👮‍♀️	woman_police_officer
+🕵️	detective spy sleuth_or_spy
+🕵️‍♂️	man_detective
+🕵️‍♀️	woman_detective
+💂	guard guardsman
+💂‍♂️	man_guard
+💂‍♀️	woman_guard
+👷‍♂️	man_construction_worker
+👷‍♀️	woman_construction_worker
+👳	person_wearing_turban man_with_turban
+👳‍♂️	man_wearing_turban
+👳‍♀️	woman_wearing_turban
+👲	man_with_chinese_cap
+🤵🏻	person_in_tuxedo_tone1 tuxedo_tone1
+🤵🏼	person_in_tuxedo_tone2 tuxedo_tone2
+🤵🏽	person_in_tuxedo_tone3 tuxedo_tone3
+🤵🏾	person_in_tuxedo_tone4 tuxedo_tone4
+🤵🏿	person_in_tuxedo_tone5 tuxedo_tone5
+🤰	pregnant_woman expecting_woman
+🤶	mrs_claus mother_christmas
+🦸‍♂️	man_superhero
+🦸‍♀️	woman_superhero
+🦹‍♂️	man_supervillain
+🦹‍♀️	woman_supervillain
+🧙‍♂️	man_mage
+🧙‍♀️	woman_mage
+🧚‍♂️	man_fairy
+🧚‍♀️	woman_fairy
+🧛‍♂️	man_vampire
+🧛‍♀️	woman_vampire
+🧝‍♂️	man_elf
+🧝‍♀️	woman_elf
+🧞‍♂️	man_genie
+🧞‍♀️	woman_genie
+🧟‍♂️	man_zombie
+🧟‍♀️	woman_zombie
+💆	person_getting_massage
+💆‍♂️	man_getting_face_massage
+💆🏻‍♂️	man_getting_face_massage_tone1 man_getting_face_massage_light_skin_tone
+💆🏼‍♂️	man_getting_face_massage_tone2 man_getting_face_massage_medium_light_skin_tone
+💆🏽‍♂️	man_getting_face_massage_tone3 man_getting_face_massage_medium_skin_tone
+💆🏾‍♂️	man_getting_face_massage_tone4 man_getting_face_massage_medium_dark_skin_tone
+💆🏿‍♂️	man_getting_face_massage_tone5 man_getting_face_massage_dark_skin_tone
+💆‍♀️	woman_getting_face_massage
+💆🏻‍♀️	woman_getting_face_massage_tone1 woman_getting_face_massage_light_skin_tone
+💆🏼‍♀️	woman_getting_face_massage_tone2 woman_getting_face_massage_medium_light_skin_tone
+💆🏽‍♀️	woman_getting_face_massage_tone3 woman_getting_face_massage_medium_skin_tone
+💆🏾‍♀️	woman_getting_face_massage_tone4 woman_getting_face_massage_medium_dark_skin_tone
+💆🏿‍♀️	woman_getting_face_massage_tone5 woman_getting_face_massage_dark_skin_tone
+💇	person_getting_haircut
+💇‍♂️	man_getting_haircut
+💇‍♀️	woman_getting_haircut
+🚶	person_walking
+🚶‍♂️	man_walking
+🚶‍♀️	woman_walking
+🧍	person_standing
+🧍‍♂️	man_standing
+🧍‍♀️	woman_standing
+🧎	person_kneeling
+🧎‍♂️	man_kneeling
+🧎‍♀️	woman_kneeling
+🧑🏻‍🦯	person_with_probing_cane_tone1 person_with_probing_cane_light_skin_tone
+🧑🏼‍🦯	person_with_probing_cane_tone2 person_with_probing_cane_medium_light_skin_tone
+🧑🏽‍🦯	person_with_probing_cane_tone3 person_with_probing_cane_medium_skin_tone
+🧑🏾‍🦯	person_with_probing_cane_tone4 person_with_probing_cane_medium_dark_skin_tone
+🧑🏿‍🦯	person_with_probing_cane_tone5 person_with_probing_cane_dark_skin_tone
+👨🏻‍🦯	man_with_probing_cane_tone1 man_with_probing_cane_light_skin_tone
+👨🏼‍🦯	man_with_probing_cane_tone2 man_with_probing_cane_medium_light_skin_tone
+👨🏽‍🦯	man_with_probing_cane_tone3 man_with_probing_cane_medium_skin_tone
+👨🏾‍🦯	man_with_probing_cane_tone4 man_with_probing_cane_medium_dark_skin_tone
+👨🏿‍🦯	man_with_probing_cane_tone5 man_with_probing_cane_dark_skin_tone
+👩🏻‍🦯	woman_with_probing_cane_tone1 woman_with_probing_cane_light_skin_tone
+👩🏼‍🦯	woman_with_probing_cane_tone2 woman_with_probing_cane_medium_light_skin_tone
+👩🏽‍🦯	woman_with_probing_cane_tone3 woman_with_probing_cane_medium_skin_tone
+👩🏾‍🦯	woman_with_probing_cane_tone4 woman_with_probing_cane_medium_dark_skin_tone
+👩🏿‍🦯	woman_with_probing_cane_tone5 woman_with_probing_cane_dark_skin_tone
+🏃	person_running
+🏃‍♂️	man_running
+🏃‍♀️	woman_running
+💃	dancer
+🕺	man_dancing male_dancer
+🕴️	levitate man_in_business_suit_levitating
+🕴🏻	levitate_tone1 man_in_business_suit_levitating_light_skin_tone
+🕴🏼	levitate_tone2 man_in_business_suit_levitating_medium_light_skin_tone
+🕴🏽	levitate_tone3 man_in_business_suit_levitating_medium_skin_tone
+🕴🏾	levitate_tone4 man_in_business_suit_levitating_medium_dark_skin_tone
+🕴🏿	levitate_tone5 man_in_business_suit_levitating_dark_skin_tone
+👯	people_with_bunny_ears_partying
+🧑🏻‍🐰‍🧑🏼	people_with_bunny_ears_tone1_tone2
+🧑🏻‍🐰‍🧑🏽	people_with_bunny_ears_tone1_tone3
+🧑🏻‍🐰‍🧑🏾	people_with_bunny_ears_tone1_tone4
+🧑🏻‍🐰‍🧑🏿	people_with_bunny_ears_tone1_tone5
+🧑🏼‍🐰‍🧑🏻	people_with_bunny_ears_tone2_tone1
+🧑🏼‍🐰‍🧑🏽	people_with_bunny_ears_tone2_tone3
+🧑🏼‍🐰‍🧑🏾	people_with_bunny_ears_tone2_tone4
+🧑🏼‍🐰‍🧑🏿	people_with_bunny_ears_tone2_tone5
+🧑🏽‍🐰‍🧑🏻	people_with_bunny_ears_tone3_tone1
+🧑🏽‍🐰‍🧑🏼	people_with_bunny_ears_tone3_tone2
+🧑🏽‍🐰‍🧑🏾	people_with_bunny_ears_tone3_tone4
+🧑🏽‍🐰‍🧑🏿	people_with_bunny_ears_tone3_tone5
+🧑🏾‍🐰‍🧑🏻	people_with_bunny_ears_tone4_tone1
+🧑🏾‍🐰‍🧑🏼	people_with_bunny_ears_tone4_tone2
+🧑🏾‍🐰‍🧑🏽	people_with_bunny_ears_tone4_tone3
+🧑🏾‍🐰‍🧑🏿	people_with_bunny_ears_tone4_tone5
+🧑🏿‍🐰‍🧑🏻	people_with_bunny_ears_tone5_tone1
+🧑🏿‍🐰‍🧑🏼	people_with_bunny_ears_tone5_tone2
+🧑🏿‍🐰‍🧑🏽	people_with_bunny_ears_tone5_tone3
+🧑🏿‍🐰‍🧑🏾	people_with_bunny_ears_tone5_tone4
+👯‍♂️	men_with_bunny_ears_partying
+👨🏻‍🐰‍👨🏼	men_with_bunny_ears_tone1_tone2
+👨🏻‍🐰‍👨🏽	men_with_bunny_ears_tone1_tone3
+👨🏻‍🐰‍👨🏾	men_with_bunny_ears_tone1_tone4
+👨🏻‍🐰‍👨🏿	men_with_bunny_ears_tone1_tone5
+👨🏼‍🐰‍👨🏻	men_with_bunny_ears_tone2_tone1
+👨🏼‍🐰‍👨🏽	men_with_bunny_ears_tone2_tone3
+👨🏼‍🐰‍👨🏾	men_with_bunny_ears_tone2_tone4
+👨🏼‍🐰‍👨🏿	men_with_bunny_ears_tone2_tone5
+👨🏽‍🐰‍👨🏻	men_with_bunny_ears_tone3_tone1
+👨🏽‍🐰‍👨🏼	men_with_bunny_ears_tone3_tone2
+👨🏽‍🐰‍👨🏾	men_with_bunny_ears_tone3_tone4
+👨🏽‍🐰‍👨🏿	men_with_bunny_ears_tone3_tone5
+👨🏾‍🐰‍👨🏻	men_with_bunny_ears_tone4_tone1
+👨🏾‍🐰‍👨🏼	men_with_bunny_ears_tone4_tone2
+👨🏾‍🐰‍👨🏽	men_with_bunny_ears_tone4_tone3
+👨🏾‍🐰‍👨🏿	men_with_bunny_ears_tone4_tone5
+👨🏿‍🐰‍👨🏻	men_with_bunny_ears_tone5_tone1
+👨🏿‍🐰‍👨🏼	men_with_bunny_ears_tone5_tone2
+👨🏿‍🐰‍👨🏽	men_with_bunny_ears_tone5_tone3
+👨🏿‍🐰‍👨🏾	men_with_bunny_ears_tone5_tone4
+👯‍♀️	women_with_bunny_ears_partying
+👩🏻‍🐰‍👩🏼	women_with_bunny_ears_tone1_tone2
+👩🏻‍🐰‍👩🏽	women_with_bunny_ears_tone1_tone3
+👩🏻‍🐰‍👩🏾	women_with_bunny_ears_tone1_tone4
+👩🏻‍🐰‍👩🏿	women_with_bunny_ears_tone1_tone5
+👩🏼‍🐰‍👩🏻	women_with_bunny_ears_tone2_tone1
+👩🏼‍🐰‍👩🏽	women_with_bunny_ears_tone2_tone3
+👩🏼‍🐰‍👩🏾	women_with_bunny_ears_tone2_tone4
+👩🏼‍🐰‍👩🏿	women_with_bunny_ears_tone2_tone5
+👩🏽‍🐰‍👩🏻	women_with_bunny_ears_tone3_tone1
+👩🏽‍🐰‍👩🏼	women_with_bunny_ears_tone3_tone2
+👩🏽‍🐰‍👩🏾	women_with_bunny_ears_tone3_tone4
+👩🏽‍🐰‍👩🏿	women_with_bunny_ears_tone3_tone5
+👩🏾‍🐰‍👩🏻	women_with_bunny_ears_tone4_tone1
+👩🏾‍🐰‍👩🏼	women_with_bunny_ears_tone4_tone2
+👩🏾‍🐰‍👩🏽	women_with_bunny_ears_tone4_tone3
+👩🏾‍🐰‍👩🏿	women_with_bunny_ears_tone4_tone5
+👩🏿‍🐰‍👩🏻	women_with_bunny_ears_tone5_tone1
+👩🏿‍🐰‍👩🏼	women_with_bunny_ears_tone5_tone2
+👩🏿‍🐰‍👩🏽	women_with_bunny_ears_tone5_tone3
+👩🏿‍🐰‍👩🏾	women_with_bunny_ears_tone5_tone4
+🧖	person_in_steamy_room
+🧖‍♂️	man_in_steamy_room
+🧖‍♀️	woman_in_steamy_room
+🧗	person_climbing
+🧗‍♂️	man_climbing
+🧗‍♀️	woman_climbing
+🤺	person_fencing fencer fencing
+🏌️	person_golfing golfer
+🏌️‍♂️	man_golfing
+🏌️‍♀️	woman_golfing
+🏄	person_surfing
+🏄‍♂️	man_surfing
+🏄‍♀️	woman_surfing
+🚣	person_rowing_boat
+🚣‍♂️	man_rowing_boat
+🚣‍♀️	woman_rowing_boat
+🏊	person_swimming
+🏊‍♂️	man_swimming
+🏊‍♀️	woman_swimming
+⛹️	person_bouncing_ball basketball_player person_with_ball
+⛹️‍♂️	man_bouncing_ball
+⛹️‍♀️	woman_bouncing_ball
+🏋️	person_lifting_weights lifter weight_lifter
+🏋️‍♂️	man_lifting_weights
+🏋️‍♀️	woman_lifting_weights
+🚴	person_biking
+🚴‍♂️	man_biking
+🚴‍♀️	woman_biking
+🚵	person_mountain_biking
+🚵‍♂️	man_mountain_biking
+🚵‍♀️	woman_mountain_biking
+🤸	person_doing_cartwheel cartwheel
+🤼	people_wrestling wrestlers
+🧑🏻‍🫯‍🧑🏼	people_wrestling_tone1_tone2
+🧑🏻‍🫯‍🧑🏽	people_wrestling_tone1_tone3
+🧑🏻‍🫯‍🧑🏾	people_wrestling_tone1_tone4
+🧑🏻‍🫯‍🧑🏿	people_wrestling_tone1_tone5
+🧑🏼‍🫯‍🧑🏻	people_wrestling_tone2_tone1
+🧑🏼‍🫯‍🧑🏽	people_wrestling_tone2_tone3
+🧑🏼‍🫯‍🧑🏾	people_wrestling_tone2_tone4
+🧑🏼‍🫯‍🧑🏿	people_wrestling_tone2_tone5
+🧑🏽‍🫯‍🧑🏻	people_wrestling_tone3_tone1
+🧑🏽‍🫯‍🧑🏼	people_wrestling_tone3_tone2
+🧑🏽‍🫯‍🧑🏾	people_wrestling_tone3_tone4
+🧑🏽‍🫯‍🧑🏿	people_wrestling_tone3_tone5
+🧑🏾‍🫯‍🧑🏻	people_wrestling_tone4_tone1
+🧑🏾‍🫯‍🧑🏼	people_wrestling_tone4_tone2
+🧑🏾‍🫯‍🧑🏽	people_wrestling_tone4_tone3
+🧑🏾‍🫯‍🧑🏿	people_wrestling_tone4_tone5
+🧑🏿‍🫯‍🧑🏻	people_wrestling_tone5_tone1
+🧑🏿‍🫯‍🧑🏼	people_wrestling_tone5_tone2
+🧑🏿‍🫯‍🧑🏽	people_wrestling_tone5_tone3
+🧑🏿‍🫯‍🧑🏾	people_wrestling_tone5_tone4
+👨🏻‍🫯‍👨🏼	men_wrestling_tone1_tone2
+👨🏻‍🫯‍👨🏽	men_wrestling_tone1_tone3
+👨🏻‍🫯‍👨🏾	men_wrestling_tone1_tone4
+👨🏻‍🫯‍👨🏿	men_wrestling_tone1_tone5
+👨🏼‍🫯‍👨🏻	men_wrestling_tone2_tone1
+👨🏼‍🫯‍👨🏽	men_wrestling_tone2_tone3
+👨🏼‍🫯‍👨🏾	men_wrestling_tone2_tone4
+👨🏼‍🫯‍👨🏿	men_wrestling_tone2_tone5
+👨🏽‍🫯‍👨🏻	men_wrestling_tone3_tone1
+👨🏽‍🫯‍👨🏼	men_wrestling_tone3_tone2
+👨🏽‍🫯‍👨🏾	men_wrestling_tone3_tone4
+👨🏽‍🫯‍👨🏿	men_wrestling_tone3_tone5
+👨🏾‍🫯‍👨🏻	men_wrestling_tone4_tone1
+👨🏾‍🫯‍👨🏼	men_wrestling_tone4_tone2
+👨🏾‍🫯‍👨🏽	men_wrestling_tone4_tone3
+👨🏾‍🫯‍👨🏿	men_wrestling_tone4_tone5
+👨🏿‍🫯‍👨🏻	men_wrestling_tone5_tone1
+👨🏿‍🫯‍👨🏼	men_wrestling_tone5_tone2
+👨🏿‍🫯‍👨🏽	men_wrestling_tone5_tone3
+👨🏿‍🫯‍👨🏾	men_wrestling_tone5_tone4
+👩🏻‍🫯‍👩🏼	women_wrestling_tone1_tone2
+👩🏻‍🫯‍👩🏽	women_wrestling_tone1_tone3
+👩🏻‍🫯‍👩🏾	women_wrestling_tone1_tone4
+👩🏻‍🫯‍👩🏿	women_wrestling_tone1_tone5
+👩🏼‍🫯‍👩🏻	women_wrestling_tone2_tone1
+👩🏼‍🫯‍👩🏽	women_wrestling_tone2_tone3
+👩🏼‍🫯‍👩🏾	women_wrestling_tone2_tone4
+👩🏼‍🫯‍👩🏿	women_wrestling_tone2_tone5
+👩🏽‍🫯‍👩🏻	women_wrestling_tone3_tone1
+👩🏽‍🫯‍👩🏼	women_wrestling_tone3_tone2
+👩🏽‍🫯‍👩🏾	women_wrestling_tone3_tone4
+👩🏽‍🫯‍👩🏿	women_wrestling_tone3_tone5
+👩🏾‍🫯‍👩🏻	women_wrestling_tone4_tone1
+👩🏾‍🫯‍👩🏼	women_wrestling_tone4_tone2
+👩🏾‍🫯‍👩🏽	women_wrestling_tone4_tone3
+👩🏾‍🫯‍👩🏿	women_wrestling_tone4_tone5
+👩🏿‍🫯‍👩🏻	women_wrestling_tone5_tone1
+👩🏿‍🫯‍👩🏼	women_wrestling_tone5_tone2
+👩🏿‍🫯‍👩🏽	women_wrestling_tone5_tone3
+👩🏿‍🫯‍👩🏾	women_wrestling_tone5_tone4
+🤽	person_playing_water_polo
+🤾	person_playing_handball handball
+🤹	person_juggling juggling juggler
+🧘	person_in_lotus_position
+🧘‍♂️	man_in_lotus_position
+🧘‍♀️	woman_in_lotus_position
+🛌	sleeping_accommodation
+🧑🏻‍🤝‍🧑🏼	people_holding_hands_tone1_tone2
+🧑🏻‍🤝‍🧑🏽	people_holding_hands_tone1_tone3
+🧑🏻‍🤝‍🧑🏾	people_holding_hands_tone1_tone4
+🧑🏻‍🤝‍🧑🏿	people_holding_hands_tone1_tone5
+🧑🏼‍🤝‍🧑🏻	people_holding_hands_tone2_tone1
+🧑🏼‍🤝‍🧑🏽	people_holding_hands_tone2_tone3
+🧑🏼‍🤝‍🧑🏾	people_holding_hands_tone2_tone4
+🧑🏼‍🤝‍🧑🏿	people_holding_hands_tone2_tone5
+🧑🏽‍🤝‍🧑🏻	people_holding_hands_tone3_tone1
+🧑🏽‍🤝‍🧑🏼	people_holding_hands_tone3_tone2
+🧑🏽‍🤝‍🧑🏾	people_holding_hands_tone3_tone4
+🧑🏽‍🤝‍🧑🏿	people_holding_hands_tone3_tone5
+🧑🏾‍🤝‍🧑🏻	people_holding_hands_tone4_tone1
+🧑🏾‍🤝‍🧑🏼	people_holding_hands_tone4_tone2
+🧑🏾‍🤝‍🧑🏽	people_holding_hands_tone4_tone3
+🧑🏾‍🤝‍🧑🏿	people_holding_hands_tone4_tone5
+🧑🏿‍🤝‍🧑🏻	people_holding_hands_tone5_tone1
+🧑🏿‍🤝‍🧑🏼	people_holding_hands_tone5_tone2
+🧑🏿‍🤝‍🧑🏽	people_holding_hands_tone5_tone3
+🧑🏿‍🤝‍🧑🏾	people_holding_hands_tone5_tone4
+👩🏻‍🤝‍👩🏼	women_holding_hands_tone1_tone2
+👩🏻‍🤝‍👩🏽	women_holding_hands_tone1_tone3
+👩🏻‍🤝‍👩🏾	women_holding_hands_tone1_tone4
+👩🏻‍🤝‍👩🏿	women_holding_hands_tone1_tone5
+👩🏼‍🤝‍👩🏻	women_holding_hands_tone2_tone1
+👩🏼‍🤝‍👩🏽	women_holding_hands_tone2_tone3
+👩🏼‍🤝‍👩🏾	women_holding_hands_tone2_tone4
+👩🏼‍🤝‍👩🏿	women_holding_hands_tone2_tone5
+👩🏽‍🤝‍👩🏻	women_holding_hands_tone3_tone1
+👩🏽‍🤝‍👩🏼	women_holding_hands_tone3_tone2
+👩🏽‍🤝‍👩🏾	women_holding_hands_tone3_tone4
+👩🏽‍🤝‍👩🏿	women_holding_hands_tone3_tone5
+👩🏾‍🤝‍👩🏻	women_holding_hands_tone4_tone1
+👩🏾‍🤝‍👩🏼	women_holding_hands_tone4_tone2
+👩🏾‍🤝‍👩🏽	women_holding_hands_tone4_tone3
+👩🏾‍🤝‍👩🏿	women_holding_hands_tone4_tone5
+👩🏿‍🤝‍👩🏻	women_holding_hands_tone5_tone1
+👩🏿‍🤝‍👩🏼	women_holding_hands_tone5_tone2
+👩🏿‍🤝‍👩🏽	women_holding_hands_tone5_tone3
+👩🏿‍🤝‍👩🏾	women_holding_hands_tone5_tone4
+👩🏻‍🤝‍👨🏼	woman_and_man_holding_hands_tone1_tone2
+👩🏻‍🤝‍👨🏽	woman_and_man_holding_hands_tone1_tone3
+👩🏻‍🤝‍👨🏾	woman_and_man_holding_hands_tone1_tone4
+👩🏻‍🤝‍👨🏿	woman_and_man_holding_hands_tone1_tone5
+👩🏼‍🤝‍👨🏻	woman_and_man_holding_hands_tone2_tone1
+👩🏼‍🤝‍👨🏽	woman_and_man_holding_hands_tone2_tone3
+👩🏼‍🤝‍👨🏾	woman_and_man_holding_hands_tone2_tone4
+👩🏼‍🤝‍👨🏿	woman_and_man_holding_hands_tone2_tone5
+👩🏽‍🤝‍👨🏻	woman_and_man_holding_hands_tone3_tone1
+👩🏽‍🤝‍👨🏼	woman_and_man_holding_hands_tone3_tone2
+👩🏽‍🤝‍👨🏾	woman_and_man_holding_hands_tone3_tone4
+👩🏽‍🤝‍👨🏿	woman_and_man_holding_hands_tone3_tone5
+👩🏾‍🤝‍👨🏻	woman_and_man_holding_hands_tone4_tone1
+👩🏾‍🤝‍👨🏼	woman_and_man_holding_hands_tone4_tone2
+👩🏾‍🤝‍👨🏽	woman_and_man_holding_hands_tone4_tone3
+👩🏾‍🤝‍👨🏿	woman_and_man_holding_hands_tone4_tone5
+👩🏿‍🤝‍👨🏻	woman_and_man_holding_hands_tone5_tone1
+👩🏿‍🤝‍👨🏼	woman_and_man_holding_hands_tone5_tone2
+👩🏿‍🤝‍👨🏽	woman_and_man_holding_hands_tone5_tone3
+👩🏿‍🤝‍👨🏾	woman_and_man_holding_hands_tone5_tone4
+👨🏻‍🤝‍👨🏼	men_holding_hands_tone1_tone2
+👨🏻‍🤝‍👨🏽	men_holding_hands_tone1_tone3
+👨🏻‍🤝‍👨🏾	men_holding_hands_tone1_tone4
+👨🏻‍🤝‍👨🏿	men_holding_hands_tone1_tone5
+👨🏼‍🤝‍👨🏻	men_holding_hands_tone2_tone1
+👨🏼‍🤝‍👨🏽	men_holding_hands_tone2_tone3
+👨🏼‍🤝‍👨🏾	men_holding_hands_tone2_tone4
+👨🏼‍🤝‍👨🏿	men_holding_hands_tone2_tone5
+👨🏽‍🤝‍👨🏻	men_holding_hands_tone3_tone1
+👨🏽‍🤝‍👨🏼	men_holding_hands_tone3_tone2
+👨🏽‍🤝‍👨🏾	men_holding_hands_tone3_tone4
+👨🏽‍🤝‍👨🏿	men_holding_hands_tone3_tone5
+👨🏾‍🤝‍👨🏻	men_holding_hands_tone4_tone1
+👨🏾‍🤝‍👨🏼	men_holding_hands_tone4_tone2
+👨🏾‍🤝‍👨🏽	men_holding_hands_tone4_tone3
+👨🏾‍🤝‍👨🏿	men_holding_hands_tone4_tone5
+👨🏿‍🤝‍👨🏻	men_holding_hands_tone5_tone1
+👨🏿‍🤝‍👨🏼	men_holding_hands_tone5_tone2
+👨🏿‍🤝‍👨🏽	men_holding_hands_tone5_tone3
+👨🏿‍🤝‍👨🏾	men_holding_hands_tone5_tone4
+💏🏻	kiss_tone1
+💏🏼	kiss_tone2
+💏🏽	kiss_tone3
+💏🏾	kiss_tone4
+💏🏿	kiss_tone5
+🧑🏻‍❤️‍💋‍🧑🏼	kiss_person_person_tone1_tone2
+🧑🏻‍❤️‍💋‍🧑🏽	kiss_person_person_tone1_tone3
+🧑🏻‍❤️‍💋‍🧑🏾	kiss_person_person_tone1_tone4
+🧑🏻‍❤️‍💋‍🧑🏿	kiss_person_person_tone1_tone5
+🧑🏼‍❤️‍💋‍🧑🏻	kiss_person_person_tone2_tone1
+🧑🏼‍❤️‍💋‍🧑🏽	kiss_person_person_tone2_tone3
+🧑🏼‍❤️‍💋‍🧑🏾	kiss_person_person_tone2_tone4
+🧑🏼‍❤️‍💋‍🧑🏿	kiss_person_person_tone2_tone5
+🧑🏽‍❤️‍💋‍🧑🏻	kiss_person_person_tone3_tone1
+🧑🏽‍❤️‍💋‍🧑🏼	kiss_person_person_tone3_tone2
+🧑🏽‍❤️‍💋‍🧑🏾	kiss_person_person_tone3_tone4
+🧑🏽‍❤️‍💋‍🧑🏿	kiss_person_person_tone3_tone5
+🧑🏾‍❤️‍💋‍🧑🏻	kiss_person_person_tone4_tone1
+🧑🏾‍❤️‍💋‍🧑🏼	kiss_person_person_tone4_tone2
+🧑🏾‍❤️‍💋‍🧑🏽	kiss_person_person_tone4_tone3
+🧑🏾‍❤️‍💋‍🧑🏿	kiss_person_person_tone4_tone5
+🧑🏿‍❤️‍💋‍🧑🏻	kiss_person_person_tone5_tone1
+🧑🏿‍❤️‍💋‍🧑🏼	kiss_person_person_tone5_tone2
+🧑🏿‍❤️‍💋‍🧑🏽	kiss_person_person_tone5_tone3
+🧑🏿‍❤️‍💋‍🧑🏾	kiss_person_person_tone5_tone4
+👩‍❤️‍💋‍👨	kiss_woman_man
+👩🏻‍❤️‍💋‍👨🏼	kiss_woman_man_tone1_tone2
+👩🏻‍❤️‍💋‍👨🏽	kiss_woman_man_tone1_tone3
+👩🏻‍❤️‍💋‍👨🏾	kiss_woman_man_tone1_tone4
+👩🏻‍❤️‍💋‍👨🏿	kiss_woman_man_tone1_tone5
+👩🏼‍❤️‍💋‍👨🏻	kiss_woman_man_tone2_tone1
+👩🏼‍❤️‍💋‍👨🏽	kiss_woman_man_tone2_tone3
+👩🏼‍❤️‍💋‍👨🏾	kiss_woman_man_tone2_tone4
+👩🏼‍❤️‍💋‍👨🏿	kiss_woman_man_tone2_tone5
+👩🏽‍❤️‍💋‍👨🏻	kiss_woman_man_tone3_tone1
+👩🏽‍❤️‍💋‍👨🏼	kiss_woman_man_tone3_tone2
+👩🏽‍❤️‍💋‍👨🏾	kiss_woman_man_tone3_tone4
+👩🏽‍❤️‍💋‍👨🏿	kiss_woman_man_tone3_tone5
+👩🏾‍❤️‍💋‍👨🏻	kiss_woman_man_tone4_tone1
+👩🏾‍❤️‍💋‍👨🏼	kiss_woman_man_tone4_tone2
+👩🏾‍❤️‍💋‍👨🏽	kiss_woman_man_tone4_tone3
+👩🏾‍❤️‍💋‍👨🏿	kiss_woman_man_tone4_tone5
+👩🏿‍❤️‍💋‍👨🏻	kiss_woman_man_tone5_tone1
+👩🏿‍❤️‍💋‍👨🏼	kiss_woman_man_tone5_tone2
+👩🏿‍❤️‍💋‍👨🏽	kiss_woman_man_tone5_tone3
+👩🏿‍❤️‍💋‍👨🏾	kiss_woman_man_tone5_tone4
+👨‍❤️‍💋‍👨	kiss_mm couplekiss_mm
+👨🏻‍❤️‍💋‍👨🏼	kiss_man_man_tone1_tone2
+👨🏻‍❤️‍💋‍👨🏽	kiss_man_man_tone1_tone3
+👨🏻‍❤️‍💋‍👨🏾	kiss_man_man_tone1_tone4
+👨🏻‍❤️‍💋‍👨🏿	kiss_man_man_tone1_tone5
+👨🏼‍❤️‍💋‍👨🏻	kiss_man_man_tone2_tone1
+👨🏼‍❤️‍💋‍👨🏽	kiss_man_man_tone2_tone3
+👨🏼‍❤️‍💋‍👨🏾	kiss_man_man_tone2_tone4
+👨🏼‍❤️‍💋‍👨🏿	kiss_man_man_tone2_tone5
+👨🏽‍❤️‍💋‍👨🏻	kiss_man_man_tone3_tone1
+👨🏽‍❤️‍💋‍👨🏼	kiss_man_man_tone3_tone2
+👨🏽‍❤️‍💋‍👨🏾	kiss_man_man_tone3_tone4
+👨🏽‍❤️‍💋‍👨🏿	kiss_man_man_tone3_tone5
+👨🏾‍❤️‍💋‍👨🏻	kiss_man_man_tone4_tone1
+👨🏾‍❤️‍💋‍👨🏼	kiss_man_man_tone4_tone2
+👨🏾‍❤️‍💋‍👨🏽	kiss_man_man_tone4_tone3
+👨🏾‍❤️‍💋‍👨🏿	kiss_man_man_tone4_tone5
+👨🏿‍❤️‍💋‍👨🏻	kiss_man_man_tone5_tone1
+👨🏿‍❤️‍💋‍👨🏼	kiss_man_man_tone5_tone2
+👨🏿‍❤️‍💋‍👨🏽	kiss_man_man_tone5_tone3
+👨🏿‍❤️‍💋‍👨🏾	kiss_man_man_tone5_tone4
+👩‍❤️‍💋‍👩	kiss_ww couplekiss_ww
+👩🏻‍❤️‍💋‍👩🏼	kiss_woman_woman_tone1_tone2
+👩🏻‍❤️‍💋‍👩🏽	kiss_woman_woman_tone1_tone3
+👩🏻‍❤️‍💋‍👩🏾	kiss_woman_woman_tone1_tone4
+👩🏻‍❤️‍💋‍👩🏿	kiss_woman_woman_tone1_tone5
+👩🏼‍❤️‍💋‍👩🏻	kiss_woman_woman_tone2_tone1
+👩🏼‍❤️‍💋‍👩🏽	kiss_woman_woman_tone2_tone3
+👩🏼‍❤️‍💋‍👩🏾	kiss_woman_woman_tone2_tone4
+👩🏼‍❤️‍💋‍👩🏿	kiss_woman_woman_tone2_tone5
+👩🏽‍❤️‍💋‍👩🏻	kiss_woman_woman_tone3_tone1
+👩🏽‍❤️‍💋‍👩🏼	kiss_woman_woman_tone3_tone2
+👩🏽‍❤️‍💋‍👩🏾	kiss_woman_woman_tone3_tone4
+👩🏽‍❤️‍💋‍👩🏿	kiss_woman_woman_tone3_tone5
+👩🏾‍❤️‍💋‍👩🏻	kiss_woman_woman_tone4_tone1
+👩🏾‍❤️‍💋‍👩🏼	kiss_woman_woman_tone4_tone2
+👩🏾‍❤️‍💋‍👩🏽	kiss_woman_woman_tone4_tone3
+👩🏾‍❤️‍💋‍👩🏿	kiss_woman_woman_tone4_tone5
+👩🏿‍❤️‍💋‍👩🏻	kiss_woman_woman_tone5_tone1
+👩🏿‍❤️‍💋‍👩🏼	kiss_woman_woman_tone5_tone2
+👩🏿‍❤️‍💋‍👩🏽	kiss_woman_woman_tone5_tone3
+👩🏿‍❤️‍💋‍👩🏾	kiss_woman_woman_tone5_tone4
+🧑🏻‍❤️‍🧑🏼	couple_with_heart_person_person_tone1_tone2
+🧑🏻‍❤️‍🧑🏽	couple_with_heart_person_person_tone1_tone3
+🧑🏻‍❤️‍🧑🏾	couple_with_heart_person_person_tone1_tone4
+🧑🏻‍❤️‍🧑🏿	couple_with_heart_person_person_tone1_tone5
+🧑🏼‍❤️‍🧑🏻	couple_with_heart_person_person_tone2_tone1
+🧑🏼‍❤️‍🧑🏽	couple_with_heart_person_person_tone2_tone3
+🧑🏼‍❤️‍🧑🏾	couple_with_heart_person_person_tone2_tone4
+🧑🏼‍❤️‍🧑🏿	couple_with_heart_person_person_tone2_tone5
+🧑🏽‍❤️‍🧑🏻	couple_with_heart_person_person_tone3_tone1
+🧑🏽‍❤️‍🧑🏼	couple_with_heart_person_person_tone3_tone2
+🧑🏽‍❤️‍🧑🏾	couple_with_heart_person_person_tone3_tone4
+🧑🏽‍❤️‍🧑🏿	couple_with_heart_person_person_tone3_tone5
+🧑🏾‍❤️‍🧑🏻	couple_with_heart_person_person_tone4_tone1
+🧑🏾‍❤️‍🧑🏼	couple_with_heart_person_person_tone4_tone2
+🧑🏾‍❤️‍🧑🏽	couple_with_heart_person_person_tone4_tone3
+🧑🏾‍❤️‍🧑🏿	couple_with_heart_person_person_tone4_tone5
+🧑🏿‍❤️‍🧑🏻	couple_with_heart_person_person_tone5_tone1
+🧑🏿‍❤️‍🧑🏼	couple_with_heart_person_person_tone5_tone2
+🧑🏿‍❤️‍🧑🏽	couple_with_heart_person_person_tone5_tone3
+🧑🏿‍❤️‍🧑🏾	couple_with_heart_person_person_tone5_tone4
+👩🏻‍❤️‍👨🏼	couple_with_heart_woman_man_tone1_tone2
+👩🏻‍❤️‍👨🏽	couple_with_heart_woman_man_tone1_tone3
+👩🏻‍❤️‍👨🏾	couple_with_heart_woman_man_tone1_tone4
+👩🏻‍❤️‍👨🏿	couple_with_heart_woman_man_tone1_tone5
+👩🏼‍❤️‍👨🏻	couple_with_heart_woman_man_tone2_tone1
+👩🏼‍❤️‍👨🏽	couple_with_heart_woman_man_tone2_tone3
+👩🏼‍❤️‍👨🏾	couple_with_heart_woman_man_tone2_tone4
+👩🏼‍❤️‍👨🏿	couple_with_heart_woman_man_tone2_tone5
+👩🏽‍❤️‍👨🏻	couple_with_heart_woman_man_tone3_tone1
+👩🏽‍❤️‍👨🏼	couple_with_heart_woman_man_tone3_tone2
+👩🏽‍❤️‍👨🏾	couple_with_heart_woman_man_tone3_tone4
+👩🏽‍❤️‍👨🏿	couple_with_heart_woman_man_tone3_tone5
+👩🏾‍❤️‍👨🏻	couple_with_heart_woman_man_tone4_tone1
+👩🏾‍❤️‍👨🏼	couple_with_heart_woman_man_tone4_tone2
+👩🏾‍❤️‍👨🏽	couple_with_heart_woman_man_tone4_tone3
+👩🏾‍❤️‍👨🏿	couple_with_heart_woman_man_tone4_tone5
+👩🏿‍❤️‍👨🏻	couple_with_heart_woman_man_tone5_tone1
+👩🏿‍❤️‍👨🏼	couple_with_heart_woman_man_tone5_tone2
+👩🏿‍❤️‍👨🏽	couple_with_heart_woman_man_tone5_tone3
+👩🏿‍❤️‍👨🏾	couple_with_heart_woman_man_tone5_tone4
+👨‍❤️‍👨	couple_mm couple_with_heart_mm
+👨🏻‍❤️‍👨🏼	couple_with_heart_man_man_tone1_tone2
+👨🏻‍❤️‍👨🏽	couple_with_heart_man_man_tone1_tone3
+👨🏻‍❤️‍👨🏾	couple_with_heart_man_man_tone1_tone4
+👨🏻‍❤️‍👨🏿	couple_with_heart_man_man_tone1_tone5
+👨🏼‍❤️‍👨🏻	couple_with_heart_man_man_tone2_tone1
+👨🏼‍❤️‍👨🏽	couple_with_heart_man_man_tone2_tone3
+👨🏼‍❤️‍👨🏾	couple_with_heart_man_man_tone2_tone4
+👨🏼‍❤️‍👨🏿	couple_with_heart_man_man_tone2_tone5
+👨🏽‍❤️‍👨🏻	couple_with_heart_man_man_tone3_tone1
+👨🏽‍❤️‍👨🏼	couple_with_heart_man_man_tone3_tone2
+👨🏽‍❤️‍👨🏾	couple_with_heart_man_man_tone3_tone4
+👨🏽‍❤️‍👨🏿	couple_with_heart_man_man_tone3_tone5
+👨🏾‍❤️‍👨🏻	couple_with_heart_man_man_tone4_tone1
+👨🏾‍❤️‍👨🏼	couple_with_heart_man_man_tone4_tone2
+👨🏾‍❤️‍👨🏽	couple_with_heart_man_man_tone4_tone3
+👨🏾‍❤️‍👨🏿	couple_with_heart_man_man_tone4_tone5
+👨🏿‍❤️‍👨🏻	couple_with_heart_man_man_tone5_tone1
+👨🏿‍❤️‍👨🏼	couple_with_heart_man_man_tone5_tone2
+👨🏿‍❤️‍👨🏽	couple_with_heart_man_man_tone5_tone3
+👨🏿‍❤️‍👨🏾	couple_with_heart_man_man_tone5_tone4
+👩‍❤️‍👩	couple_ww couple_with_heart_ww
+👩🏻‍❤️‍👩🏼	couple_with_heart_woman_woman_tone1_tone2
+👩🏻‍❤️‍👩🏽	couple_with_heart_woman_woman_tone1_tone3
+👩🏻‍❤️‍👩🏾	couple_with_heart_woman_woman_tone1_tone4
+👩🏻‍❤️‍👩🏿	couple_with_heart_woman_woman_tone1_tone5
+👩🏼‍❤️‍👩🏻	couple_with_heart_woman_woman_tone2_tone1
+👩🏼‍❤️‍👩🏽	couple_with_heart_woman_woman_tone2_tone3
+👩🏼‍❤️‍👩🏾	couple_with_heart_woman_woman_tone2_tone4
+👩🏼‍❤️‍👩🏿	couple_with_heart_woman_woman_tone2_tone5
+👩🏽‍❤️‍👩🏻	couple_with_heart_woman_woman_tone3_tone1
+👩🏽‍❤️‍👩🏼	couple_with_heart_woman_woman_tone3_tone2
+👩🏽‍❤️‍👩🏾	couple_with_heart_woman_woman_tone3_tone4
+👩🏽‍❤️‍👩🏿	couple_with_heart_woman_woman_tone3_tone5
+👩🏾‍❤️‍👩🏻	couple_with_heart_woman_woman_tone4_tone1
+👩🏾‍❤️‍👩🏼	couple_with_heart_woman_woman_tone4_tone2
+👩🏾‍❤️‍👩🏽	couple_with_heart_woman_woman_tone4_tone3
+👩🏾‍❤️‍👩🏿	couple_with_heart_woman_woman_tone4_tone5
+👩🏿‍❤️‍👩🏻	couple_with_heart_woman_woman_tone5_tone1
+👩🏿‍❤️‍👩🏼	couple_with_heart_woman_woman_tone5_tone2
+👩🏿‍❤️‍👩🏽	couple_with_heart_woman_woman_tone5_tone3
+👩🏿‍❤️‍👩🏾	couple_with_heart_woman_woman_tone5_tone4
+👨‍👩‍👧	family_mwg
+👨‍👩‍👧‍👦	family_mwgb
+👨‍👩‍👦‍👦	family_mwbb
+👨‍👩‍👧‍👧	family_mwgg
+👨‍👨‍👦	family_mmb
+👨‍👨‍👧	family_mmg
+👨‍👨‍👧‍👦	family_mmgb
+👨‍👨‍👦‍👦	family_mmbb
+👨‍👨‍👧‍👧	family_mmgg
+👩‍👩‍👦	family_wwb
+👩‍👩‍👧	family_wwg
+👩‍👩‍👧‍👦	family_wwgb
+👩‍👩‍👦‍👦	family_wwbb
+👩‍👩‍👧‍👧	family_wwgg
+🗣️	speaking_head speaking_head_in_silhouette
+🦊	fox
+🦁	lion_face
+🦄	unicorn unicorn_face
+🦏	rhino
+🕊️	dove dove_of_peace
+🦖	t_rex
+🥀	wilted_rose
+🥝	kiwi kiwifruit
+🥜	peanuts shelled_peanut
+🥖	french_bread
+🥙	stuffed_flatbread stuffed_pita
+🍳	cooking
+🥘	shallow_pan_of_food paella
+🥗	salad
+🍮	custard pudding flan
+🥛	milk
+🥂	champagne_glass clinking_glass
+🥃	tumbler_glass whisky
+🍽️	fork_knife_plate
+🔪	knife
+🗺️	map
+🏖️	beach
+🏝️	island
+🏞️	park
+🏗️	construction_site
+🏘️	homes house_buildings
+🏚️	house_abandoned derelict_house_building
+🌆	city_dusk
+🌇	city_sunset
+🚗	red_car
+🏎️	race_car
+🏍️	motorcycle racing_motorcycle
+🛵	motor_scooter motorbike
+🛴	scooter
+🛤️	railway_track railroad_track
+🛢️	oil
+🛑	octagonal_sign
+⛵	sailboat
+🛶	canoe kayak
+🛳️	cruise_ship
+🛥️	motorboat
+🛩️	airplane_small
+🛫	airplane_departure
+🛬	airplane_arriving
+🛰️	satellite_orbital
+🛎️	bellhop
+⏲️	timer
+🕰️	clock mantlepiece_clock
+🕛	clock12 twelve_oclock
+🕐	clock1 one_oclock
+🕑	clock2 two_oclock
+🕒	clock3 three_oclock
+🕓	clock4 four_oclock
+🕔	clock5 five_oclock
+🕕	clock6 six_oclock
+🕖	clock7 seven_oclock
+🕗	clock8 eight_oclock
+🕘	clock9 nine_oclock
+🕙	clock10 ten_oclock
+🕚	clock11 eleven_oclock
+🌔	waxing_gibbous_moon
+⛈️	thunder_cloud_rain thunder_cloud_and_rain
+🌤️	white_sun_small_cloud white_sun_with_small_cloud
+🌥️	white_sun_cloud white_sun_behind_cloud
+🌦️	white_sun_rain_cloud white_sun_behind_cloud_with_rain
+🌧️	cloud_rain
+🌨️	cloud_snow
+🌩️	cloud_lightning
+🌪️	cloud_tornado cloud_with_tornado
+🌬️	wind_blowing_face
+☂️	umbrella2
+⛱️	beach_umbrella
+☃️	snowman2
+🔥	fire flame
+🎖️	military_medal
+🏅	medal
+🥇	first_place first_place_medal
+🥈	second_place second_place_medal
+🥉	third_place third_place_medal
+🏏	cricket_game cricket_bat_ball
+🏒	hockey
+🏓	ping_pong table_tennis
+🥊	boxing_glove boxing_gloves
+🥋	martial_arts_uniform karate_uniform
+🥅	goal
+🎯	dart direct_hit
+🔫	gun pistol
+🪅	piñata
+🖼️	frame_photo frame_with_picture
+🩲	briefs
+🛍️	shopping_bags
+🥿	womans_flat_shoe
+👡	sandal womans_sandal
+👢	boot womans_boot
+⛑️	helmet_with_cross helmet_with_white_cross
+🎙️	microphone2
+🥁	drum drum_with_drumsticks
+📱	mobile_phone
+☎️	telephone
+🖥️	desktop
+🖱️	mouse_three_button three_button_mouse
+🎞️	film_frames
+📽️	projector
+📸	camera_with_flash
+🗞️	newspaper2
+📧	e-mail
+🖋️	pen_fountain lower_left_fountain_pen
+🖊️	pen_ballpoint lower_left_ballpoint_pen
+🖌️	paintbrush lower_left_paintbrush
+🖍️	crayon lower_left_crayon
+📝	pencil
+🗂️	dividers
+🗒️	notepad_spiral spiral_note_pad
+🗓️	calendar_spiral spiral_calendar_pad
+🗃️	card_box
+🗝️	key2
+⚒️	hammer_pick
+🛠️	tools
+🗡️	dagger dagger_knife
+🏹	bow_and_arrow archery
+🗜️	compression
+⚖️	scales
+🛋️	couch
+🧴	squeeze_bottle
+🛒	shopping_cart shopping_trolley
+⚱️	urn
+🚹	mens mens_room
+🚺	womens womens_room
+☢️	radioactive radioactive_sign
+☣️	biohazard biohazard_sign
+🛐	place_of_worship worship_symbol
+⚛️	atom
+🕉️	om_symbol
+✝️	cross
+☮️	peace
+⏭️	track_next next_track
+⏯️	play_pause
+⏮️	track_previous previous_track
+⏸️	pause_button double_vertical_bar
+⏏️	eject eject_symbol
+❓	question question_mark
+⚜️	fleur-de-lis
+*️⃣	asterisk keycap_asterisk
+🔵	blue_circle
+🏴	flag_black waving_black_flag
+🏳️	flag_white waving_white_flag
+🏳️‍🌈	rainbow_flag gay_pride_flag
+🇦🇨	flag_ac ac
+🇦🇩	flag_ad ad
+🇦🇪	flag_ae ae
+🇦🇫	flag_af af
+🇦🇬	flag_ag ag
+🇦🇮	flag_ai ai
+🇦🇱	flag_al al
+🇦🇲	flag_am am
+🇦🇴	flag_ao ao
+🇦🇶	flag_aq aq
+🇦🇷	flag_ar ar
+🇦🇸	flag_as as
+🇦🇹	flag_at at
+🇦🇺	flag_au au
+🇦🇼	flag_aw aw
+🇦🇽	flag_ax ax
+🇦🇿	flag_az az
+🇧🇦	flag_ba ba
+🇧🇧	flag_bb bb
+🇧🇩	flag_bd bd
+🇧🇪	flag_be be
+🇧🇫	flag_bf bf
+🇧🇬	flag_bg bg
+🇧🇭	flag_bh bh
+🇧🇮	flag_bi bi
+🇧🇯	flag_bj bj
+🇧🇱	flag_bl bl
+🇧🇲	flag_bm bm
+🇧🇳	flag_bn bn
+🇧🇴	flag_bo bo
+🇧🇶	flag_bq bq
+🇧🇷	flag_br br
+🇧🇸	flag_bs bs
+🇧🇹	flag_bt bt
+🇧🇻	flag_bv bv
+🇧🇼	flag_bw bw
+🇧🇾	flag_by by
+🇧🇿	flag_bz bz
+🇨🇦	flag_ca ca
+🇨🇨	flag_cc cc
+🇨🇩	flag_cd congo
+🇨🇫	flag_cf cf
+🇨🇬	flag_cg cg
+🇨🇭	flag_ch ch
+🇨🇮	flag_ci ci
+🇨🇰	flag_ck ck
+🇨🇱	flag_cl
+🇨🇲	flag_cm cm
+🇨🇳	flag_cn
+🇨🇴	flag_co co
+🇨🇵	flag_cp cp
+🇨🇶	flag_cq
+🇨🇷	flag_cr cr
+🇨🇺	flag_cu cu
+🇨🇻	flag_cv cv
+🇨🇼	flag_cw cw
+🇨🇽	flag_cx cx
+🇨🇾	flag_cy cy
+🇨🇿	flag_cz cz
+🇩🇪	flag_de
+🇩🇬	flag_dg dg
+🇩🇯	flag_dj dj
+🇩🇰	flag_dk dk
+🇩🇲	flag_dm dm
+🇩🇴	flag_do do
+🇩🇿	flag_dz dz
+🇪🇦	flag_ea ea
+🇪🇨	flag_ec ec
+🇪🇪	flag_ee ee
+🇪🇬	flag_eg eg
+🇪🇭	flag_eh eh
+🇪🇷	flag_er er
+🇪🇸	flag_es
+🇪🇹	flag_et et
+🇪🇺	flag_eu
+🇫🇮	flag_fi fi
+🇫🇯	flag_fj fj
+🇫🇰	flag_fk fk
+🇫🇲	flag_fm fm
+🇫🇴	flag_fo fo
+🇫🇷	flag_fr
+🇬🇦	flag_ga ga
+🇬🇧	flag_gb
+🇬🇩	flag_gd gd
+🇬🇪	flag_ge ge
+🇬🇫	flag_gf gf
+🇬🇬	flag_gg gg
+🇬🇭	flag_gh gh
+🇬🇮	flag_gi gi
+🇬🇱	flag_gl gl
+🇬🇲	flag_gm gm
+🇬🇳	flag_gn gn
+🇬🇵	flag_gp gp
+🇬🇶	flag_gq gq
+🇬🇷	flag_gr gr
+🇬🇸	flag_gs gs
+🇬🇹	flag_gt gt
+🇬🇺	flag_gu gu
+🇬🇼	flag_gw gw
+🇬🇾	flag_gy gy
+🇭🇰	flag_hk hk
+🇭🇲	flag_hm hm
+🇭🇳	flag_hn hn
+🇭🇷	flag_hr hr
+🇭🇹	flag_ht ht
+🇭🇺	flag_hu hu
+🇮🇨	flag_ic ic
+🇮🇩	flag_id
+🇮🇪	flag_ie ie
+🇮🇱	flag_il il
+🇮🇲	flag_im im
+🇮🇳	flag_in in
+🇮🇴	flag_io io
+🇮🇶	flag_iq iq
+🇮🇷	flag_ir ir
+🇮🇸	flag_is is
+🇮🇹	flag_it
+🇯🇪	flag_je je
+🇯🇲	flag_jm jm
+🇯🇴	flag_jo jo
+🇯🇵	flag_jp
+🇰🇪	flag_ke ke
+🇰🇬	flag_kg kg
+🇰🇭	flag_kh kh
+🇰🇮	flag_ki ki
+🇰🇲	flag_km km
+🇰🇳	flag_kn kn
+🇰🇵	flag_kp kp
+🇰🇷	flag_kr
+🇰🇼	flag_kw kw
+🇰🇾	flag_ky ky
+🇰🇿	flag_kz kz
+🇱🇦	flag_la la
+🇱🇧	flag_lb lb
+🇱🇨	flag_lc lc
+🇱🇮	flag_li li
+🇱🇰	flag_lk lk
+🇱🇷	flag_lr lr
+🇱🇸	flag_ls ls
+🇱🇹	flag_lt lt
+🇱🇺	flag_lu lu
+🇱🇻	flag_lv lv
+🇱🇾	flag_ly ly
+🇲🇦	flag_ma ma
+🇲🇨	flag_mc mc
+🇲🇩	flag_md md
+🇲🇪	flag_me me
+🇲🇫	flag_mf mf
+🇲🇬	flag_mg mg
+🇲🇭	flag_mh mh
+🇲🇰	flag_mk mk
+🇲🇱	flag_ml ml
+🇲🇲	flag_mm mm
+🇲🇳	flag_mn mn
+🇲🇴	flag_mo mo
+🇲🇵	flag_mp mp
+🇲🇶	flag_mq mq
+🇲🇷	flag_mr mr
+🇲🇸	flag_ms ms
+🇲🇹	flag_mt mt
+🇲🇺	flag_mu mu
+🇲🇻	flag_mv mv
+🇲🇼	flag_mw mw
+🇲🇽	flag_mx mx
+🇲🇾	flag_my my
+🇲🇿	flag_mz mz
+🇳🇦	flag_na na
+🇳🇨	flag_nc nc
+🇳🇪	flag_ne ne
+🇳🇫	flag_nf nf
+🇳🇬	flag_ng
+🇳🇮	flag_ni ni
+🇳🇱	flag_nl nl
+🇳🇴	flag_no no
+🇳🇵	flag_np np
+🇳🇷	flag_nr nr
+🇳🇺	flag_nu nu
+🇳🇿	flag_nz nz
+🇴🇲	flag_om om
+🇵🇦	flag_pa pa
+🇵🇪	flag_pe pe
+🇵🇫	flag_pf pf
+🇵🇬	flag_pg pg
+🇵🇭	flag_ph ph
+🇵🇰	flag_pk pk
+🇵🇱	flag_pl pl
+🇵🇲	flag_pm pm
+🇵🇳	flag_pn pn
+🇵🇷	flag_pr pr
+🇵🇸	flag_ps ps
+🇵🇹	flag_pt pt
+🇵🇼	flag_pw pw
+🇵🇾	flag_py py
+🇶🇦	flag_qa qa
+🇷🇪	flag_re re
+🇷🇴	flag_ro ro
+🇷🇸	flag_rs rs
+🇷🇺	flag_ru
+🇷🇼	flag_rw rw
+🇸🇦	flag_sa saudiarabia saudi
+🇸🇧	flag_sb sb
+🇸🇨	flag_sc sc
+🇸🇩	flag_sd sd
+🇸🇪	flag_se se
+🇸🇬	flag_sg sg
+🇸🇭	flag_sh sh
+🇸🇮	flag_si si
+🇸🇯	flag_sj sj
+🇸🇰	flag_sk sk
+🇸🇱	flag_sl sl
+🇸🇲	flag_sm sm
+🇸🇳	flag_sn sn
+🇸🇴	flag_so so
+🇸🇷	flag_sr sr
+🇸🇸	flag_ss ss
+🇸🇹	flag_st st
+🇸🇻	flag_sv sv
+🇸🇽	flag_sx sx
+🇸🇾	flag_sy sy
+🇸🇿	flag_sz sz
+🇹🇦	flag_ta ta
+🇹🇨	flag_tc tc
+🇹🇩	flag_td td
+🇹🇫	flag_tf tf
+🇹🇬	flag_tg tg
+🇹🇭	flag_th th
+🇹🇯	flag_tj tj
+🇹🇰	flag_tk tk
+🇹🇱	flag_tl tl
+🇹🇲	flag_tm
+🇹🇳	flag_tn tn
+🇹🇴	flag_to to
+🇹🇷	flag_tr
+🇹🇹	flag_tt tt
+🇹🇻	flag_tv
+🇹🇼	flag_tw tw
+🇹🇿	flag_tz tz
+🇺🇦	flag_ua ua
+🇺🇬	flag_ug ug
+🇺🇲	flag_um um
+🇺🇸	flag_us
+🇺🇾	flag_uy uy
+🇺🇿	flag_uz uz
+🇻🇦	flag_va va
+🇻🇨	flag_vc vc
+🇻🇪	flag_ve ve
+🇻🇬	flag_vg vg
+🇻🇮	flag_vi vi
+🇻🇳	flag_vn vn
+🇻🇺	flag_vu vu
+🇼🇫	flag_wf wf
+🇼🇸	flag_ws ws
+🇽🇰	flag_xk xk
+🇾🇪	flag_ye ye
+🇾🇹	flag_yt yt
+🇿🇦	flag_za za
+🇿🇲	flag_zm zm
+🇿🇼	flag_zw zw
+#️	pound_symbol
+*️	asterisk_symbol
+0️	digit_zero
+1️	digit_one
+2️	digit_two
+3️	digit_three
+4️	digit_four
+5️	digit_five
+6️	digit_six
+7️	digit_seven
+8️	digit_eight
+9️	digit_nine
+🇦	regional_indicator_a
+🇧	regional_indicator_b
+🇨	regional_indicator_c
+🇩	regional_indicator_d
+🇪	regional_indicator_e
+🇫	regional_indicator_f
+🇬	regional_indicator_g
+🇭	regional_indicator_h
+🇮	regional_indicator_i
+🇯	regional_indicator_j
+🇰	regional_indicator_k
+🇱	regional_indicator_l
+🇲	regional_indicator_m
+🇳	regional_indicator_n
+🇴	regional_indicator_o
+🇵	regional_indicator_p
+🇶	regional_indicator_q
+🇷	regional_indicator_r
+🇸	regional_indicator_s
+🇹	regional_indicator_t
+🇺	regional_indicator_u
+🇻	regional_indicator_v
+🇼	regional_indicator_w
+🇽	regional_indicator_x
+🇾	regional_indicator_y
+🇿	regional_indicator_z
+🏻	tone1
+🏼	tone2
+🏽	tone3
+🏾	tone4
+🏿	tone5
+🦰	red_haired red_hair
+🦱	curly_haired curly_hair
+🦲	bald
+🦳	white_haired white_hair
