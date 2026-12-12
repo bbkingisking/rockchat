@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+# scripts/parity: turns parity.yaml into the feature-parity page (CI runs it).
+members = ["crates/*", "scripts/parity"]
 # Projects cloned into references/ (see AGENTS.md) are their own workspaces;
 # without this, building one there fails, as Cargo thinks it belongs to ours.
 exclude = ["references"]

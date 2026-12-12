@@ -1,0 +1,49 @@
+# Publishes the feature-parity page: when parity.yaml (or the script that
+# turns it into HTML, scripts/parity/) changes on main, builds the page and
+# puts it on surge.sh. Run it by hand from the Actions tab to republish.
+#
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   SURGE_LOGIN  the email of the surge.sh account
+#   SURGE_TOKEN  that account's token: `npx surge token` prints it
+name: Parity page
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - parity.yaml
+      - scripts/parity/**
+
+# Only the newest page matters.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The page's address. A surge.sh subdomain belongs to whoever publishes to
+  # it first; after that, only that account can.
+  PARITY_DOMAIN: rockchat-parity.surge.sh
+
+jobs:
+  publish:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # A broken parity.yaml fails here, leaving the published page as it was.
+      - name: Build the page
+        run: cargo run --locked -p parity -- parity.yaml site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Publish to surge.sh
+        env:
+          SURGE_LOGIN: ${{ secrets.SURGE_LOGIN }}
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+        run: npx --yes surge@0.59 --project site --domain "$PARITY_DOMAIN"
