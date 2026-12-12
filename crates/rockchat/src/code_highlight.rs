@@ -135,7 +135,17 @@ fn start_worker() -> mpsc::Sender<Block> {
         .name("code highlighting".to_owned())
         .spawn(move || {
             for (key, language, code) in blocks {
-                let found = Arc::new(work_out(&language, &code));
+                // A panic in syntect leaves this one block plain, rather
+                // than ending the thread and every block after it with it.
+                // No lock is held meanwhile, so none is left poisoned.
+                let worked_out = std::panic::catch_unwind(|| work_out(&language, &code));
+                let found = Arc::new(worked_out.unwrap_or_else(|_| {
+                    log::warn!(
+                        "code highlighting: panicked on {} bytes of {language}; shown plain",
+                        code.len()
+                    );
+                    Highlights::new()
+                }));
                 KNOWN.lock().unwrap().insert(key, (code.len(), Some(found)));
                 if let Some(done) = DONE.get() {
                     _ = done.try_send(());
