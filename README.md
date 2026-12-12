@@ -2,7 +2,7 @@
 
 A rock-solid RocketChat client. A RocketChat client that rocks.
 
-<img width="1809" height="1490" alt="screenshot" src="https://github.com/user-attachments/assets/8f40c4ad-7b52-42f6-b57b-a5d799be6461" />
+<img width="1809" height="1490" alt="screenshot" src="./crates/rockchat/assets/screenshot.png " />
 
 ## Releases
 
