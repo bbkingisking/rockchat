@@ -11,6 +11,9 @@
 #   status: done | todo | never (not planned)
 #           rockchat's, for both platforms; when they differ, give linux:
 #           and macos: instead (either one overrides status:)
+#           Features of the paid Enterprise edition are never: the server
+#           only offers them with a license (the license modules in
+#           references/rocketchat-server/packages/core-typings/src/license/).
 #   official: done | todo, whether the official client has it; done when
 #           left out, so only rockchat's own features need it (todo)
 
@@ -78,7 +81,7 @@
       status: todo
     - name: "My devices: see and log out other sessions"
       where: Account → Manage devices; sessions/*
-      status: todo
+      status: never
     - name: Download / export my data
       where: Preferences → My data; users.requestDataDownload
       status: todo
@@ -390,7 +393,7 @@
       status: todo
     - name: Read receipts
       where: chat.getMessageReadReceipts
-      status: todo
+      status: never
     - name: Jump to present
       where: message list
       status: done
@@ -405,7 +408,7 @@
       status: never
     - name: Video conference messages (join button)
       where: message blocks
-      status: todo
+      status: never
 
 - category: Message menu
   features:
@@ -459,7 +462,7 @@
       status: todo
     - name: Read receipts
       where: useReadReceiptsDetailsAction
-      status: todo
+      status: never
     - name: Report
       where: chat.reportMessage
       status: todo
@@ -565,9 +568,12 @@
     - name: Open a DM
       where: useDirectMessageAction
       status: done
-    - name: Call / video call them
-      where: useUserMediaCallAction, useVideoCallAction
-      status: todo
+    - name: Voice call them
+      where: useUserMediaCallAction
+      status: never
+    - name: Video call them
+      where: useVideoCallAction
+      status: never
     - name: Ignore them in this room
       where: useIgnoreUserAction; chat.ignoreUser
       status: todo
@@ -616,18 +622,21 @@
 
 - category: Calls, encryption and other big features
   features:
-    - name: "Video conferences (Jitsi, Pexip, BigBlueButton apps): start, join, ring"
+    - name: "Video conferences through a provider app (Jitsi, Pexip, BigBlueButton): start, join"
       where: "video-conference.*; shell: video call window"
-      status: todo
+      status: never
+    - name: "Video conferences: ringing, a room's list of calls, built-in video (LiveKit)"
+      where: Enterprise (videoconference-enterprise, video-conference-native)
+      status: never
     - name: Voice calls (VoIP), call history
       where: media-calls.*; navbar VoIP, mediaCallHistory
-      status: todo
+      status: never
     - name: "tel: links open in Rocket.Chat"
       where: "shell: Telephony"
-      status: todo
+      status: never
     - name: Screen sharing in calls
       where: "shell: screenSharing"
-      status: todo
+      status: never
     - name: End-to-end encrypted rooms and files
       where: e2e.*
       status: todo
@@ -636,10 +645,13 @@
       status: never
     - name: Federation (Matrix) rooms
       where: federated rooms
-      status: todo
-    - name: "Omnichannel: agent inbox, contacts, canned responses"
+      status: never
+    - name: "Omnichannel: an agent's inbox of livechat conversations"
       where: livechat/*
       status: todo
+    - name: "Omnichannel: canned responses, contact verification, outbound messages"
+      where: Enterprise (canned-responses, contact-id-verification, outbound-messaging)
+      status: never
     - name: "Marketplace: browse and install apps"
       where: Marketplace; apps/*
       status: todo

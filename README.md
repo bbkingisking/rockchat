@@ -22,7 +22,7 @@ cargo run --example sandbox --release
 
 ## Features
 
-A full feature breakdown between rockchat and the official Electron client can be seen on the [feature parity page](https://rockchat-parity.surge.sh/). The current TL;DR is that if you use RocketChat for basic text messaging, file attachments, and status management, then rockchat is ready to be your daily driver. If you rely on voice, video calls, and integrations with external plugins, it is not.
+A full feature breakdown between rockchat and the official Electron client can be seen on the [feature parity page](https://rockchat-parity.surge.sh/). The current TL;DR is that if you use RocketChat for basic text messaging, file attachments, and status management, then rockchat is ready to be your daily driver. If you rely on RocketChat's paid features, including voice/video calls, or on integrations with external plugins (Rocket.Chat Apps), it is not, and won't be: those are not planned, and neither is anything from Rocket.Chat's paid Enterprise edition, such as read receipts and Matrix federation.
 
 The goal for v1.0.0 is to support all features currently marked as "No" on the feature parity page.
 
