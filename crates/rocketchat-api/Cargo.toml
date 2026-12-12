@@ -1,6 +1,6 @@
 [package]
 name = "rocketchat-api"
-version = "0.3.0"
+version = "0.3.1"
 edition.workspace = true
 
 # Must never depend on GPUI or any UI crate: other clients should be able to use this.

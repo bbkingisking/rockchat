@@ -1,6 +1,6 @@
 [package]
 name = "rockchat"
-version = "0.3.0"
+version = "0.3.1"
 edition.workspace = true
 
 [dependencies]
@@ -21,7 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jiff = { version = "1.1.0", features = ["serde"] }
 log = "0.4.35"
 reqwest = "0.13.5"
-rocketchat-api = { version = "0.3.0", path = "../rocketchat-api" }
+rocketchat-api = { version = "0.3.1", path = "../rocketchat-api" }
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde-saphyr = "3"
