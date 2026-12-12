@@ -4,7 +4,7 @@ Name:           rockchat
 Version:        %{version}
 Release:        1%{?dist}
 Summary:        A Rocket.Chat client
-License:        Proprietary
+License:        blessing
 Source0:        rockchat
 Source1:        rockchat.desktop
 

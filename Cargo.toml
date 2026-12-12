@@ -11,6 +11,7 @@ default-members = ["crates/rockchat"]
 # Settings every crate in the workspace inherits with `edition.workspace = true`.
 [workspace.package]
 edition = "2024"
+license = "blessing"
 
 # Workaround for a GPUI bug (gpui-pre 0.3.16): when a `list` re-runs prepaint to
 # autoscroll (e.g. arrowing to an off-screen room in the Sidebar), its rollback
