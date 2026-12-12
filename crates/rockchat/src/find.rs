@@ -11,12 +11,20 @@
 
 use std::ops::Range;
 
-use fancy_regex::Regex;
+use fancy_regex::{Regex, RegexBuilder};
 use gpui_kit::HighlightStyle;
 
 /// The most matches marked in one stretch of text: a pattern like `.` would
 /// otherwise mark every letter of a long message, one by one.
 const MOST_MARKS: usize = 200;
+
+/// The most steps one search of one stretch of text may backtrack before
+/// it gives up (fancy-regex's own default is a million). Matching runs on
+/// the main thread, for every message on screen, every frame: a pattern
+/// that backtracks badly mustn't make scrolling stutter. Only lookaround
+/// and backreferences backtrack; fancy-regex hands any other pattern to
+/// the `regex` crate, which takes time in step with the text.
+const MOST_BACKTRACKING: usize = 10_000;
 
 /// One search: what's sent, and the pattern for marking the text.
 #[derive(Debug, Clone)]
@@ -39,7 +47,10 @@ pub fn query(typed: &str, regex: bool) -> Result<Option<Query>, String> {
         fancy_regex::escape(typed).into_owned()
     };
     // Checked here before it's sent: the server says little about a bad one.
-    let pattern = Regex::new(&format!("(?i){source}")).map_err(|error| error.to_string())?;
+    let pattern = RegexBuilder::new(&format!("(?i){source}"))
+        .backtrack_limit(MOST_BACKTRACKING)
+        .build()
+        .map_err(|error| error.to_string())?;
     Ok(Some(Query {
         server: format!("/{}/i", without_slashes(&source)),
         pattern,
@@ -153,6 +164,16 @@ mod tests {
     #[test]
     fn text_is_found_anywhere_case_ignored() {
         assert_eq!(ranges("depl", false, "Deployed, redeploy"), [0..4, 12..16]);
+    }
+
+    #[test]
+    fn a_pattern_that_backtracks_badly_gives_up_quickly() {
+        // Nested repeats and a backreference, against a long run of `a`s
+        // with no `b`: tried in full, that would take ages. (At the old
+        // limit of a million steps, about a third of a second.)
+        let started = std::time::Instant::now();
+        assert!(ranges(r"(a*)*\1b", true, &"a".repeat(40)).is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
     }
 
     #[test]
