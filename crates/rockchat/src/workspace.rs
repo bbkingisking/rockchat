@@ -861,6 +861,7 @@ impl Workspace {
                 if presence.user_id == self.user.id {
                     log::debug!("your status changed: {:?}", presence.status);
                     self.my_status = Some(presence.status);
+                    self.show_presence_in_header(cx);
                     cx.notify();
                     return;
                 }
@@ -984,6 +985,7 @@ impl Workspace {
                     Ok(status) => {
                         log::debug!("your status from the server: {status:?}");
                         this.my_status = Some(status);
+                        this.show_presence_in_header(cx);
                     }
                     // Known not to be known, so your @ stops breathing.
                     Err(error) => {
@@ -1023,6 +1025,7 @@ impl Workspace {
     /// note, if the server refuses.
     fn set_status(&mut self, status: UserStatus, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.my_status.replace(status);
+        self.show_presence_in_header(cx);
         cx.notify();
         let session = self.session.clone();
         self._set_status = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1030,6 +1033,7 @@ impl Workspace {
             if let Err(error) = result {
                 _ = this.update_in(cx, |this, window, cx| {
                     this.my_status = before;
+                    this.show_presence_in_header(cx);
                     window.push_notification(format!("Couldn't change your status: {error}"), cx);
                     cx.notify();
                 });
@@ -1893,13 +1897,17 @@ impl Workspace {
             .to_owned()
     }
 
-    /// The status a room's @ shows: a DM's other person's; `None` for
-    /// rooms that aren't DMs, and DMs whose people are offline.
+    /// The status a room's @ shows: a DM's other person's, or yours in
+    /// your note to self; `None` for rooms that aren't DMs, and DMs whose
+    /// people are offline.
     fn status_of(&self, room: &RoomEntry) -> Option<UserStatus> {
         (room.subscription.kind == RoomKind::Direct)
             .then(|| {
-                self.statuses
-                    .in_direct(&room.subscription.name, &self.user.username)
+                self.statuses.in_direct(
+                    &room.subscription.name,
+                    &self.user.username,
+                    self.my_status,
+                )
             })
             .flatten()
     }

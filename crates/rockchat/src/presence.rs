@@ -43,11 +43,26 @@ impl Statuses {
     /// The status of the people in a DM, besides `me`; `None` if they're all
     /// offline. A DM's name is the other person's username; a DM with
     /// several people lists theirs, separated by commas, and shows the most
-    /// around of them: online, then busy, then away.
-    pub fn in_direct(&self, name: &str, me: &str) -> Option<UserStatus> {
-        name.split(',')
+    /// around of them: online, then busy, then away. Your note to self is
+    /// named after you alone, and shows `my_status`, as your own @ does
+    /// (the server's list leaves you out when you're invisible, and your
+    /// own changes are kept apart from everyone's).
+    pub fn in_direct(
+        &self,
+        name: &str,
+        me: &str,
+        my_status: Option<UserStatus>,
+    ) -> Option<UserStatus> {
+        let others: Vec<&str> = name
+            .split(',')
             .map(str::trim)
             .filter(|username| *username != me)
+            .collect();
+        if others.is_empty() {
+            return my_status.filter(|status| around(*status));
+        }
+        others
+            .into_iter()
             .filter_map(|username| self.0.get(username).copied())
             .max_by_key(|status| match status {
                 UserStatus::Online => 3,
@@ -77,14 +92,23 @@ mod tests {
             presence("bob", UserStatus::Away),
             presence("erin", UserStatus::Offline),
         ]);
-        assert_eq!(statuses.in_direct("alice", "me"), Some(UserStatus::Online));
-        assert_eq!(statuses.in_direct("bob", "me"), Some(UserStatus::Away));
-        assert_eq!(statuses.in_direct("erin", "me"), None);
+        assert_eq!(
+            statuses.in_direct("alice", "me", None),
+            Some(UserStatus::Online)
+        );
+        assert_eq!(
+            statuses.in_direct("bob", "me", None),
+            Some(UserStatus::Away)
+        );
+        assert_eq!(statuses.in_direct("erin", "me", None), None);
 
         assert!(statuses.apply(presence("bob", UserStatus::Busy)));
-        assert_eq!(statuses.in_direct("bob", "me"), Some(UserStatus::Busy));
+        assert_eq!(
+            statuses.in_direct("bob", "me", None),
+            Some(UserStatus::Busy)
+        );
         assert!(statuses.apply(presence("alice", UserStatus::Offline)));
-        assert_eq!(statuses.in_direct("alice", "me"), None);
+        assert_eq!(statuses.in_direct("alice", "me", None), None);
         assert!(
             !statuses.apply(presence("bob", UserStatus::Busy)),
             "busy again: no news"
@@ -104,20 +128,30 @@ mod tests {
             presence("frank", UserStatus::Busy),
         ]);
         assert_eq!(
-            statuses.in_direct("dave, carol", "me"),
+            statuses.in_direct("dave, carol", "me", None),
             Some(UserStatus::Away),
             "anyone around counts"
         );
         assert_eq!(
-            statuses.in_direct("carol, frank", "me"),
+            statuses.in_direct("carol, frank", "me", None),
             Some(UserStatus::Busy),
             "the most around of them"
         );
-        assert_eq!(statuses.in_direct("dave", "me"), None);
+        assert_eq!(statuses.in_direct("dave", "me", None), None);
         assert_eq!(
-            statuses.in_direct("me", "me"),
+            statuses.in_direct("me", "me", Some(UserStatus::Busy)),
+            Some(UserStatus::Busy),
+            "your note to self shows your own status, not the list's"
+        );
+        assert_eq!(
+            statuses.in_direct("me", "me", Some(UserStatus::Offline)),
             None,
-            "your own note-to-self DM"
+            "and offline when you are"
+        );
+        assert_eq!(
+            statuses.in_direct("me", "me", None),
+            None,
+            "or not known yet"
         );
     }
 }
