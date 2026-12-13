@@ -54,7 +54,14 @@
       status: todo
     - name: Notice when the server's version is unsupported
       where: "shell: SupportedVersionDialog; info.supportedVersions"
+      # Rocket.Chat's own cut-off for its apps (it blocks the server); the
+      # server still works, so rockchat doesn't block, and the warnings are
+      # for admins, who see them in the web client
+      status: never
+    - name: Notice when the server is older than rockchat supports
+      where: api/info version, against a minimum found by testing
       status: todo
+      official: todo
     - name: Client certificates, the system's CA store, NTLM proxy login
       where: "shell: settings"
       status: todo
