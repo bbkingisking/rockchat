@@ -373,7 +373,7 @@ impl NightSky {
         let avoid = self.form.rect();
         match pick_pair(&self.stars, t, w, h, avoid, bow, &mut self.rng) {
             Some((a, b)) => {
-                log::debug!("night sky: an arc from star {a} to star {b}");
+                log::trace!("night sky: an arc from star {a} to star {b}");
                 self.arcs.push(Arc {
                     a,
                     b,
