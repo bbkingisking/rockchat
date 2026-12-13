@@ -27,6 +27,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/users.forgotPassword", post(forgot_password))
+        .route("/api/v1/users.register", post(sign_up))
+        .route("/api/v1/pw.getPolicy", get(password_policy))
         .route("/api/v1/me", get(me))
         .route("/api/v1/subscriptions.get", get(subscriptions))
         .route("/api/v1/rooms.get", get(rooms))
@@ -123,8 +125,34 @@ async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>)
     } else {
         let user = body["user"].as_str().unwrap_or_default();
         let password = body["password"].as_str().unwrap_or_default();
+        // An account made by signing up: the real server's refusals while it
+        // can't log in yet, else in as us.
+        let signed_up = world.sign_ups.iter().find(|account| {
+            (account.username == user || account.email == user) && account.password == password
+        });
+        if let Some(account) = signed_up {
+            if !account.active {
+                let body = json!({
+                    "success": false, "error": "error-user-is-not-activated", "status": "error",
+                    "details": { "function": "Accounts.validateLoginAttempt" },
+                    "message": "User is not activated",
+                });
+                return (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response();
+            }
+            if !account.confirmed {
+                let body = json!({
+                    "success": false, "error": "error-invalid-email", "status": "error",
+                    "message": "Invalid email __email__",
+                });
+                return (StatusCode::UNAUTHORIZED, axum::Json(body)).into_response();
+            }
+            println!(
+                "{user} logged in, as {} (the world has one pair of eyes)",
+                world::USERNAME
+            );
+        }
         // The password is checked before the code, as on the real server.
-        if user != world::USERNAME || password != world::PASSWORD {
+        else if user != world::USERNAME || password != world::PASSWORD {
             return unauthorized();
         }
         // The 2FA errors carry the challenge, as the real server's do.
@@ -189,6 +217,29 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
             json!({ "defaultUrl": "images/logo/icon.svg" }),
         ),
         ("Accounts_PasswordReset", json!(world::password_reset())),
+        ("Accounts_ShowFormLogin", json!(true)),
+        (
+            "Accounts_RegistrationForm",
+            json!(match world::sign_up_mode().as_str() {
+                "off" => "Disabled",
+                "secret" => "Secret URL",
+                _ => "Public",
+            }),
+        ),
+        (
+            "Accounts_RegistrationForm_LinkReplacementText",
+            json!("New user registration is currently disabled"),
+        ),
+        ("Accounts_RequireNameForSignUp", json!(true)),
+        ("Accounts_RequirePasswordConfirmation", json!(true)),
+        (
+            "Accounts_ManuallyApproveNewUsers",
+            json!(world::sign_up_mode() == "approval"),
+        ),
+        (
+            "Accounts_EmailVerification",
+            json!(world::sign_up_mode() == "confirm-email"),
+        ),
     ];
     let wanted: Option<Vec<&str>> = params.get("_id").map(|ids| ids.split(',').collect());
     let settings: Vec<Value> = all
@@ -215,6 +266,176 @@ async fn forgot_password(axum::Json(body): axum::Json<Value>) -> Response {
     }
     println!("password reset asked for {email} (nothing is sent)");
     ok(json!({}))
+}
+
+/// 8.0's default password rules, once turned on, as `pw.getPolicy` gives them.
+fn password_rules() -> Vec<Value> {
+    if !world::password_rules() {
+        return Vec::new();
+    }
+    vec![
+        json!(["get-password-policy-minLength", { "minLength": 7 }]),
+        json!(["get-password-policy-forbidRepeatingCharacters"]),
+        json!(["get-password-policy-forbidRepeatingCharactersCount", { "forbidRepeatingCharactersCount": 3 }]),
+        json!(["get-password-policy-mustContainAtLeastOneLowercase"]),
+        json!(["get-password-policy-mustContainAtLeastOneUppercase"]),
+        json!(["get-password-policy-mustContainAtLeastOneNumber"]),
+        json!(["get-password-policy-mustContainAtLeastOneSpecialCharacter"]),
+    ]
+}
+
+/// The rules a new password must follow; needs no login.
+async fn password_policy() -> Response {
+    ok(json!({ "enabled": world::password_rules(), "policy": password_rules() }))
+}
+
+/// Which of 8.0's default rules `password` breaks, as the real server names them.
+fn broken_password_rules(password: &str) -> Vec<Value> {
+    if !world::password_rules() {
+        return Vec::new();
+    }
+    let mut longest_run = 0;
+    let mut run = 0;
+    let mut previous = None;
+    for c in password.chars() {
+        run = if previous == Some(c) { run + 1 } else { 1 };
+        longest_run = longest_run.max(run);
+        previous = Some(c);
+    }
+    let checks = [
+        (
+            password.encode_utf16().count() >= 7,
+            "minLength",
+            "The password does not meet the minimum length password policy.",
+        ),
+        (
+            longest_run <= 3,
+            "repeatingCharacters",
+            "The password contains repeating characters which is against the password policy.",
+        ),
+        (
+            password.chars().any(|c| c.is_ascii_lowercase()),
+            "oneLowercase",
+            "The password does not contain at least one lowercase character which is against the password policy.",
+        ),
+        (
+            password.chars().any(|c| c.is_ascii_uppercase()),
+            "oneUppercase",
+            "The password does not contain at least one uppercase character which is against the password policy.",
+        ),
+        (
+            password.chars().any(|c| c.is_ascii_digit()),
+            "oneNumber",
+            "The password does not contain at least one numerical character which is against the password policy.",
+        ),
+        (
+            password.chars().any(|c| !c.is_ascii_alphanumeric()),
+            "oneSpecial",
+            "The password does not contain at least one special character which is against the password policy.",
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter(|(met, ..)| !met)
+        .map(|(_, rule, message)| {
+            json!({ "error": format!("error-password-policy-not-met-{rule}"), "message": message })
+        })
+        .collect()
+}
+
+/// Making an account, refused as 8.0 refuses it, in the same order.
+async fn sign_up(State(world): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {
+    let mut world = world.lock().unwrap();
+    // 8.0's refusals: a sentence alone, or a sentence and a code.
+    let refuse = |error: &str, code: Option<&str>| {
+        let mut body = json!({ "success": false, "error": error });
+        if let Some(code) = code {
+            body["errorType"] = json!(code);
+        }
+        (StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
+    };
+    let text = |key: &str| body[key].as_str().unwrap_or_default().to_owned();
+    let (username, email, password) = (text("username"), text("email"), text("pass"));
+    if body.get("secretURL").is_some() {
+        return refuse(
+            "must NOT have additional properties [invalid-params]",
+            Some("invalid-params"),
+        );
+    }
+    match world::sign_up_mode().as_str() {
+        "off" => {
+            return refuse(
+                "User registration is disabled [error-user-registration-disabled]",
+                Some("error-user-registration-disabled"),
+            );
+        }
+        "secret" => {
+            return refuse(
+                "User registration is only allowed via Secret URL [error-user-registration-secret]",
+                Some("error-user-registration-secret"),
+            );
+        }
+        _ => {}
+    }
+    let (local, domain) = email.split_once('@').unwrap_or_default();
+    if local.is_empty() || !domain.contains('.') {
+        return refuse(
+            &format!("Invalid email {email} [error-invalid-email]"),
+            Some("error-invalid-email"),
+        );
+    }
+    let valid_username = !username.is_empty()
+        && username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !valid_username {
+        return refuse("The username provided is not valid", None);
+    }
+    let taken = world.users.iter().any(|user| user.username == username)
+        || world
+            .sign_ups
+            .iter()
+            .any(|account| account.username == username);
+    if taken {
+        return refuse("Username is already in use", None);
+    }
+    if world.sign_ups.iter().any(|account| account.email == email) {
+        return refuse("Email already exists", None);
+    }
+    let broken = broken_password_rules(&password);
+    if !broken.is_empty() {
+        let body = json!({
+            "success": false,
+            "error": "The password provided does not meet the server's password policy.",
+            "errorType": "error-password-policy-not-met",
+            "details": broken,
+        });
+        return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+    }
+
+    let mode = world::sign_up_mode();
+    let active = mode != "approval";
+    println!(
+        "{username} <{email}> signed up{}",
+        match mode.as_str() {
+            "approval" => ", awaiting an approval that never comes",
+            "confirm-email" => ", with an address that never gets confirmed",
+            _ => "",
+        }
+    );
+    let id = world.new_id();
+    world.sign_ups.push(world::SignedUp {
+        username: username.clone(),
+        email,
+        password,
+        active,
+        confirmed: mode != "confirm-email",
+    });
+    ok(json!({ "user": {
+        "_id": id, "type": "user", "status": "offline", "active": active,
+        "inactiveReason": if active { Value::Null } else { json!("pending_approval") },
+        "name": text("name"), "username": username, "__rooms": ["GENERAL"],
+    }}))
 }
 
 /// Your own status.

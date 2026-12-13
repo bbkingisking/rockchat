@@ -17,9 +17,9 @@ use crate::room::RoomKind;
 pub enum Error {
     /// The server answered with an error. Check [`ApiError::kind`], e.g. for 2FA.
     // `transparent`: print exactly like the inner ApiError.
-    // `#[from]`: lets `?` turn an ApiError into an Error automatically.
+    // Boxed: an ApiError is big, and every `Result` would carry its size.
     #[error(transparent)]
-    Api(#[from] ApiError),
+    Api(Box<ApiError>),
 
     /// The request never got a proper answer: no network, DNS, TLS, timeout, invalid URL...
     #[error("could not reach the server: {0}")]
@@ -67,6 +67,13 @@ pub enum Error {
     UnsupportedRoomKind(RoomKind),
 }
 
+// Lets `?` turn an ApiError into an Error automatically.
+impl From<ApiError> for Error {
+    fn from(error: ApiError) -> Self {
+        Error::Api(Box::new(error))
+    }
+}
+
 impl Error {
     /// The session's token no longer works (logged out, expired, revoked):
     /// the user has to log in again. Recognizes both REST's and realtime's way
@@ -98,6 +105,11 @@ pub struct ApiError {
     pub message: String,
     /// Extra data some errors carry, such as the 2FA challenge.
     pub details: Option<Value>,
+    /// Machine-readable code where `error` is a sentence, e.g. `error` "User
+    /// registration is disabled [error-user-registration-disabled]" comes with
+    /// `errorType` `error-user-registration-disabled`. Use [`ApiError::code`].
+    #[serde(rename = "errorType")]
+    pub error_type: Option<String>,
 }
 
 /// What an [`ApiError`] means for the caller, for the errors we handle specially.
@@ -121,6 +133,13 @@ pub enum ApiErrorKind {
 const SESSION_INVALID: &str = "You must be logged in to do this.";
 
 impl ApiError {
+    /// The error's machine-readable code: `errorType` when the server sends
+    /// one, else `error`, which some errors use for the code (`error-invalid-email`)
+    /// and others for a sentence ("Email already exists", which has no code).
+    pub fn code(&self) -> &str {
+        self.error_type.as_deref().unwrap_or(&self.error)
+    }
+
     pub fn kind(&self) -> ApiErrorKind {
         match (self.error.as_str(), self.two_factor_challenge()) {
             ("totp-required", Some(challenge)) => ApiErrorKind::TwoFactorRequired(challenge),
@@ -212,7 +231,7 @@ mod tests {
         }));
 
         assert_eq!(error.kind(), ApiErrorKind::SessionInvalid);
-        assert!(Error::Api(error).is_logged_out());
+        assert!(Error::from(error).is_logged_out());
     }
 
     #[test]
@@ -228,6 +247,27 @@ mod tests {
 
         assert!(Error::Method(refused).is_logged_out());
         assert!(!Error::Timeout.is_logged_out());
+    }
+
+    #[test]
+    fn code_prefers_error_type() {
+        // What 8.0 sends for a sign-up on a server that doesn't allow them.
+        let disabled = parse(json!({
+            "success": false,
+            "error": "User registration is disabled [error-user-registration-disabled]",
+            "errorType": "error-user-registration-disabled",
+            "details": { "method": "registerUser" }
+        }));
+        // And for a login before the email address is confirmed: the code in `error`.
+        let unconfirmed = parse(json!({
+            "success": false,
+            "error": "error-invalid-email",
+            "status": "error",
+            "message": "Invalid email __email__"
+        }));
+
+        assert_eq!(disabled.code(), "error-user-registration-disabled");
+        assert_eq!(unconfirmed.code(), "error-invalid-email");
     }
 
     #[test]

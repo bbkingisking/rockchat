@@ -23,6 +23,17 @@ pub fn two_factor() -> bool {
 pub fn password_reset() -> bool {
     !std::env::var("DUMMY_NO_RESET").is_ok_and(|value| value == "1")
 }
+/// Who may sign up, by `DUMMY_SIGN_UP`: anyone (unset), `off`, only with
+/// a `secret` link, or anyone but needing an admin's `approval` (never
+/// given here) or to `confirm-email` first (never confirmed here).
+pub fn sign_up_mode() -> String {
+    std::env::var("DUMMY_SIGN_UP").unwrap_or_default()
+}
+/// Whether new passwords must follow 8.0's default rules, once turned on
+/// (`DUMMY_PASSWORD_RULES=1`); by default there are none, as on 8.0.
+pub fn password_rules() -> bool {
+    std::env::var("DUMMY_PASSWORD_RULES").is_ok_and(|value| value == "1")
+}
 /// A personal access token that always works, for the probe.
 pub const PAT: &str = "dummy-pat";
 
@@ -32,6 +43,17 @@ pub struct User {
     pub name: String,
     /// "online", "away", "busy" or "offline".
     pub status: &'static str,
+}
+
+/// An account made by signing up.
+pub struct SignedUp {
+    pub username: String,
+    pub email: String,
+    pub password: String,
+    /// `false` while it awaits an admin's approval.
+    pub active: bool,
+    /// Whether its email address is confirmed.
+    pub confirmed: bool,
 }
 
 /// The statuses there are, by the number realtime events use for each.
@@ -128,6 +150,10 @@ pub struct World {
     pub memberships: HashMap<String, Membership>,
     /// Files uploaded by the user, by ID.
     pub uploads: HashMap<String, Upload>,
+    /// Accounts made by signing up, kept only while the server runs. Logging
+    /// in with one works as logging in as `users[0]`: the world is seen
+    /// through one pair of eyes.
+    pub sign_ups: Vec<SignedUp>,
     /// Auth tokens that currently work. Kept in [`tokens_file`] too, so a
     /// login survives restarting the dummy server, as on a real one.
     tokens: HashSet<String>,
@@ -725,6 +751,7 @@ pub fn generate() -> World {
         rooms: Vec::new(),
         memberships: HashMap::new(),
         uploads: HashMap::new(),
+        sign_ups: Vec::new(),
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,
         next_id: 0,

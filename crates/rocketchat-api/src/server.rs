@@ -28,10 +28,317 @@ pub(crate) struct PublicSettingsResponse {
     pub settings: Vec<PublicSetting>,
 }
 
+/// How a server lets people in, from its public settings: what a login
+/// screen should offer before anyone has logged in. From
+/// [`crate::Client::login_options`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginOptions {
+    /// Whether to log in with a username and password at all; servers using
+    /// only single sign-on turn it off (`Accounts_ShowFormLogin`).
+    pub password_form: bool,
+    /// Whether a forgotten password can be reset by email (`Accounts_PasswordReset`).
+    pub password_reset: bool,
+    /// Who may make an account (`Accounts_RegistrationForm`).
+    pub sign_up: SignUp,
+    /// The admin's words for when sign-ups are off, if any
+    /// (`Accounts_RegistrationForm_LinkReplacementText`).
+    pub sign_up_off_text: Option<String>,
+    /// A sign-up needs a display name (`Accounts_RequireNameForSignUp`).
+    pub name_required: bool,
+    /// A sign-up form should ask for the password twice
+    /// (`Accounts_RequirePasswordConfirmation`); the server doesn't check.
+    pub confirm_password: bool,
+    /// New accounts wait for an admin's approval (`Accounts_ManuallyApproveNewUsers`);
+    /// a sign-up may say why it wants one.
+    pub manual_approval: bool,
+    /// New accounts must confirm their email address before logging in
+    /// (`Accounts_EmailVerification`).
+    pub email_verification: bool,
+}
+
+impl LoginOptions {
+    /// The settings to ask [`crate::Client::public_settings`] for.
+    pub const SETTINGS: &[&str] = &[
+        "Accounts_ShowFormLogin",
+        "Accounts_PasswordReset",
+        "Accounts_RegistrationForm",
+        "Accounts_RegistrationForm_LinkReplacementText",
+        "Accounts_RequireNameForSignUp",
+        "Accounts_RequirePasswordConfirmation",
+        "Accounts_ManuallyApproveNewUsers",
+        "Accounts_EmailVerification",
+    ];
+
+    /// From those settings. One the server didn't send (an older server, say)
+    /// takes the server's default.
+    pub fn from_settings(settings: &[PublicSetting]) -> Self {
+        let value = |id: &str| settings.iter().find(|s| s.id == id).map(|s| &s.value);
+        let flag = |id: &str, default: bool| value(id).and_then(Value::as_bool).unwrap_or(default);
+        Self {
+            password_form: flag("Accounts_ShowFormLogin", true),
+            password_reset: flag("Accounts_PasswordReset", true),
+            sign_up: match value("Accounts_RegistrationForm").and_then(Value::as_str) {
+                Some("Disabled") => SignUp::Off,
+                Some("Secret URL") => SignUp::SecretLink,
+                _ => SignUp::Open,
+            },
+            sign_up_off_text: value("Accounts_RegistrationForm_LinkReplacementText")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
+            name_required: flag("Accounts_RequireNameForSignUp", true),
+            confirm_password: flag("Accounts_RequirePasswordConfirmation", true),
+            manual_approval: flag("Accounts_ManuallyApproveNewUsers", false),
+            email_verification: flag("Accounts_EmailVerification", false),
+        }
+    }
+}
+
+/// Who may make an account on a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignUp {
+    /// Anyone, with [`crate::Client::sign_up`].
+    Open,
+    /// Nobody: the admin makes accounts.
+    Off,
+    /// Only through a secret link from the admin, in a browser: the server
+    /// (8.0) refuses the secret over REST, so `sign_up` can't do it.
+    SecretLink,
+}
+
+/// The rules a new password must follow, from [`crate::Client::password_policy`].
+/// No rules when the server has none (its default).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PasswordPolicy {
+    pub rules: Vec<PasswordRule>,
+}
+
+/// One rule of a [`PasswordPolicy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordRule {
+    /// At least this many characters.
+    MinLength(u32),
+    /// At most this many characters.
+    MaxLength(u32),
+    /// No character more than this many times in a row.
+    MaxRepeats(u32),
+    /// A lowercase letter, a to z.
+    Lowercase,
+    /// An uppercase letter, A to Z.
+    Uppercase,
+    /// A digit, 0 to 9.
+    Number,
+    /// Something other than a to z, A to Z and 0 to 9.
+    Special,
+    /// A rule newer than this library, by the server's name for it.
+    Unknown(String),
+}
+
+impl PasswordRule {
+    /// Whether `password` follows this rule, checked as the server does.
+    /// `None` for an unknown rule: only the server can tell.
+    pub fn is_met(&self, password: &str) -> Option<bool> {
+        // The server counts in JavaScript's UTF-16 units.
+        let length = password.encode_utf16().count() as u32;
+        Some(match self {
+            Self::MinLength(min) => length >= *min,
+            Self::MaxLength(max) => length <= *max,
+            Self::MaxRepeats(max) => longest_run(password) <= *max as usize,
+            Self::Lowercase => password.chars().any(|c| c.is_ascii_lowercase()),
+            Self::Uppercase => password.chars().any(|c| c.is_ascii_uppercase()),
+            Self::Number => password.chars().any(|c| c.is_ascii_digit()),
+            Self::Special => password.chars().any(|c| !c.is_ascii_alphanumeric()),
+            Self::Unknown(_) => return None,
+        })
+    }
+}
+
+/// The most times one character comes in a row.
+fn longest_run(text: &str) -> usize {
+    let mut longest = 0;
+    let mut run = 0;
+    let mut previous = None;
+    for c in text.chars() {
+        run = if previous == Some(c) { run + 1 } else { 1 };
+        longest = longest.max(run);
+        previous = Some(c);
+    }
+    longest
+}
+
+/// The answer of `GET /api/v1/pw.getPolicy`, e.g. `{"enabled": true, "policy":
+/// [["get-password-policy-minLength", {"minLength": 7}], ...]}`.
+#[derive(Deserialize)]
+pub(crate) struct PasswordPolicyResponse {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    policy: Vec<Vec<Value>>,
+}
+
+impl From<PasswordPolicyResponse> for PasswordPolicy {
+    fn from(response: PasswordPolicyResponse) -> Self {
+        if !response.enabled {
+            return Self::default();
+        }
+        let number = |entry: &[Value], key: &str| {
+            entry
+                .get(1)
+                .and_then(|params| params[key].as_u64())
+                .unwrap_or(0) as u32
+        };
+        let names: Vec<&str> = response
+            .policy
+            .iter()
+            .filter_map(|entry| entry.first()?.as_str())
+            .collect();
+        let mut rules = Vec::new();
+        for entry in &response.policy {
+            let Some(name) = entry.first().and_then(Value::as_str) else {
+                continue;
+            };
+            let name = name.strip_prefix("get-password-policy-").unwrap_or(name);
+            rules.push(match name {
+                "minLength" => PasswordRule::MinLength(number(entry, "minLength")),
+                "maxLength" => PasswordRule::MaxLength(number(entry, "maxLength")),
+                // The rule is `forbidRepeatingCharacters`, its limit a separate
+                // entry, which the server sends even when the rule is off.
+                "forbidRepeatingCharacters" => continue,
+                "forbidRepeatingCharactersCount" => {
+                    if !names.contains(&"get-password-policy-forbidRepeatingCharacters") {
+                        continue;
+                    }
+                    PasswordRule::MaxRepeats(number(entry, "forbidRepeatingCharactersCount"))
+                }
+                "mustContainAtLeastOneLowercase" => PasswordRule::Lowercase,
+                "mustContainAtLeastOneUppercase" => PasswordRule::Uppercase,
+                "mustContainAtLeastOneNumber" => PasswordRule::Number,
+                "mustContainAtLeastOneSpecialCharacter" => PasswordRule::Special,
+                other => PasswordRule::Unknown(other.to_owned()),
+            });
+        }
+        Self { rules }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn login_options_from_settings() {
+        // As 8.0 sends them, sign-ups off.
+        let settings: Vec<PublicSetting> = serde_json::from_value(json!([
+            { "_id": "Accounts_ShowFormLogin", "value": true },
+            { "_id": "Accounts_PasswordReset", "value": false },
+            { "_id": "Accounts_RegistrationForm", "value": "Disabled" },
+            { "_id": "Accounts_RegistrationForm_LinkReplacementText",
+              "value": "New user registration is currently disabled" },
+            { "_id": "Accounts_ManuallyApproveNewUsers", "value": true },
+        ]))
+        .unwrap();
+
+        let options = LoginOptions::from_settings(&settings);
+
+        assert!(options.password_form);
+        assert!(!options.password_reset);
+        assert_eq!(options.sign_up, SignUp::Off);
+        assert_eq!(
+            options.sign_up_off_text.as_deref(),
+            Some("New user registration is currently disabled")
+        );
+        assert!(options.manual_approval);
+        // Not sent: the server's defaults.
+        assert!(options.name_required);
+        assert!(!options.email_verification);
+    }
+
+    #[test]
+    fn secret_link_sign_up() {
+        let settings: Vec<PublicSetting> = serde_json::from_value(json!([
+            { "_id": "Accounts_RegistrationForm", "value": "Secret URL" },
+            { "_id": "Accounts_RegistrationForm_LinkReplacementText", "value": "  " },
+        ]))
+        .unwrap();
+
+        let options = LoginOptions::from_settings(&settings);
+
+        assert_eq!(options.sign_up, SignUp::SecretLink);
+        assert_eq!(options.sign_up_off_text, None);
+    }
+
+    #[test]
+    fn parses_password_policy() {
+        // From 8.0 with every rule on.
+        let response: PasswordPolicyResponse = serde_json::from_value(json!({
+            "enabled": true,
+            "policy": [
+                ["get-password-policy-minLength", { "minLength": 7 }],
+                ["get-password-policy-maxLength", { "maxLength": 64 }],
+                ["get-password-policy-forbidRepeatingCharacters"],
+                ["get-password-policy-forbidRepeatingCharactersCount",
+                 { "forbidRepeatingCharactersCount": 3 }],
+                ["get-password-policy-mustContainAtLeastOneLowercase"],
+                ["get-password-policy-mustContainAtLeastOneUppercase"],
+                ["get-password-policy-mustContainAtLeastOneNumber"],
+                ["get-password-policy-mustContainAtLeastOneSpecialCharacter"],
+                ["get-password-policy-somethingNew"]
+            ],
+            "success": true
+        }))
+        .unwrap();
+
+        let policy = PasswordPolicy::from(response);
+
+        assert_eq!(
+            policy.rules,
+            [
+                PasswordRule::MinLength(7),
+                PasswordRule::MaxLength(64),
+                PasswordRule::MaxRepeats(3),
+                PasswordRule::Lowercase,
+                PasswordRule::Uppercase,
+                PasswordRule::Number,
+                PasswordRule::Special,
+                PasswordRule::Unknown("somethingNew".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_password_policy() {
+        let response: PasswordPolicyResponse =
+            serde_json::from_value(json!({ "enabled": false, "policy": [], "success": true }))
+                .unwrap();
+
+        assert!(PasswordPolicy::from(response).rules.is_empty());
+    }
+
+    #[test]
+    fn repeats_limit_only_with_its_rule() {
+        let response: PasswordPolicyResponse = serde_json::from_value(json!({
+            "enabled": true,
+            "policy": [["get-password-policy-forbidRepeatingCharactersCount",
+                        { "forbidRepeatingCharactersCount": 3 }]]
+        }))
+        .unwrap();
+
+        assert!(PasswordPolicy::from(response).rules.is_empty());
+    }
+
+    #[test]
+    fn checks_passwords_like_the_server() {
+        assert_eq!(PasswordRule::MinLength(7).is_met("Passw0r"), Some(true));
+        assert_eq!(PasswordRule::MinLength(7).is_met("short"), Some(false));
+        assert_eq!(PasswordRule::MaxRepeats(3).is_met("aaab"), Some(true));
+        assert_eq!(PasswordRule::MaxRepeats(3).is_met("aaaab"), Some(false));
+        assert_eq!(PasswordRule::Uppercase.is_met("abcÉ"), Some(false));
+        assert_eq!(PasswordRule::Special.is_met("abc é"), Some(true));
+        assert_eq!(PasswordRule::Special.is_met("abc123"), Some(false));
+        assert_eq!(PasswordRule::Unknown("x".into()).is_met("abc"), None);
+    }
 
     #[test]
     fn parses_server_info() {

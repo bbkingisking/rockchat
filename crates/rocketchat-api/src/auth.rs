@@ -3,6 +3,8 @@
 //! Two ways to get [`Credentials`]:
 //! - log in with [`LoginRequest`] and take them from the [`LoginResponse`], or
 //! - use a personal access token, which already *is* a user ID + token pair.
+//!
+//! Or first make an account with [`SignUpRequest`], on servers that allow it.
 
 use std::fmt;
 
@@ -68,6 +70,49 @@ impl LoginData {
             auth_token: self.auth_token.clone(),
         }
     }
+}
+
+/// The JSON body of `POST /api/v1/users.register`: a new account.
+///
+/// What the server allows and requires is in [`crate::server::LoginOptions`].
+/// No `Debug`, because it contains a password.
+#[derive(Serialize)]
+pub struct SignUpRequest {
+    pub username: String,
+    pub email: String,
+    #[serde(rename = "pass")]
+    pub password: String,
+    /// The display name. May be empty where the server doesn't require one.
+    pub name: String,
+    /// Why you'd like an account, for the admin who approves new ones
+    /// (see [`crate::server::LoginOptions::manual_approval`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The JSON body of a successful sign-up.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SignUpResponse {
+    pub user: SignedUp,
+}
+
+/// The account a sign-up made. It can't log in yet if it awaits approval,
+/// nor, on servers that require it, before its email address is confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedUp {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub username: String,
+    /// `false` while an admin has yet to approve it.
+    #[serde(default = "yes")]
+    pub active: bool,
+    /// Why it isn't active, e.g. `pending_approval`.
+    pub inactive_reason: Option<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// How a 2FA code is delivered.
@@ -173,6 +218,41 @@ mod tests {
             challenge.available_methods,
             [TwoFactorMethod::Email, TwoFactorMethod::Unknown]
         );
+    }
+
+    #[test]
+    fn sign_up_sends_pass_and_leaves_out_no_reason() {
+        let request = SignUpRequest {
+            username: "su1".into(),
+            email: "su1@example.com".into(),
+            password: "secret".into(),
+            name: "Sign Up".into(),
+            reason: None,
+        };
+
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({ "username": "su1", "email": "su1@example.com", "pass": "secret", "name": "Sign Up" })
+        );
+    }
+
+    #[test]
+    fn parses_signed_up_awaiting_approval() {
+        // From 8.0, with Accounts_ManuallyApproveNewUsers on.
+        let body = json!({
+            "user": {
+                "_id": "xpG7FdJpxtDEk8Gai", "type": "user", "status": "offline",
+                "active": false, "inactiveReason": "pending_approval",
+                "name": "X", "username": "su5", "__rooms": ["GENERAL"]
+            },
+            "success": true
+        });
+
+        let user = serde_json::from_value::<SignUpResponse>(body).unwrap().user;
+
+        assert!(!user.active);
+        assert_eq!(user.inactive_reason.as_deref(), Some("pending_approval"));
+        assert_eq!(user.username, "su5");
     }
 
     #[test]

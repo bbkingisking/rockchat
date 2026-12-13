@@ -14,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
-use crate::auth::{Credentials, LoginData, LoginRequest, LoginResponse};
+use crate::auth::{
+    Credentials, LoginData, LoginRequest, LoginResponse, SignUpRequest, SignUpResponse, SignedUp,
+};
 use crate::avatar::{self, Avatar, AvatarOf};
 use crate::directory::{DirectoryChannel, DirectoryResponse, DirectoryUser};
 use crate::error::{ApiError, Error};
@@ -26,7 +28,10 @@ use crate::message::{
 use crate::room::{
     DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
 };
-use crate::server::{PublicSetting, PublicSettingsResponse, ServerInfo};
+use crate::server::{
+    LoginOptions, PasswordPolicy, PasswordPolicyResponse, PublicSetting, PublicSettingsResponse,
+    ServerInfo,
+};
 use crate::user::{Presence, PresenceResponse, User, UserStatus};
 
 /// A connection to one Rocket.Chat server.
@@ -107,12 +112,40 @@ impl Client {
             .collect())
     }
 
+    /// How the server lets people in: password login, resets, sign-ups.
+    /// Needs no login; for a login screen to offer only what works.
+    pub async fn login_options(&self) -> Result<LoginOptions, Error> {
+        let settings = self.public_settings(LoginOptions::SETTINGS).await?;
+        Ok(LoginOptions::from_settings(&settings))
+    }
+
+    /// The rules a new password must follow. Needs no login.
+    pub async fn password_policy(&self) -> Result<PasswordPolicy, Error> {
+        let response: PasswordPolicyResponse = send(self.get("/api/v1/pw.getPolicy")).await?;
+        Ok(response.into())
+    }
+
+    /// Makes an account, where the server allows it (see [`Client::login_options`]).
+    /// Log in with it afterwards, which fails while it awaits an admin's
+    /// approval (`error-user-is-not-activated`) or, where the server requires
+    /// it, until the email address is confirmed (`error-invalid-email`).
+    ///
+    /// Refusals come as an [`crate::error::ApiError`]: its [`code`](crate::error::ApiError::code)
+    /// is e.g. `error-user-registration-disabled`, `error-password-policy-not-met`
+    /// (`details` lists the rules broken) or `error-invalid-domain`; some only
+    /// have a sentence ("Username is already in use"). Servers allow one
+    /// sign-up a minute from an address (`error-too-many-requests`).
+    pub async fn sign_up(&self, request: &SignUpRequest) -> Result<SignedUp, Error> {
+        let response: SignUpResponse =
+            send(self.post("/api/v1/users.register").json(request)).await?;
+        Ok(response.user)
+    }
+
     /// Asks the server to email a link for setting a new password. Needs no login.
     ///
     /// Succeeds for any address, known or not, so the answer doesn't tell who has
-    /// an account. Fails if the server doesn't allow resets: check the public
-    /// setting `Accounts_PasswordReset` (see [`Client::public_settings`]) first to
-    /// tell that apart from other failures.
+    /// an account. Fails if the server doesn't allow resets: see
+    /// [`LoginOptions::password_reset`].
     pub async fn forgot_password(&self, email: &str) -> Result<(), Error> {
         let request = self
             .post("/api/v1/users.forgotPassword")

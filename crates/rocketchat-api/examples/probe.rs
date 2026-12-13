@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use jiff::SignedDuration;
 use rocketchat_api::attachment::{Attachment, FileMessage};
-use rocketchat_api::auth::{Credentials, LoginData, LoginRequest};
+use rocketchat_api::auth::{Credentials, LoginData, LoginRequest, SignUpRequest};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::markup;
@@ -132,7 +132,7 @@ async fn run_checks(session: &Session) {
     check_custom_emojis(session).await;
     check_directory(session, &me.username).await;
     check_public_settings(session.client()).await;
-    check_forgot_password(session.client()).await;
+    check_login_options(session.client()).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
@@ -245,18 +245,43 @@ async fn check_public_settings(client: &Client) {
     }
 }
 
-/// Asks for a password reset for an address nobody can have (`.invalid`
-/// never exists), so no email goes anywhere: the server answers as it would
-/// for a real one. If the server doesn't allow resets, that's the answer.
-async fn check_forgot_password(client: &Client) {
-    let allowed = match client.public_settings(&["Accounts_PasswordReset"]).await {
-        Ok(settings) => settings.first().map(|setting| setting.value.clone()),
-        Err(_) => None,
-    };
-    println!("  Accounts_PasswordReset = {}", allowed.unwrap_or_default());
+/// What a login screen would offer, the password rules, and the two
+/// requests behind "forgot password" and "sign up", made so they can't do
+/// anything: a reset for an address nobody can have (`.invalid` never
+/// exists), so no email goes anywhere, and a sign-up with an address that
+/// isn't one, which the server refuses before making an account.
+async fn check_login_options(client: &Client) {
+    match client.login_options().await {
+        Ok(options) => println!("login options → {options:?}"),
+        Err(error) => println!("login options → {}", describe(&error)),
+    }
+    match client.password_policy().await {
+        Ok(policy) => println!("GET /api/v1/pw.getPolicy → {:?}", policy.rules),
+        Err(error) => println!("GET /api/v1/pw.getPolicy → {}", describe(&error)),
+    }
     match client.forgot_password("nobody@example.invalid").await {
         Ok(()) => println!("POST /api/v1/users.forgotPassword → ok"),
         Err(error) => println!("POST /api/v1/users.forgotPassword → {}", describe(&error)),
+    }
+    let request = SignUpRequest {
+        username: "rockchat-probe".into(),
+        email: "not-an-email-address".into(),
+        password: "not-used".into(),
+        name: String::new(),
+        reason: None,
+    };
+    match client.sign_up(&request).await {
+        Ok(user) => println!(
+            "POST /api/v1/users.register → MADE AN ACCOUNT, @{}: delete it",
+            user.username
+        ),
+        Err(Error::Api(api)) => {
+            println!(
+                "POST /api/v1/users.register → refused as it should be: {}",
+                api.code()
+            )
+        }
+        Err(error) => println!("POST /api/v1/users.register → {}", describe(&error)),
     }
 }
 

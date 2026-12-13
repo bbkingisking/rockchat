@@ -47,6 +47,13 @@ async fn main() {
     if !world::password_reset() {
         println!("  password reset is off (DUMMY_NO_RESET=1)");
     }
+    match world::sign_up_mode().as_str() {
+        "" => {}
+        mode => println!("  sign-ups: {mode} (DUMMY_SIGN_UP)"),
+    }
+    if world::password_rules() {
+        println!("  new passwords follow 8.0's default rules (DUMMY_PASSWORD_RULES=1)");
+    }
     println!(
         "  app:   server http://localhost:{port}, username {}, password {}{code}",
         world::USERNAME,
