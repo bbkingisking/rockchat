@@ -132,6 +132,7 @@ async fn run_checks(session: &Session) {
     check_custom_emojis(session).await;
     check_directory(session, &me.username).await;
     check_public_settings(session.client()).await;
+    check_forgot_password(session.client()).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
@@ -241,6 +242,21 @@ async fn check_public_settings(client: &Client) {
             }
         }
         Err(error) => println!("GET /api/v1/settings.public → {}", describe(&error)),
+    }
+}
+
+/// Asks for a password reset for an address nobody can have (`.invalid`
+/// never exists), so no email goes anywhere: the server answers as it would
+/// for a real one. If the server doesn't allow resets, that's the answer.
+async fn check_forgot_password(client: &Client) {
+    let allowed = match client.public_settings(&["Accounts_PasswordReset"]).await {
+        Ok(settings) => settings.first().map(|setting| setting.value.clone()),
+        Err(_) => None,
+    };
+    println!("  Accounts_PasswordReset = {}", allowed.unwrap_or_default());
+    match client.forgot_password("nobody@example.invalid").await {
+        Ok(()) => println!("POST /api/v1/users.forgotPassword → ok"),
+        Err(error) => println!("POST /api/v1/users.forgotPassword → {}", describe(&error)),
     }
 }
 

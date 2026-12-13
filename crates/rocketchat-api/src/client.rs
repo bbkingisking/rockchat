@@ -107,6 +107,20 @@ impl Client {
             .collect())
     }
 
+    /// Asks the server to email a link for setting a new password. Needs no login.
+    ///
+    /// Succeeds for any address, known or not, so the answer doesn't tell who has
+    /// an account. Fails if the server doesn't allow resets: check the public
+    /// setting `Accounts_PasswordReset` (see [`Client::public_settings`]) first to
+    /// tell that apart from other failures.
+    pub async fn forgot_password(&self, email: &str) -> Result<(), Error> {
+        let request = self
+            .post("/api/v1/users.forgotPassword")
+            .json(&json!({ "email": email }));
+        send_raw(request).await?;
+        Ok(())
+    }
+
     /// An authenticated session, from a login or from a personal access token.
     pub fn session(&self, credentials: Credentials) -> Session {
         Session {

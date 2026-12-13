@@ -18,6 +18,11 @@ pub const TWO_FACTOR_CODE: &str = "123456";
 pub fn two_factor() -> bool {
     std::env::var("DUMMY_2FA").is_ok_and(|value| value == "1")
 }
+/// Whether the server lets people reset a forgotten password, as real ones
+/// do by default: all but with `DUMMY_NO_RESET=1`.
+pub fn password_reset() -> bool {
+    !std::env::var("DUMMY_NO_RESET").is_ok_and(|value| value == "1")
+}
 /// A personal access token that always works, for the probe.
 pub const PAT: &str = "dummy-pat";
 
@@ -1081,7 +1086,9 @@ fn react_with_everything(world: &mut World) {
     let standard = emojis::iter()
         .filter(|emoji| emoji.unicode_version() <= crate::emoji_names::NEWEST)
         .map(|emoji| names.name(emoji));
-    let custom = crate::markup::CUSTOM_EMOJI.iter().map(|(name, _, _)| (*name).to_owned());
+    let custom = crate::markup::CUSTOM_EMOJI
+        .iter()
+        .map(|(name, _, _)| (*name).to_owned());
     message.reactions = custom
         .chain(standard)
         .enumerate()

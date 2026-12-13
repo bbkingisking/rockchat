@@ -35,17 +35,14 @@
       where: user menu; logout
       status: done
     - name: "SSO: OAuth, SAML, CAS"
-      where: login page; settings.oauth
-      status: todo
-    - name: Login by email link / code
-      where: loginCode.redeem
+      where: login page; settings.oauth; OAuth ends in loginCode.redeem
       status: todo
     - name: Sign up
       where: users.register
       status: todo
     - name: Forgot password
       where: users.forgotPassword
-      status: todo
+      status: done
     - name: Invite links (/invite/…)
       where: useInviteToken
       status: todo

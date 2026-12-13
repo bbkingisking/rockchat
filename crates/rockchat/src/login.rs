@@ -6,6 +6,10 @@
 //! A successful login is saved (see `saved_session`) and checked again on the
 //! next launch ([`Login::restore`]), so the user only logs in once.
 //!
+//! Forgot the password? A link under the form asks the server to email a
+//! reset link (`Stage::ForgotPassword`); the new password is set on the
+//! server's web page, then used here.
+//!
 //! When the user is in, `Login` emits [`LoggedIn`] and its job is done: whoever
 //! listens decides what comes next.
 
@@ -56,6 +60,10 @@ enum Stage {
     Form,
     /// The password was right; the server wants a 2FA code too.
     TwoFactor { client: Client },
+    /// Asking for the email to send a password reset link to.
+    ForgotPassword,
+    /// The server took the reset request: check your email.
+    ResetSent { email: String, server: String },
 }
 
 pub struct Login {
@@ -64,6 +72,8 @@ pub struct Login {
     server: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
+    /// Where to send a password reset link.
+    email: Entity<InputState>,
     /// The 2FA code, one box per digit.
     code: Entity<OtpState>,
     /// The last thing that went wrong, shown under the form.
@@ -107,11 +117,12 @@ impl Login {
                 .masked(true)
                 .default_value(password)
         });
+        let email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
         // Authenticator apps show 6 digits.
         let code = cx.new(|cx| OtpState::new(6, window, cx));
 
         // Pressing Enter in any field does what the form's button does.
-        let mut _subscriptions: Vec<_> = [&server, &username, &password]
+        let mut _subscriptions: Vec<_> = [&server, &username, &password, &email]
             .into_iter()
             .map(|input| {
                 cx.subscribe_in(input, window, |this, _, event, window, cx| {
@@ -148,6 +159,7 @@ impl Login {
             server,
             username,
             password,
+            email,
             code,
             error: None,
             busy: false,
@@ -321,6 +333,8 @@ impl Login {
             // there instead of logging in.
             Stage::Form if self.focus_first_empty(window, cx) => {}
             Stage::Form | Stage::TwoFactor { .. } => self.log_in(window, cx),
+            Stage::ForgotPassword => self.send_reset_link(window, cx),
+            Stage::ResetSent { .. } => self.back_to_form(window, cx),
             Stage::Restoring { .. } => {}
         }
     }
@@ -339,7 +353,7 @@ impl Login {
                 let code = self.code.read(cx).value().to_string();
                 (client.clone(), Some(code))
             }
-            Stage::Restoring { .. } => return,
+            Stage::Restoring { .. } | Stage::ForgotPassword | Stage::ResetSent { .. } => return,
         };
         let check_server = code.is_none();
         let request = LoginRequest::Password {
@@ -371,13 +385,8 @@ impl Login {
                     _ = this.update_in(cx, |this, window, cx| {
                         this.busy = false;
                         match failed {
-                            Failed::Server(Error::Http(_)) => {
-                                this.error = Some(format!("Couldn't reach {url}.").into());
-                            }
-                            Failed::Server(_) => {
-                                this.error = Some(
-                                    format!("{url} doesn't look like a Rocket.Chat server.").into(),
-                                );
+                            Failed::Server(error) => {
+                                this.error = Some(describe_server_error(&url, &error));
                             }
                             Failed::Login(Error::Api(api)) => match api.kind() {
                                 ApiErrorKind::TwoFactorRequired(_) => {
@@ -435,6 +444,113 @@ impl Login {
         self.error = None;
         self.password
             .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// From the form's "Forgot your password?": asks for the email to send a
+    /// reset link to. The server comes from the form, so it's needed first.
+    fn forgot_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.server.read(cx).value().trim().is_empty() {
+            self.server.update(cx, |input, cx| input.focus(window, cx));
+            return self.show_error("Type the server's address first.", cx);
+        }
+        log::debug!("login: forgot password");
+        // Logging in by email? Then that's the address, most likely.
+        let username = self.username.read(cx).value().trim().to_owned();
+        if self.email.read(cx).value().trim().is_empty() && username.contains('@') {
+            self.email
+                .update(cx, |input, cx| input.set_value(username, window, cx));
+        }
+        self.stage = Stage::ForgotPassword;
+        self.error = None;
+        self.email.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Asks the server to email a reset link. The server is checked first,
+    /// as for logging in, and so is whether it allows resets at all, which it
+    /// otherwise only says in an English sentence.
+    fn send_reset_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let email = self.email.read(cx).value().trim().to_owned();
+        if email.is_empty() {
+            self.email.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
+        let url = server_url(&self.server.read(cx).value());
+        let Ok(client) = Client::new(url.clone()) else {
+            return self.show_error(format!("{url} isn't a server address."), cx);
+        };
+        self.start_request(window, cx, async move |this, cx| {
+            enum Failed {
+                Server(Error),
+                NotAllowed,
+                Reset(Error),
+            }
+            let to = email.clone();
+            let result = tokio_bridge::run(async move {
+                client.server_info().await.map_err(Failed::Server)?;
+                let settings = client
+                    .public_settings(&["Accounts_PasswordReset"])
+                    .await
+                    .map_err(Failed::Server)?;
+                // Missing (an old server, say): try anyway, the server decides.
+                if settings
+                    .first()
+                    .is_some_and(|setting| setting.value == false)
+                {
+                    return Err(Failed::NotAllowed);
+                }
+                client.forgot_password(&to).await.map_err(Failed::Reset)
+            })
+            .await;
+
+            _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        log::debug!("login: {url} took the password reset request");
+                        this.stage = Stage::ResetSent { email, server: url };
+                    }
+                    Err(Failed::Server(error)) => {
+                        this.error = Some(describe_server_error(&url, &error));
+                    }
+                    Err(Failed::NotAllowed) => {
+                        log::debug!("login: {url} doesn't allow password resets");
+                        this.error = Some(
+                            format!(
+                                "{} doesn't let you reset your password. Ask its admin to.",
+                                host(&url)
+                            )
+                            .into(),
+                        );
+                    }
+                    Err(Failed::Reset(error)) => {
+                        log::debug!("login: password reset failed: {error}");
+                        this.error = Some(match &error {
+                            Error::Api(api) if api.message.is_empty() => api.error.clone().into(),
+                            Error::Api(api) => api.message.clone().into(),
+                            Error::Http(_) => "Couldn't reach the server.".into(),
+                            _ => error.to_string().into(),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// Back to the login form from the password reset cards.
+    fn back_to_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = Stage::Form;
+        self.error = None;
+        // All filled in? Then the password is most likely the one to type (anew).
+        if !self.focus_first_empty(window, cx) {
+            self.password
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -519,6 +635,14 @@ async fn resume(
     }
 }
 
+/// What went wrong reaching `url` before even logging in.
+fn describe_server_error(url: &str, error: &Error) -> SharedString {
+    match error {
+        Error::Http(_) => format!("Couldn't reach {url}.").into(),
+        _ => format!("{url} doesn't look like a Rocket.Chat server.").into(),
+    }
+}
+
 fn describe_login_error(error: &Error) -> SharedString {
     match error {
         Error::Api(api) => match api.kind() {
@@ -562,11 +686,74 @@ impl Render for Login {
                             ),
                         )
                         .footer(
-                            Button::new("log-in")
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("log-in")
+                                        .primary()
+                                        .w_full()
+                                        .label("Log in")
+                                        .loading(self.busy)
+                                        .on_click(submit),
+                                )
+                                .child(
+                                    Button::new("forgot-password")
+                                        .link()
+                                        .label("Forgot your password?")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.forgot_password(window, cx)
+                                        })),
+                                ),
+                        )
+                        .into_any_element(),
+                ),
+
+                Stage::ForgotPassword => (
+                    Some("Reset your password"),
+                    v_form()
+                        .child(
+                            field()
+                                .label("Email")
+                                .description(format!(
+                                    "Your account's address on {}. It'll get a link to set a new password.",
+                                    host(&server_url(&self.server.read(cx).value())),
+                                ))
+                                .child(Input::new(&self.email)),
+                        )
+                        .footer(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(Button::new("cancel-reset").ghost().label("Back").on_click(
+                                    cx.listener(|this, _, window, cx| this.back_to_form(window, cx)),
+                                ))
+                                .child(
+                                    Button::new("send-reset")
+                                        .primary()
+                                        .label("Send link")
+                                        .loading(self.busy)
+                                        .on_click(submit),
+                                ),
+                        )
+                        .into_any_element(),
+                ),
+
+                Stage::ResetSent { email, server } => (
+                    Some("Check your email"),
+                    v_form()
+                        .child(field().child(div().child(format!(
+                            "If {email} has an account on {}, a link to set a new password \
+                             is on its way. Then log in here with the new one.",
+                            host(server),
+                        ))))
+                        .footer(
+                            Button::new("back-to-login")
                                 .primary()
                                 .w_full()
-                                .label("Log in")
-                                .loading(self.busy)
+                                .label("Back to login")
                                 .on_click(submit),
                         )
                         .into_any_element(),

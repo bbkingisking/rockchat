@@ -26,6 +26,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/info", get(info))
         .route("/api/v1/login", post(login))
         .route("/api/v1/logout", post(logout))
+        .route("/api/v1/users.forgotPassword", post(forgot_password))
         .route("/api/v1/me", get(me))
         .route("/api/v1/subscriptions.get", get(subscriptions))
         .route("/api/v1/rooms.get", get(rooms))
@@ -187,6 +188,7 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
             "Assets_favicon",
             json!({ "defaultUrl": "images/logo/icon.svg" }),
         ),
+        ("Accounts_PasswordReset", json!(world::password_reset())),
     ];
     let wanted: Option<Vec<&str>> = params.get("_id").map(|ids| ids.split(',').collect());
     let settings: Vec<Value> = all
@@ -196,6 +198,23 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
         .collect();
     let count = settings.len();
     ok(json!({ "settings": settings, "count": count, "offset": 0, "total": count }))
+}
+
+/// A password reset: success for any address, known or not, as on a real
+/// server (8.0), which doesn't say who has an account. Nothing is emailed.
+async fn forgot_password(axum::Json(body): axum::Json<Value>) -> Response {
+    let email = body["email"].as_str().unwrap_or_default();
+    if email.is_empty() {
+        // The real server's exact answers, which have no code, only the text.
+        let body = json!({ "success": false, "error": "The 'email' param is required" });
+        return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+    }
+    if !world::password_reset() {
+        let body = json!({ "success": false, "error": "Password reset is not enabled" });
+        return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+    }
+    println!("password reset asked for {email} (nothing is sent)");
+    ok(json!({}))
 }
 
 /// Your own status.
