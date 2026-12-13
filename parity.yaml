@@ -52,7 +52,10 @@
       status: todo
     - name: rocketchat:// deep links (open a server, room, auth callback)
       where: "shell: deepLinks"
-      status: todo
+      # Room links, and a link's server on the login screen; invites and
+      # logins handed back come with their features (invite links, SSO).
+      # Linux: only through the RPM's .desktop entry, not a plain binary
+      status: done
     - name: Notice when the server's version is unsupported
       where: "shell: SupportedVersionDialog; info.supportedVersions"
       # Rocket.Chat's own cut-off for its apps (it blocks the server); the

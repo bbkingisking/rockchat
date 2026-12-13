@@ -54,6 +54,35 @@ pub struct LoggedIn {
 // Declares that `Login` emits `LoggedIn` events, so others can subscribe to it.
 impl EventEmitter<LoggedIn> for Login {}
 
+/// The login screen showing, for links (see `links`) to reach.
+struct Shown(WeakEntity<Login>, AnyWindowHandle);
+
+impl Global for Shown {}
+
+/// A link came while logged out: its server, on the first card. Not if
+/// a login is under way, on whichever server.
+pub fn link_for(server: String, cx: &mut App) {
+    let Some((login, window)) = cx
+        .try_global::<Shown>()
+        .and_then(|shown| Some((shown.0.upgrade()?, shown.1)))
+    else {
+        return;
+    };
+    _ = window.update(cx, |_, window, cx| {
+        window.activate_window();
+        login.update(cx, |login, cx| {
+            if login.busy || !matches!(login.stage, Stage::Server) {
+                return;
+            }
+            log::debug!("login: a link's server, {server}");
+            login
+                .server
+                .update(cx, |input, cx| input.set_value(server, window, cx));
+            login.choose_server(window, cx);
+        });
+    });
+}
+
 /// Where the user is in the login flow.
 enum Stage {
     /// On launch: checking whether a saved session still works. `quietly`
@@ -151,8 +180,12 @@ impl Login {
                 .find_map(|name| std::env::var(name).ok())
                 .unwrap_or_default()
         };
+        // A link waiting for a login (see `links`) picks the server.
+        let linked = cx
+            .try_global::<crate::links::Pending>()
+            .and_then(|pending| Some(pending.0.server()?.url()));
         let (server, username, password) = (
-            env(&["ROCKCHAT_SERVER", "RC_URL"]),
+            linked.unwrap_or_else(|| env(&["ROCKCHAT_SERVER", "RC_URL"])),
             env(&["ROCKCHAT_USERNAME"]),
             env(&["ROCKCHAT_PASSWORD"]),
         );
@@ -239,6 +272,8 @@ impl Login {
         cx.defer_in(window, move |_, window, cx| {
             field.update(cx, |input, cx| input.focus(window, cx));
         });
+
+        cx.set_global(Shown(cx.entity().downgrade(), window.window_handle()));
 
         let form_bounds = FormBounds::default();
         Self {

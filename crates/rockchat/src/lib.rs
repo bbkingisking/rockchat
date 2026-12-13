@@ -16,6 +16,7 @@ mod handover;
 mod icons;
 #[cfg(target_os = "linux")]
 mod instance;
+mod links;
 mod login;
 mod logo;
 mod menus;
@@ -215,9 +216,13 @@ pub fn run() {
         .init();
     // Just updated: the old version may still be quitting.
     updates::wait_for_previous();
-    // Already running: that copy shows its window, and this one goes.
+    // Started to open a link (Linux: `rockchat <link>`, see `links`).
     #[cfg(target_os = "linux")]
-    let instance = match instance::start() {
+    let links = links::in_arguments();
+    // Already running: that copy shows its window (and opens the links),
+    // and this one goes.
+    #[cfg(target_os = "linux")]
+    let instance = match instance::start(&links) {
         instance::Start::Shown => return,
         instance::Start::Alone(socket) => Some(socket),
         instance::Start::Unchecked => None,
@@ -225,7 +230,9 @@ pub fn run() {
     // The icons GPUI Kit's components draw, and ours (see `icons.rs`).
     let app = gpui_kit::application().with_assets(icons::AppAssets);
     app.on_reopen(menus::reopened);
-    app.run(|cx| {
+    // Links the OS hands over (macOS), from the start.
+    let opened = links::listen(&app);
+    app.run(move |cx| {
         // Sets up themes and component state; must run before any window opens.
         init(cx);
         // Quit only when we say. GPUI otherwise quits on Linux as soon as
@@ -252,11 +259,16 @@ pub fn run() {
         updates::init(cx);
 
         open_main_window(cx);
+        links::open_as_they_come(opened, cx);
         #[cfg(target_os = "linux")]
         {
             tray::start(cx);
             if let Some(socket) = instance {
                 instance::listen(socket, cx);
+            }
+            links::check_handler(cx);
+            for link in &links {
+                links::open(link, cx);
             }
         }
         // To the front, with its menu bar: started from a terminal, the

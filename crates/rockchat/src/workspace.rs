@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use rocketchat_api::directory::DirectoryChannel;
+use rocketchat_api::link::{Link as DeepLink, RoomPath};
 use rocketchat_api::realtime::{Event, MAX_RETRY_DELAY};
 use rocketchat_api::room::{self, RoomKind};
 use rocketchat_api::user::{User, UserStatus};
@@ -233,6 +234,24 @@ pub fn open_room_by_id(room_id: SharedString, cx: &mut App) {
             }
         });
     });
+}
+
+/// Opens a link's room (see `links`) in the workspace, bringing its window
+/// to the front. `false` if there's no workspace with its room list yet,
+/// for the link to wait until there is.
+pub fn open_link(link: &DeepLink, cx: &mut App) -> bool {
+    let Some((workspace, window)) = cx
+        .try_global::<Current>()
+        .and_then(|c| Some((c.0.upgrade()?, c.1)))
+    else {
+        return false;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            workspace.update(cx, |workspace, cx| workspace.open_link(link, window, cx))
+        })
+        .unwrap_or(false)
 }
 
 /// Forwards a message: asks where to (the room finder), then puts it above
@@ -1191,9 +1210,76 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens a link's room, or says why not. `false` while the room list
+    /// isn't there yet.
+    fn open_link(&mut self, link: &DeepLink, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return false;
+        };
+        let DeepLink::Room { server, room } = link else {
+            return true;
+        };
+        let here = self.session.client().server();
+        let here_host = here.split_once("://").map_or(here, |(_, rest)| rest);
+        if !server.is(here) {
+            log::debug!("links: for {}, not {here}", server.host);
+            window.push_notification(
+                format!(
+                    "That link is for {}, and rockchat is logged in to {here_host}.",
+                    server.host
+                ),
+                cx,
+            );
+            return true;
+        }
+        let (kind, name) = match room {
+            RoomPath::Channel(name) => (RoomKind::Channel, name),
+            RoomPath::Group(name) => (RoomKind::Group, name),
+            RoomPath::Direct(name) => (RoomKind::Direct, name),
+        };
+        let found = rooms.iter().find(|entry| {
+            entry.subscription.kind == kind
+                && (entry.subscription.name == *name || entry.id() == name)
+        });
+        match found {
+            Some(entry) => {
+                log::debug!("links: opening {}", entry.subscription.name);
+                self.open(entry.clone(), window, cx);
+            }
+            // Not in the list: not a member (the server only shows private
+            // groups to their members, so they may not exist either), or
+            // no DM with them yet.
+            None => {
+                log::debug!("links: {name} isn't in the room list");
+                let text = match room {
+                    RoomPath::Channel(_) => {
+                        format!("You're not in #{name} on {here_host}, or it doesn't exist.")
+                    }
+                    RoomPath::Group(_) => {
+                        format!("You're not in {name} on {here_host}, or it doesn't exist.")
+                    }
+                    RoomPath::Direct(_) => {
+                        format!("You have no direct messages with @{name} on {here_host} yet.")
+                    }
+                };
+                window.push_notification(text, cx);
+            }
+        }
+        true
+    }
+
     /// Opens the room that was open last time, if it's still in the list
-    /// and nothing's open yet.
+    /// and nothing's open yet; or the room of a link that came before the
+    /// list did (see `links`).
     fn reopen_last_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(crate::links::Pending(link)) = cx.try_global::<crate::links::Pending>().cloned()
+            && matches!(self.rooms, Rooms::Loaded(_))
+        {
+            cx.remove_global::<crate::links::Pending>();
+            if self.open_link(&link, window, cx) && self.open.is_some() {
+                return;
+            }
+        }
         if self.open.is_some() {
             return;
         }
@@ -2403,12 +2489,13 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
+            // Not `Label`, which sets its own color.
             .children(self.notice.clone().map(|notice| {
                 div()
                     .px_4()
                     .py_2()
                     .text_color(cx.theme().danger)
-                    .child(Label::new(notice))
+                    .child(notice)
             }))
             .child(content)
     }

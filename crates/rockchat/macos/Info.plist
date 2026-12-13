@@ -34,6 +34,19 @@
     <array>
         <string>arm64</string>
     </array>
+    <!-- Opens rocketchat:// links (src/links.rs). macOS registers this once
+         the app is in /Applications or has been opened. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Rocket.Chat link</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>rocketchat</string>
+            </array>
+        </dict>
+    </array>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

@@ -3,9 +3,11 @@ Type=Application
 Name=rockchat
 GenericName=Chat
 Comment=A Rocket.Chat client
-Exec=rockchat
+Exec=rockchat %u
 Icon=rockchat
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
 Keywords=Rocket.Chat;chat;messages;
 StartupWMClass=rockchat
+# Opens rocketchat:// links (Fedora's desktop-file triggers register it on install).
+MimeType=x-scheme-handler/rocketchat;

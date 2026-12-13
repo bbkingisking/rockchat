@@ -10,6 +10,7 @@ pub mod client;
 pub mod ddp;
 pub mod directory;
 pub mod error;
+pub mod link;
 pub mod markup;
 pub mod message;
 pub mod notification;
