@@ -38,8 +38,9 @@
       where: login page; settings.oauth; OAuth ends in loginCode.redeem
       status: todo
     - name: Sign up
-      where: users.register
-      status: todo
+      where: users.register; Accounts_RegistrationForm; pw.getPolicy
+      # Not through the admin's secret link: 8.0 refuses secretURL over REST
+      status: done
     - name: Forgot password
       where: users.forgotPassword
       status: done

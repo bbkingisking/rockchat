@@ -1,30 +1,35 @@
-//! The login screen: server, username and password on one card, then a
-//! 2FA code if the server asks for one (it only says so once the password
-//! is right, so the code can't be on the first card). Behind it, the night
-//! sky (`night_sky`).
+//! The login screen. First the server: its address, checked, and how it
+//! lets people in ([`LoginOptions`]), so the next card offers only what
+//! works there. Then username and password, then a 2FA code if the server
+//! asks for one (it only says so once the password is right, so the code
+//! can't be on the same card). Behind it all, the night sky (`night_sky`).
 //!
 //! A successful login is saved (see `saved_session`) and checked again on the
 //! next launch ([`Login::restore`]), so the user only logs in once.
 //!
-//! Forgot the password? A link under the form asks the server to email a
-//! reset link (`Stage::ForgotPassword`); the new password is set on the
-//! server's web page, then used here.
+//! Also from the login card, where the server allows them:
+//! - "Forgot your password?" asks the server to email a reset link
+//!   (`Stage::ForgotPassword`); the new password is set on the server's web
+//!   page, then used here.
+//! - "Create an account" signs up (`Stage::SignUp`), then logs in, unless the
+//!   account must first be approved or its email address confirmed.
 //!
 //! When the user is in, `Login` emits [`LoggedIn`] and its job is done: whoever
 //! listens decides what comes next.
 
 use std::rc::Rc;
 
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{
     Input, InputContentType, InputEvent, InputState, OtpEvent, OtpInput, OtpState,
 };
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, Disableable as _};
 use gpui_kit::*;
-use rocketchat_api::auth::LoginRequest;
-use rocketchat_api::error::ApiErrorKind;
+use rocketchat_api::auth::{LoginRequest, SignUpRequest};
+use rocketchat_api::error::{ApiError, ApiErrorKind};
+use rocketchat_api::server::{LoginOptions, PasswordPolicy, PasswordRule, SignUp};
 use rocketchat_api::user::User;
 use rocketchat_api::{Client, Error, Session};
 
@@ -56,18 +61,39 @@ enum Stage {
     /// window stays empty rather than flash the login card. Once the server
     /// has to be asked, "Signing in…".
     Restoring { quietly: bool },
-    /// Asking for the server, username and password.
+    /// Asking which server.
+    Server,
+    /// Asking for username and password, on the chosen server.
     Form,
     /// The password was right; the server wants a 2FA code too.
-    TwoFactor { client: Client },
+    TwoFactor,
     /// Asking for the email to send a password reset link to.
     ForgotPassword,
     /// The server took the reset request: check your email.
-    ResetSent { email: String, server: String },
+    ResetSent { email: String },
+    /// Making an account, the password following these rules.
+    SignUp { policy: PasswordPolicy },
+    /// An account was made, but can't log in yet.
+    SignedUp { username: String, waiting: Waiting },
+}
+
+/// What a new account waits for before it can log in.
+#[derive(Clone, Copy)]
+enum Waiting {
+    Approval,
+    EmailConfirmation,
+}
+
+/// A server that answered, and how it lets people in.
+struct Chosen {
+    client: Client,
+    options: LoginOptions,
 }
 
 pub struct Login {
     stage: Stage,
+    /// The server, once it answered: set by the first card, for all the rest.
+    chosen: Option<Chosen>,
     // Each input's text and cursor live in an entity, so they survive re-renders.
     server: Entity<InputState>,
     username: Entity<InputState>,
@@ -76,6 +102,8 @@ pub struct Login {
     email: Entity<InputState>,
     /// The 2FA code, one box per digit.
     code: Entity<OtpState>,
+    /// The sign-up card's.
+    new_account: NewAccount,
     /// The last thing that went wrong, shown under the form.
     error: Option<SharedString>,
     /// A request is in flight: buttons show a spinner, and submitting again does nothing.
@@ -86,6 +114,31 @@ pub struct Login {
     /// The background, and where the card is for its arcs to keep clear of.
     sky: Entity<NightSky>,
     form_bounds: FormBounds,
+}
+
+/// The sign-up card's fields.
+struct NewAccount {
+    name: Entity<InputState>,
+    username: Entity<InputState>,
+    email: Entity<InputState>,
+    password: Entity<InputState>,
+    password_again: Entity<InputState>,
+    /// For the admin, where new accounts need approval.
+    reason: Entity<InputState>,
+}
+
+impl NewAccount {
+    /// In the order they're shown, for finding the first empty one.
+    fn fields(&self) -> [&Entity<InputState>; 6] {
+        [
+            &self.name,
+            &self.username,
+            &self.email,
+            &self.password,
+            &self.password_again,
+            &self.reason,
+        ]
+    }
 }
 
 impl Login {
@@ -120,10 +173,19 @@ impl Login {
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
         // Authenticator apps show 6 digits.
         let code = cx.new(|cx| OtpState::new(6, window, cx));
+        let new_account = NewAccount {
+            name: cx.new(|cx| InputState::new(window, cx)),
+            username: cx.new(|cx| InputState::new(window, cx)),
+            email: cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com")),
+            password: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            password_again: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            reason: cx.new(|cx| InputState::new(window, cx)),
+        };
 
-        // Pressing Enter in any field does what the form's button does.
+        // Pressing Enter in any field does what the card's button does.
         let mut _subscriptions: Vec<_> = [&server, &username, &password, &email]
             .into_iter()
+            .chain(new_account.fields())
             .map(|input| {
                 cx.subscribe_in(input, window, |this, _, event, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
@@ -132,6 +194,15 @@ impl Login {
                 })
             })
             .collect();
+        // As the sign-up card is filled in, its password rules tick off and
+        // its button comes on.
+        for input in new_account.fields() {
+            _subscriptions.push(cx.subscribe_in(input, window, |_, _, event, _, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }));
+        }
         // Typing the last digit of the code submits it, no click needed.
         _subscriptions.push(
             cx.subscribe_in(&code, window, |this, _, event, window, cx| {
@@ -141,19 +212,38 @@ impl Login {
             }),
         );
 
-        // A field has the cursor from the start, so Enter works at once:
-        // the first empty one, or the password if all are filled in (as
-        // from the environment), where Enter logs in. Once it's drawn.
-        cx.defer_in(window, |this, window, cx| {
-            if !this.focus_first_empty(window, cx) {
-                this.password
-                    .update(cx, |input, cx| input.focus(window, cx));
-            }
+        // Nothing from the environment: the server used last, if any (after a
+        // logout, say), so Enter is all it takes. Read off the main thread:
+        // the keychain can block.
+        if server.read(cx).value().is_empty() {
+            let field = server.clone();
+            cx.spawn_in(window, async move |_, cx| {
+                let last = cx
+                    .background_spawn(async { SavedSession::last_server() })
+                    .await;
+                if let Ok(Some(last)) = last {
+                    _ = field.update_in(cx, |input, window, cx| {
+                        // Unless something was typed meanwhile.
+                        if input.value().is_empty() {
+                            input.set_value(last, window, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+
+        // The server field has the cursor from the start, so Enter works at
+        // once. Once it's drawn.
+        let field = server.clone();
+        cx.defer_in(window, move |_, window, cx| {
+            field.update(cx, |input, cx| input.focus(window, cx));
         });
 
         let form_bounds = FormBounds::default();
         Self {
-            stage: Stage::Form,
+            stage: Stage::Server,
+            chosen: None,
             sky: cx.new(|_| NightSky::new(form_bounds.clone())),
             form_bounds,
             server,
@@ -161,6 +251,7 @@ impl Login {
             password,
             email,
             code,
+            new_account,
             error: None,
             busy: false,
             _request: None,
@@ -284,8 +375,8 @@ impl Login {
         });
     }
 
-    /// Shows the login form, with `server` filled in if given, and the
-    /// cursor in the first empty field.
+    /// Shows the login screen from its first card, with `server` filled in
+    /// if given, and goes on with it at once if there is one.
     pub fn show_login(
         &mut self,
         server: Option<String>,
@@ -294,68 +385,124 @@ impl Login {
     ) {
         self.busy = false;
         self.error = None;
-        self.stage = Stage::Form;
+        self.chosen = None;
+        self.stage = Stage::Server;
         if let Some(server) = server {
             self.server
                 .update(cx, |input, cx| input.set_value(server, window, cx));
         }
-        let all_filled_in = !self.focus_first_empty(window, cx);
-        // For trying things out unattended (the sandbox, a script): with
-        // ROCKCHAT_LOG_IN=1 and everything filled in, log in at once, as
-        // Enter would. Only here, where launching finds no saved login, so a
-        // logout stays logged out.
-        if all_filled_in && std::env::var("ROCKCHAT_LOG_IN").as_deref() == Ok("1") {
-            log::debug!("login: logging in by itself (ROCKCHAT_LOG_IN)");
-            self.submit(window, cx);
+        if self.server.read(cx).value().trim().is_empty() {
+            self.server.update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.choose_server(window, cx);
         }
         cx.notify();
     }
 
-    /// Puts the cursor in the first empty field of the form; `false` if
-    /// they're all filled in.
-    fn focus_first_empty(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        for input in [&self.server, &self.username, &self.password] {
-            if input.read(cx).value().trim().is_empty() {
-                input.update(cx, |input, cx| input.focus(window, cx));
-                return true;
-            }
-        }
-        false
+    /// Checks the typed server and asks how it lets people in; then the
+    /// login card, made for it.
+    fn choose_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = server_url(&self.server.read(cx).value());
+        let Ok(client) = Client::new(url.clone()) else {
+            return self.show_error(format!("{url} isn't a server address."), cx);
+        };
+        self.start_request(window, cx, async move |this, cx| {
+            let api = client.clone();
+            let result = tokio_bridge::run(async move {
+                let info = api.server_info().await?;
+                log::debug!("login: {} is Rocket.Chat {}", api.server(), info.version);
+                api.login_options().await
+            })
+            .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(options) => {
+                        log::debug!("login: {url} lets people in like so: {options:?}");
+                        this.chosen = Some(Chosen { client, options });
+                        this.show_form(window, cx);
+                        // For trying things out unattended (the sandbox, a
+                        // script): with ROCKCHAT_LOG_IN=1 and everything
+                        // filled in, log in at once, as Enter would. Only
+                        // here, where launching finds no saved login, so a
+                        // logout stays logged out.
+                        let all_filled_in = [&this.username, &this.password]
+                            .iter()
+                            .all(|input| !input.read(cx).value().trim().is_empty());
+                        if all_filled_in && std::env::var("ROCKCHAT_LOG_IN").as_deref() == Ok("1") {
+                            log::debug!("login: logging in by itself (ROCKCHAT_LOG_IN)");
+                            this.submit(window, cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(describe_server_error(&url, &error)),
+                }
+                cx.notify();
+            });
+        });
     }
 
-    /// The form's main action, for whichever stage we're in.
+    /// Back to the first card, for another server.
+    fn change_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("login: changing server");
+        self.chosen = None;
+        self.stage = Stage::Server;
+        self.error = None;
+        self.server.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The login card, for the chosen server, with the cursor in the first
+    /// empty field, or in the password if both are filled in.
+    fn show_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage = Stage::Form;
+        self.error = None;
+        if !self.focus_first_empty(window, cx) {
+            self.password
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Puts the cursor in the first empty field of the login card; `false`
+    /// if they're all filled in.
+    fn focus_first_empty(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        focus_first_empty([&self.username, &self.password], window, cx)
+    }
+
+    /// The card's main action, for whichever stage we're in.
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         match self.stage {
-            // Something still empty (Enter in the server field, say): go
-            // there instead of logging in.
+            Stage::Server if self.server.read(cx).value().trim().is_empty() => {}
+            Stage::Server => self.choose_server(window, cx),
+            // Servers that only offer single sign-on have no password form.
+            Stage::Form
+                if !self
+                    .chosen
+                    .as_ref()
+                    .is_some_and(|c| c.options.password_form) => {}
+            // Something still empty: go there instead of logging in.
             Stage::Form if self.focus_first_empty(window, cx) => {}
-            Stage::Form | Stage::TwoFactor { .. } => self.log_in(window, cx),
+            Stage::Form | Stage::TwoFactor => self.log_in(window, cx),
             Stage::ForgotPassword => self.send_reset_link(window, cx),
-            Stage::ResetSent { .. } => self.back_to_form(window, cx),
+            Stage::SignUp { .. } => self.sign_up(window, cx),
+            Stage::ResetSent { .. } | Stage::SignedUp { .. } => self.show_form(window, cx),
             Stage::Restoring { .. } => {}
         }
     }
 
-    /// Logs in with username and password, plus the 2FA code when in that
-    /// stage. From the form, the server is checked first, so that a wrong
-    /// address says so rather than "wrong password".
+    /// Logs in with username and password, plus the 2FA code when in that stage.
     fn log_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = server_url(&self.server.read(cx).value());
-        let (client, code) = match &self.stage {
-            Stage::Form => match Client::new(url.clone()) {
-                Ok(client) => (client, None),
-                Err(_) => return self.show_error(format!("{url} isn't a server address."), cx),
-            },
-            Stage::TwoFactor { client } => {
-                let code = self.code.read(cx).value().to_string();
-                (client.clone(), Some(code))
-            }
-            Stage::Restoring { .. } | Stage::ForgotPassword | Stage::ResetSent { .. } => return,
+        let Some(chosen) = &self.chosen else {
+            return;
         };
-        let check_server = code.is_none();
+        let client = chosen.client.clone();
+        let code = match self.stage {
+            Stage::TwoFactor => Some(self.code.read(cx).value().to_string()),
+            _ => None,
+        };
         let request = LoginRequest::Password {
             user: self.username.read(cx).value().trim().to_owned(),
             password: self.password.read(cx).value().to_string(),
@@ -363,46 +510,29 @@ impl Login {
         };
 
         self.start_request(window, cx, async move |this, cx| {
-            /// Which step went wrong: they need different messages.
-            enum Failed {
-                Server(Error),
-                Login(Error),
-            }
             // `Client` is cheap to clone; one copy goes to tokio, one stays here.
             let api = client.clone();
-            let result = tokio_bridge::run(async move {
-                if check_server {
-                    let info = api.server_info().await.map_err(Failed::Server)?;
-                    log::debug!("login: {} is Rocket.Chat {}", api.server(), info.version);
-                }
-                api.login(&request).await.map_err(Failed::Login)
-            })
-            .await;
+            let result = tokio_bridge::run(async move { api.login(&request).await }).await;
 
             let login = match result {
                 Ok(login) => login,
-                Err(failed) => {
+                Err(error) => {
                     _ = this.update_in(cx, |this, window, cx| {
                         this.busy = false;
-                        match failed {
-                            Failed::Server(error) => {
-                                this.error = Some(describe_server_error(&url, &error));
-                            }
-                            Failed::Login(Error::Api(api)) => match api.kind() {
+                        match &error {
+                            Error::Api(api) => match api.kind() {
                                 ApiErrorKind::TwoFactorRequired(_) => {
                                     log::debug!("login: the server wants a 2FA code");
-                                    this.stage = Stage::TwoFactor { client };
+                                    this.stage = Stage::TwoFactor;
                                     this.reset_code(window, cx);
                                 }
                                 ApiErrorKind::TwoFactorInvalid(_) => {
                                     this.error = Some("Wrong code. Try again.".into());
                                     this.reset_code(window, cx);
                                 }
-                                _ => this.error = Some(describe_login_error(&Error::Api(api))),
+                                _ => this.error = Some(describe_login_error(&error)),
                             },
-                            Failed::Login(error) => {
-                                this.error = Some(describe_login_error(&error));
-                            }
+                            _ => this.error = Some(describe_login_error(&error)),
                         }
                         cx.notify();
                     });
@@ -438,7 +568,7 @@ impl Login {
         });
     }
 
-    /// Leaves the 2FA stage for the form again, keeping what was typed.
+    /// Leaves the 2FA stage for the login card again, keeping what was typed.
     fn cancel_two_factor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = Stage::Form;
         self.error = None;
@@ -447,15 +577,10 @@ impl Login {
         cx.notify();
     }
 
-    /// From the form's "Forgot your password?": asks for the email to send a
-    /// reset link to. The server comes from the form, so it's needed first.
+    /// From "Forgot your password?": asks for the email to send a reset link to.
     fn forgot_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
-        }
-        if self.server.read(cx).value().trim().is_empty() {
-            self.server.update(cx, |input, cx| input.focus(window, cx));
-            return self.show_error("Type the server's address first.", cx);
         }
         log::debug!("login: forgot password");
         // Logging in by email? Then that's the address, most likely.
@@ -470,71 +595,30 @@ impl Login {
         cx.notify();
     }
 
-    /// Asks the server to email a reset link. The server is checked first,
-    /// as for logging in, and so is whether it allows resets at all, which it
-    /// otherwise only says in an English sentence.
+    /// Asks the server to email a reset link.
     fn send_reset_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let email = self.email.read(cx).value().trim().to_owned();
         if email.is_empty() {
             self.email.update(cx, |input, cx| input.focus(window, cx));
             return;
         }
-        let url = server_url(&self.server.read(cx).value());
-        let Ok(client) = Client::new(url.clone()) else {
-            return self.show_error(format!("{url} isn't a server address."), cx);
+        let Some(chosen) = &self.chosen else {
+            return;
         };
+        let client = chosen.client.clone();
         self.start_request(window, cx, async move |this, cx| {
-            enum Failed {
-                Server(Error),
-                NotAllowed,
-                Reset(Error),
-            }
             let to = email.clone();
-            let result = tokio_bridge::run(async move {
-                client.server_info().await.map_err(Failed::Server)?;
-                let settings = client
-                    .public_settings(&["Accounts_PasswordReset"])
-                    .await
-                    .map_err(Failed::Server)?;
-                // Missing (an old server, say): try anyway, the server decides.
-                if settings
-                    .first()
-                    .is_some_and(|setting| setting.value == false)
-                {
-                    return Err(Failed::NotAllowed);
-                }
-                client.forgot_password(&to).await.map_err(Failed::Reset)
-            })
-            .await;
-
+            let result = tokio_bridge::run(async move { client.forgot_password(&to).await }).await;
             _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
                     Ok(()) => {
-                        log::debug!("login: {url} took the password reset request");
-                        this.stage = Stage::ResetSent { email, server: url };
+                        log::debug!("login: the server took the password reset request");
+                        this.stage = Stage::ResetSent { email };
                     }
-                    Err(Failed::Server(error)) => {
-                        this.error = Some(describe_server_error(&url, &error));
-                    }
-                    Err(Failed::NotAllowed) => {
-                        log::debug!("login: {url} doesn't allow password resets");
-                        this.error = Some(
-                            format!(
-                                "{} doesn't let you reset your password. Ask its admin to.",
-                                host(&url)
-                            )
-                            .into(),
-                        );
-                    }
-                    Err(Failed::Reset(error)) => {
+                    Err(error) => {
                         log::debug!("login: password reset failed: {error}");
-                        this.error = Some(match &error {
-                            Error::Api(api) if api.message.is_empty() => api.error.clone().into(),
-                            Error::Api(api) => api.message.clone().into(),
-                            Error::Http(_) => "Couldn't reach the server.".into(),
-                            _ => error.to_string().into(),
-                        });
+                        this.error = Some(describe_error(&error));
                     }
                 }
                 cx.notify();
@@ -542,16 +626,223 @@ impl Login {
         });
     }
 
-    /// Back to the login form from the password reset cards.
-    fn back_to_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stage = Stage::Form;
-        self.error = None;
-        // All filled in? Then the password is most likely the one to type (anew).
-        if !self.focus_first_empty(window, cx) {
-            self.password
-                .update(cx, |input, cx| input.focus(window, cx));
+    /// From "Create an account": the sign-up card, once the server's
+    /// password rules are known.
+    fn open_sign_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
         }
-        cx.notify();
+        let Some(chosen) = &self.chosen else {
+            return;
+        };
+        log::debug!("login: signing up");
+        let client = chosen.client.clone();
+        self.start_request(window, cx, async move |this, cx| {
+            let result = tokio_bridge::run(async move { client.password_policy().await }).await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                let policy = match result {
+                    Ok(policy) => policy,
+                    // The server checks anyway; its answer says what's wrong.
+                    Err(error) => {
+                        log::warn!("login: no password rules, the server will check: {error}");
+                        PasswordPolicy::default()
+                    }
+                };
+                log::debug!("login: password rules: {:?}", policy.rules);
+                // What was typed on the login card, where it fits.
+                let typed = this.username.read(cx).value().trim().to_owned();
+                let fields = &this.new_account;
+                let target = if typed.contains('@') {
+                    &fields.email
+                } else {
+                    &fields.username
+                };
+                if target.read(cx).value().is_empty() {
+                    target.update(cx, |input, cx| input.set_value(typed, window, cx));
+                }
+                this.stage = Stage::SignUp { policy };
+                this.error = None;
+                this.focus_first_empty_new(window, cx);
+                cx.notify();
+            });
+        });
+    }
+
+    /// The sign-up card's fields shown for the chosen server.
+    fn new_account_fields(&self) -> Vec<&Entity<InputState>> {
+        let Some(chosen) = &self.chosen else {
+            return Vec::new();
+        };
+        let fields = &self.new_account;
+        let mut shown = vec![
+            &fields.name,
+            &fields.username,
+            &fields.email,
+            &fields.password,
+        ];
+        if chosen.options.confirm_password {
+            shown.push(&fields.password_again);
+        }
+        shown
+    }
+
+    /// Puts the cursor in the sign-up card's first empty field that must be
+    /// filled in; `false` if there's none.
+    fn focus_first_empty_new(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let name_optional = self
+            .chosen
+            .as_ref()
+            .is_some_and(|chosen| !chosen.options.name_required);
+        let required = self
+            .new_account_fields()
+            .into_iter()
+            .filter(|field| !(name_optional && *field == &self.new_account.name));
+        focus_first_empty(required, window, cx)
+    }
+
+    /// What's wrong with the sign-up card as filled in, as far as can be
+    /// told here, each with the field to fix; empty when it can be sent.
+    /// The Create account button waits for that; Enter lists them.
+    fn sign_up_problems(
+        &self,
+        policy: &PasswordPolicy,
+        options: &LoginOptions,
+        cx: &App,
+    ) -> Vec<(Entity<InputState>, String)> {
+        let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let fields = &self.new_account;
+        let password = value(&fields.password);
+        let email = value(&fields.email).trim().to_owned();
+        let mut problems = Vec::new();
+
+        let mut required = vec![
+            (&fields.username, "username"),
+            (&fields.email, "email"),
+            (&fields.password, "password"),
+        ];
+        if options.name_required {
+            required.insert(0, (&fields.name, "name"));
+        }
+        if options.confirm_password {
+            required.push((&fields.password_again, "password again"));
+        }
+        let missing: Vec<_> = required
+            .into_iter()
+            .filter(|(field, _)| value(field).trim().is_empty())
+            .collect();
+        if let Some((field, _)) = missing.first() {
+            let names: Vec<&str> = missing.iter().map(|(_, name)| *name).collect();
+            problems.push(((*field).clone(), format!("Fill in: {}.", names.join(", "))));
+        }
+        if !email.is_empty() && !email.contains('@') {
+            problems.push((
+                fields.email.clone(),
+                "The email address is missing its @.".into(),
+            ));
+        }
+        let again = value(&fields.password_again);
+        if options.confirm_password && !again.is_empty() && again != password {
+            problems.push((
+                fields.password_again.clone(),
+                "The two passwords differ.".into(),
+            ));
+        }
+        if !password.is_empty() {
+            for rule in &policy.rules {
+                if rule.is_met(&password) == Some(false) {
+                    let text = rule_text(rule);
+                    let mut letters = text.chars();
+                    let text = letters
+                        .next()
+                        .map(|first| first.to_lowercase().chain(letters).collect::<String>())
+                        .unwrap_or_default();
+                    problems.push((
+                        fields.password.clone(),
+                        format!("The password needs {text}."),
+                    ));
+                }
+            }
+        }
+        problems
+    }
+
+    /// Makes the account, after checking what can be checked here; then
+    /// logs in with it, or says what it waits for.
+    fn sign_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::SignUp { policy } = &self.stage else {
+            return;
+        };
+        let Some(chosen) = &self.chosen else {
+            return;
+        };
+        let problems = self.sign_up_problems(policy, &chosen.options, cx);
+        if let Some((field, _)) = problems.first() {
+            log::debug!("login: sign-up form has {} problems", problems.len());
+            let field = field.clone();
+            let text: Vec<String> = problems.into_iter().map(|(_, text)| text).collect();
+            field.update(cx, |input, cx| input.focus(window, cx));
+            return self.show_error(text.join("\n"), cx);
+        }
+
+        let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let fields = &self.new_account;
+        let password = value(&fields.password);
+        let reason = value(&fields.reason).trim().to_owned();
+        let request = SignUpRequest {
+            username: value(&fields.username).trim().to_owned(),
+            email: value(&fields.email).trim().to_owned(),
+            password: password.clone(),
+            name: value(&fields.name).trim().to_owned(),
+            reason: (chosen.options.manual_approval && !reason.is_empty()).then_some(reason),
+        };
+        let username = request.username.clone();
+        let email_verification = chosen.options.email_verification;
+        let client = chosen.client.clone();
+        let host = host(client.server()).to_owned();
+
+        self.start_request(window, cx, async move |this, cx| {
+            let result = tokio_bridge::run(async move { client.sign_up(&request).await }).await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                let account = match result {
+                    Ok(account) => account,
+                    Err(error) => {
+                        log::debug!("login: sign-up refused: {error}");
+                        this.error = Some(describe_sign_up_error(&error, &host));
+                        return cx.notify();
+                    }
+                };
+                log::debug!(
+                    "login: signed up as {} (active: {}, email to confirm: {email_verification})",
+                    account.username,
+                    account.active,
+                );
+                // The login card gets the new account, for logging in now or later.
+                this.username.update(cx, |input, cx| {
+                    input.set_value(username.clone(), window, cx)
+                });
+                this.password
+                    .update(cx, |input, cx| input.set_value(password, window, cx));
+                let waiting = if !account.active {
+                    Some(Waiting::Approval)
+                } else if email_verification {
+                    Some(Waiting::EmailConfirmation)
+                } else {
+                    None
+                };
+                match waiting {
+                    Some(waiting) => {
+                        this.stage = Stage::SignedUp { username, waiting };
+                        cx.notify();
+                    }
+                    None => {
+                        this.stage = Stage::Form;
+                        this.log_in(window, cx);
+                    }
+                }
+            });
+        });
     }
 
     /// Marks the view busy and runs `work` as a task that can update the view and its window.
@@ -567,11 +858,26 @@ impl Login {
         cx.notify();
     }
 
-    /// Shows a message under the form; also used by the app, e.g. after a logout.
+    /// Shows a message under the card; also used by the app, e.g. after a logout.
     pub fn show_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.error = Some(message.into());
         cx.notify();
     }
+}
+
+/// Puts the cursor in the first of `fields` that's empty; `false` if none is.
+fn focus_first_empty<'a>(
+    fields: impl IntoIterator<Item = &'a Entity<InputState>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    for input in fields {
+        if input.read(cx).value().trim().is_empty() {
+            input.update(cx, |input, cx| input.focus(window, cx));
+            return true;
+        }
+    }
+    false
 }
 
 /// A typed server address as a URL: `chat.example.com` → `https://chat.example.com`.
@@ -643,14 +949,86 @@ fn describe_server_error(url: &str, error: &Error) -> SharedString {
     }
 }
 
-fn describe_login_error(error: &Error) -> SharedString {
+/// The server's own words for what went wrong, without its code: its
+/// message, or else its `error`, which is often a sentence ending in one
+/// ("… [error-invalid-email]").
+fn api_text(api: &ApiError) -> String {
+    if !api.message.is_empty() {
+        return api.message.clone();
+    }
+    match api.error.rsplit_once(" [") {
+        Some((text, code)) if code.ends_with(']') => text.to_owned(),
+        _ => api.error.clone(),
+    }
+}
+
+fn describe_error(error: &Error) -> SharedString {
     match error {
-        Error::Api(api) => match api.kind() {
-            ApiErrorKind::Unauthorized => "Wrong username or password.".into(),
-            _ => api.to_string().into(),
-        },
+        Error::Api(api) => api_text(api).into(),
         Error::Http(_) => "Couldn't reach the server.".into(),
         _ => error.to_string().into(),
+    }
+}
+
+fn describe_login_error(error: &Error) -> SharedString {
+    let Error::Api(api) = error else {
+        return describe_error(error);
+    };
+    match (api.kind(), api.code()) {
+        (ApiErrorKind::Unauthorized, _) => "Wrong username or password.".into(),
+        (_, "error-user-is-not-activated") => {
+            "This account is waiting for an admin's approval.".into()
+        }
+        (_, "error-invalid-email") => {
+            "Confirm your email address first, from the email the server sent.".into()
+        }
+        _ => describe_error(error),
+    }
+}
+
+fn describe_sign_up_error(error: &Error, host: &str) -> SharedString {
+    let Error::Api(api) = error else {
+        return describe_error(error);
+    };
+    match api.code() {
+        "error-user-registration-disabled" => format!("{host} doesn't allow sign-ups.").into(),
+        "error-user-registration-secret" => {
+            format!("{host} only takes sign-ups through its admin's secret link, in a browser.")
+                .into()
+        }
+        "error-invalid-email" => "That isn't an email address the server accepts.".into(),
+        "error-invalid-domain" => format!("{host} doesn't take addresses at that domain.").into(),
+        // Every rule broken, one per line, in the server's words.
+        "error-password-policy-not-met" => {
+            let broken: Vec<&str> = api
+                .details
+                .as_ref()
+                .and_then(|details| details.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|rule| rule["message"].as_str())
+                .collect();
+            if broken.is_empty() {
+                "The password doesn't follow the server's rules.".into()
+            } else {
+                broken.join("\n").into()
+            }
+        }
+        _ => describe_error(error),
+    }
+}
+
+/// A password rule, for the list under the new password.
+fn rule_text(rule: &PasswordRule) -> String {
+    match rule {
+        PasswordRule::MinLength(min) => format!("At least {min} characters"),
+        PasswordRule::MaxLength(max) => format!("At most {max} characters"),
+        PasswordRule::MaxRepeats(max) => format!("No character more than {max} times in a row"),
+        PasswordRule::Lowercase => "A lowercase letter, a to z".into(),
+        PasswordRule::Uppercase => "An uppercase letter, A to Z".into(),
+        PasswordRule::Number => "A digit".into(),
+        PasswordRule::Special => "Something other than a letter a to z or a digit".into(),
+        PasswordRule::Unknown(name) => format!("The server's rule \"{name}\""),
     }
 }
 
@@ -666,109 +1044,163 @@ impl Render for Login {
 
         // `cx.listener` turns a method call on this view into a click handler.
         let submit = cx.listener(|this, _, window, cx| this.submit(window, cx));
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let host = self
+            .chosen
+            .as_ref()
+            .map(|chosen| host(chosen.client.server()).to_owned())
+            .unwrap_or_default();
+        // Under a card's heading: which server, and a way to pick another.
+        let on_server = |prefix: &str, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(muted)
+                .child(format!("{prefix} {host}"))
+                .child(
+                    Button::new("change-server")
+                        .link()
+                        .label("Change")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.change_server(window, cx)),
+                        ),
+                )
+        };
+        // A Back and a main button, side by side.
+        let back_and = |id: &'static str,
+                        label: &'static str,
+                        busy: bool,
+                        ready: bool,
+                        cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("back")
+                        .ghost()
+                        .label("Back")
+                        .on_click(cx.listener(|this, _, window, cx| this.show_form(window, cx))),
+                )
+                .child(
+                    Button::new(id)
+                        .primary()
+                        .label(label)
+                        .loading(busy)
+                        .disabled(!ready)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                )
+        };
 
-        let (heading, content) =
+        let (heading, subheading, content): (Option<SharedString>, Option<AnyElement>, AnyElement) =
             match &self.stage {
-                Stage::Form => (
-                    Some("Log in to Rocket.Chat"),
+                Stage::Server => (
+                    Some("Log in to Rocket.Chat".into()),
+                    None,
                     v_form()
                         .child(field().label("Server").child(Input::new(&self.server)))
-                        .child(
-                            field()
-                                .label("Username or email")
-                                .child(Input::new(&self.username)),
-                        )
-                        .child(
-                            field().label("Password").child(
-                                Input::new(&self.password)
-                                    .content_type(InputContentType::Password)
-                                    .mask_toggle(),
-                            ),
-                        )
                         .footer(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Button::new("log-in")
-                                        .primary()
-                                        .w_full()
-                                        .label("Log in")
-                                        .loading(self.busy)
-                                        .on_click(submit),
-                                )
-                                .child(
-                                    Button::new("forgot-password")
-                                        .link()
-                                        .label("Forgot your password?")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.forgot_password(window, cx)
-                                        })),
-                                ),
-                        )
-                        .into_any_element(),
-                ),
-
-                Stage::ForgotPassword => (
-                    Some("Reset your password"),
-                    v_form()
-                        .child(
-                            field()
-                                .label("Email")
-                                .description(format!(
-                                    "Your account's address on {}. It'll get a link to set a new password.",
-                                    host(&server_url(&self.server.read(cx).value())),
-                                ))
-                                .child(Input::new(&self.email)),
-                        )
-                        .footer(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(Button::new("cancel-reset").ghost().label("Back").on_click(
-                                    cx.listener(|this, _, window, cx| this.back_to_form(window, cx)),
-                                ))
-                                .child(
-                                    Button::new("send-reset")
-                                        .primary()
-                                        .label("Send link")
-                                        .loading(self.busy)
-                                        .on_click(submit),
-                                ),
-                        )
-                        .into_any_element(),
-                ),
-
-                Stage::ResetSent { email, server } => (
-                    Some("Check your email"),
-                    v_form()
-                        .child(field().child(div().child(format!(
-                            "If {email} has an account on {}, a link to set a new password \
-                             is on its way. Then log in here with the new one.",
-                            host(server),
-                        ))))
-                        .footer(
-                            Button::new("back-to-login")
+                            Button::new("continue")
                                 .primary()
                                 .w_full()
-                                .label("Back to login")
+                                .label("Continue")
+                                .loading(self.busy)
                                 .on_click(submit),
                         )
                         .into_any_element(),
                 ),
 
-                Stage::TwoFactor { client } => (
-                    Some("Two-factor authentication"),
+                Stage::Form => {
+                    let options = self.chosen.as_ref().map(|chosen| &chosen.options);
+                    let content = if options.is_some_and(|options| options.password_form) {
+                        let mut links = div().w_full().flex().flex_col().items_center().gap_1();
+                        if options.is_some_and(|options| options.password_reset) {
+                            links = links.child(
+                                Button::new("forgot-password")
+                                    .link()
+                                    .label("Forgot your password?")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.forgot_password(window, cx)
+                                    })),
+                            );
+                        }
+                        match options.map(|options| options.sign_up) {
+                            Some(SignUp::Open) => {
+                                links = links.child(
+                                    Button::new("sign-up")
+                                        .link()
+                                        .label("Create an account")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_sign_up(window, cx)
+                                        })),
+                                );
+                            }
+                            Some(SignUp::SecretLink) => {
+                                links = links.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("New accounts: through the admin's link, in a browser."),
+                                );
+                            }
+                            Some(SignUp::Off) | None => {}
+                        }
+                        v_form()
+                            .child(
+                                field()
+                                    .label("Username or email")
+                                    .child(Input::new(&self.username)),
+                            )
+                            .child(
+                                field().label("Password").child(
+                                    Input::new(&self.password)
+                                        .content_type(InputContentType::Password)
+                                        .mask_toggle(),
+                                ),
+                            )
+                            .footer(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("log-in")
+                                            .primary()
+                                            .w_full()
+                                            .label("Log in")
+                                            .loading(self.busy)
+                                            .on_click(submit),
+                                    )
+                                    .child(links),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .child(format!(
+                                "{host} only offers single sign-on, which rockchat can't do yet."
+                            ))
+                            .into_any_element()
+                    };
+                    (
+                        Some("Log in".into()),
+                        Some(on_server("to", cx).into_any_element()),
+                        content,
+                    )
+                }
+
+                Stage::TwoFactor => (
+                    Some("Two-factor authentication".into()),
+                    None,
                     v_form()
                         .child(
                             field()
                                 .label("Authentication code")
                                 .description(format!(
-                                    "From your authenticator app, for {} on {}.",
+                                    "From your authenticator app, for {} on {host}.",
                                     self.username.read(cx).value().trim(),
-                                    host(client.server()),
                                 ))
                                 .child(OtpInput::new(&self.code)),
                         )
@@ -792,9 +1224,166 @@ impl Render for Login {
                         .into_any_element(),
                 ),
 
+                Stage::ForgotPassword => (
+                    Some("Reset your password".into()),
+                    None,
+                    v_form()
+                        .child(
+                            field()
+                                .label("Email")
+                                .description(format!(
+                                    "Your account's address on {host}. It'll get a link to set a new password."
+                                ))
+                                .child(Input::new(&self.email)),
+                        )
+                        .footer(back_and("send-reset", "Send link", self.busy, true, cx))
+                        .into_any_element(),
+                ),
+
+                Stage::ResetSent { email } => (
+                    Some("Check your email".into()),
+                    None,
+                    v_form()
+                        .child(field().child(div().child(format!(
+                            "If {email} has an account on {host}, a link to set a new password \
+                             is on its way. Then log in here with the new one."
+                        ))))
+                        .footer(
+                            Button::new("back-to-login")
+                                .primary()
+                                .w_full()
+                                .label("Back to login")
+                                .on_click(submit),
+                        )
+                        .into_any_element(),
+                ),
+
+                Stage::SignUp { policy } => {
+                    let options = self.chosen.as_ref().map(|chosen| &chosen.options);
+                    let name_required = options.is_none_or(|options| options.name_required);
+                    let fields = &self.new_account;
+                    let confirm = options.is_some_and(|options| options.confirm_password);
+                    let ready = options.is_some_and(|options| {
+                        self.sign_up_problems(policy, options, cx).is_empty()
+                    });
+                    let password = fields.password.read(cx).value().to_string();
+                    let again = fields.password_again.read(cx).value().to_string();
+                    // The server's rules, then ours: the two passwords match.
+                    let mut checks: Vec<(Option<bool>, String)> = policy
+                        .rules
+                        .iter()
+                        .map(|rule| (rule.is_met(&password), rule_text(rule)))
+                        .collect();
+                    if confirm {
+                        checks.push((
+                            Some(!again.is_empty() && again == password),
+                            "Both passwords match".into(),
+                        ));
+                    }
+                    let rules = div().flex().flex_col().text_sm().children(
+                        checks.into_iter().map(|(met, text)| {
+                            let (mark, color) = match met {
+                                Some(true) => ("✓", theme.success),
+                                Some(false) => ("•", muted),
+                                None => ("?", muted),
+                            };
+                            div()
+                                .flex()
+                                .gap_2()
+                                .text_color(color)
+                                .child(mark)
+                                .child(text)
+                        }),
+                    );
+                    // Under the last password field.
+                    let with_rules = |input: &Entity<InputState>, rules: Div| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Input::new(input)
+                                    .content_type(InputContentType::Password)
+                                    .mask_toggle(),
+                            )
+                            .child(rules)
+                    };
+                    let mut form = v_form()
+                        .child(
+                            field()
+                                .label(if name_required { "Name" } else { "Name (optional)" })
+                                .child(Input::new(&fields.name)),
+                        )
+                        .child(field().label("Username").child(Input::new(&fields.username)))
+                        .child(field().label("Email").child(Input::new(&fields.email)))
+                        ;
+                    form = if confirm {
+                        form.child(
+                            field().label("Password").child(
+                                Input::new(&fields.password)
+                                    .content_type(InputContentType::Password)
+                                    .mask_toggle(),
+                            ),
+                        )
+                        .child(
+                            field()
+                                .label("Password again")
+                                .child(with_rules(&fields.password_again, rules)),
+                        )
+                    } else {
+                        form.child(
+                            field()
+                                .label("Password")
+                                .child(with_rules(&fields.password, rules)),
+                        )
+                    };
+                    if options.is_some_and(|options| options.manual_approval) {
+                        form = form.child(
+                            field()
+                                .label("Why you'd like an account (optional)")
+                                .description("For the admin, who approves new accounts.")
+                                .child(Input::new(&fields.reason)),
+                        );
+                    }
+                    (
+                        Some("Create an account".into()),
+                        Some(on_server("on", cx).into_any_element()),
+                        form.footer(back_and("create-account", "Create account", self.busy, ready, cx))
+                            .into_any_element(),
+                    )
+                }
+
+                Stage::SignedUp { username, waiting } => {
+                    let text = match waiting {
+                        Waiting::Approval => format!(
+                            "@{username} is waiting for an admin of {host} to approve it. \
+                             You can log in once they have."
+                        ),
+                        Waiting::EmailConfirmation => format!(
+                            "Confirm your email address from the email {host} sent, \
+                             then log in as @{username}."
+                        ),
+                    };
+                    (
+                        Some("Account made".into()),
+                        None,
+                        v_form()
+                            .child(field().child(div().child(text)))
+                            .footer(
+                                Button::new("back-to-login")
+                                    .primary()
+                                    .w_full()
+                                    .label("Back to login")
+                                    .on_click(submit),
+                            )
+                            .into_any_element(),
+                    )
+                }
+
                 // While checking: just a message. If the check failed (busy is over),
                 // the error shows below, with a way to retry or to log in afresh.
                 Stage::Restoring { .. } if self.busy => (
+                    None,
                     None,
                     div()
                         .flex()
@@ -802,31 +1391,29 @@ impl Render for Login {
                         .child(Label::new("Signing in…"))
                         .into_any_element(),
                 ),
-                Stage::Restoring { .. } => {
-                    (
-                        None,
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(Button::new("retry").primary().label("Retry").on_click(
-                                cx.listener(|this, _, window, cx| this.restore(window, cx)),
-                            ))
-                            .child(
-                                Button::new("log-in-again")
-                                    .ghost()
-                                    .label("Log in again")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.show_login(None, window, cx)
-                                    })),
-                            )
-                            .into_any_element(),
-                    )
-                }
+                Stage::Restoring { .. } => (
+                    None,
+                    None,
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Button::new("retry").primary().label("Retry").on_click(
+                            cx.listener(|this, _, window, cx| this.restore(window, cx)),
+                        ))
+                        .child(
+                            Button::new("log-in-again")
+                                .ghost()
+                                .label("Log in again")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_login(None, window, cx)
+                                })),
+                        )
+                        .into_any_element(),
+                ),
             };
 
         // A card, so the form reads on the night sky behind it, in light
         // mode too: the theme's background, a hairline edge, a shadow.
-        let theme = cx.theme();
         let card = div()
             .relative()
             .w(px(400.))
@@ -841,16 +1428,31 @@ impl Render for Login {
             .shadow_xl()
             .children(heading.map(|heading| {
                 div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(heading)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(heading),
+                    )
+                    .children(subheading)
             }))
             .child(content)
             // `Option` is iterable: no error, no child.
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_color(theme.danger).child(Label::new(error))),
+                    // Not `Label`, which sets its own color. A line per problem.
+                    .map(|error| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_color(theme.danger)
+                            .children(error.split('\n').map(|line| div().child(line.to_owned())))
+                    }),
             )
             // Notes where the card is, for the sky's arcs to keep clear of.
             .child(self.form_bounds.tracker());
