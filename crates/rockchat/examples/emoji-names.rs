@@ -40,7 +40,14 @@ fn write(table: &HashMap<String, Vec<String>>) -> String {
     let mut order: Vec<&str> = Vec::new();
     for emoji in emojis::iter() {
         order.push(emoji.as_str());
-        order.extend(emoji.skin_tones().into_iter().flatten().skip(1).map(|e| e.as_str()));
+        order.extend(
+            emoji
+                .skin_tones()
+                .into_iter()
+                .flatten()
+                .skip(1)
+                .map(|e| e.as_str()),
+        );
     }
     let known: std::collections::HashSet<&str> = order.iter().copied().collect();
     let mut rest: Vec<&str> = table
@@ -59,7 +66,9 @@ fn write(table: &HashMap<String, Vec<String>>) -> String {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: emoji-names EMOJI_JSON");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: emoji-names EMOJI_JSON");
     let json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("reading it")).expect("JSON");
 
@@ -67,18 +76,29 @@ fn main() {
     let mut all: Vec<(String, String)> = Vec::new();
     let mut main: HashMap<String, String> = HashMap::new();
     for entry in json.as_object().expect("an object").values() {
-        let points = entry["code_points"]["fully_qualified"].as_str().unwrap_or_default();
+        let points = entry["code_points"]["fully_qualified"]
+            .as_str()
+            .unwrap_or_default();
         let emoji: String = points
             .split('-')
             .filter_map(|hex| char::from_u32(u32::from_str_radix(hex, 16).ok()?))
             .collect();
         let emoji = normalize(&emoji);
-        let shortname = entry["shortname"].as_str().unwrap_or_default().trim_matches(':');
-        main.entry(emoji.clone()).or_insert_with(|| shortname.to_owned());
-        let alternates = entry["shortname_alternates"].as_array().into_iter().flatten();
-        for name in std::iter::once(shortname)
-            .chain(alternates.filter_map(|name| name.as_str()).map(|n| n.trim_matches(':')))
-        {
+        let shortname = entry["shortname"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_matches(':');
+        main.entry(emoji.clone())
+            .or_insert_with(|| shortname.to_owned());
+        let alternates = entry["shortname_alternates"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        for name in std::iter::once(shortname).chain(
+            alternates
+                .filter_map(|name| name.as_str())
+                .map(|n| n.trim_matches(':')),
+        ) {
             all.push((name.to_owned(), emoji.clone()));
         }
     }
@@ -127,7 +147,10 @@ fn main() {
         .filter(|(name, emoji)| names.emoji(name) != Some(emoji.as_str()))
         .collect();
     let sent_wrong: Vec<_> = picker
-        .filter(|e| main.get(e.as_str()).is_some_and(|want| names.name(e) != *want))
+        .filter(|e| {
+            main.get(e.as_str())
+                .is_some_and(|want| names.name(e) != *want)
+        })
         .collect();
     eprintln!(
         "{} names, {} emoji; {} on {} lines here; wrong: {} read, {} sent",

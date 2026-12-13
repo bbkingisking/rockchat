@@ -14,8 +14,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rocketchat_api::markup::{Block, Emoji, Inline, LinkPreview};
 
-use crate::emoji_names;
 use crate::emoji::CustomEmojis;
+use crate::emoji_names;
 use crate::find;
 use crate::settings::Settings;
 
