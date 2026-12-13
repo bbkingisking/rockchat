@@ -209,6 +209,7 @@ pub fn for_tray(cx: &mut App) -> Option<crate::tray::Handoff> {
 
 /// A room to open as soon as a workspace has its rooms, instead of the one
 /// open last: a notification clicked while the window was closed.
+#[derive(Clone)]
 pub struct RoomToOpen(pub String);
 
 impl Global for RoomToOpen {}
@@ -236,6 +237,20 @@ pub fn open_room_by_id(room_id: SharedString, cx: &mut App) {
     });
 }
 
+/// Once the fresh room list is in: opens a room asked for before it (see
+/// `Workspace::open_wanted`).
+fn open_wanted(cx: &mut App) {
+    let Some((workspace, window)) = cx
+        .try_global::<Current>()
+        .and_then(|c| Some((c.0.upgrade()?, c.1)))
+    else {
+        return;
+    };
+    _ = window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| workspace.open_wanted(true, window, cx));
+    });
+}
+
 /// Opens a link's room (see `links`) in the workspace, bringing its window
 /// to the front. `false` if there's no workspace with its room list yet,
 /// for the link to wait until there is.
@@ -252,6 +267,15 @@ pub fn open_link(link: &DeepLink, cx: &mut App) -> bool {
             workspace.update(cx, |workspace, cx| workspace.open_link(link, window, cx))
         })
         .unwrap_or(false)
+}
+
+/// A link's room as the room list keys it: its kind and name.
+fn room_key(room: &RoomPath) -> (RoomKind, &String) {
+    match room {
+        RoomPath::Channel(name) => (RoomKind::Channel, name),
+        RoomPath::Group(name) => (RoomKind::Group, name),
+        RoomPath::Direct(name) => (RoomKind::Direct, name),
+    }
 }
 
 /// Forwards a message: asks where to (the room finder), then puts it above
@@ -723,7 +747,7 @@ impl Workspace {
             self.update_badge(cx);
             cx.notify();
         }
-        self.reopen_last_room(window, cx);
+        self.reopen_last_room(fresh, window, cx);
         // After reopening, so the open room isn't fetched twice.
         if fresh {
             self.prefetch_news(cx);
@@ -1080,6 +1104,11 @@ impl Workspace {
                         this.rooms = Rooms::Loaded(rooms);
                         this.prefetch_news(cx);
                         this.update_badge(cx);
+                        // A room asked for may only be in this list.
+                        if cx.has_global::<RoomToOpen>() || cx.has_global::<crate::links::Pending>()
+                        {
+                            cx.defer(open_wanted);
+                        }
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
                     Err(error) => match this.rooms {
@@ -1232,11 +1261,7 @@ impl Workspace {
             );
             return true;
         }
-        let (kind, name) = match room {
-            RoomPath::Channel(name) => (RoomKind::Channel, name),
-            RoomPath::Group(name) => (RoomKind::Group, name),
-            RoomPath::Direct(name) => (RoomKind::Direct, name),
-        };
+        let (kind, name) = room_key(room);
         let found = rooms.iter().find(|entry| {
             entry.subscription.kind == kind
                 && (entry.subscription.name == *name || entry.id() == name)
@@ -1269,25 +1294,14 @@ impl Workspace {
     }
 
     /// Opens the room that was open last time, if it's still in the list
-    /// and nothing's open yet; or the room of a link that came before the
-    /// list did (see `links`).
-    fn reopen_last_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(crate::links::Pending(link)) = cx.try_global::<crate::links::Pending>().cloned()
-            && matches!(self.rooms, Rooms::Loaded(_))
-        {
-            cx.remove_global::<crate::links::Pending>();
-            if self.open_link(&link, window, cx) && self.open.is_some() {
-                return;
-            }
-        }
-        if self.open.is_some() {
+    /// and nothing's open yet; but first a room asked for before there was
+    /// a list (see [`Self::open_wanted`]). `fresh`: the list is the
+    /// server's, not the cache's.
+    fn reopen_last_room(&mut self, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_wanted(fresh, window, cx) || self.open.is_some() {
             return;
         }
-        let wanted = cx.try_global::<RoomToOpen>().map(|room| room.0.clone());
-        if wanted.is_some() {
-            cx.remove_global::<RoomToOpen>();
-        }
-        let Some(room_id) = wanted.or_else(|| self.cache.last_room()) else {
+        let Some(room_id) = self.cache.last_room() else {
             return;
         };
         let Rooms::Loaded(rooms) = &self.rooms else {
@@ -1300,6 +1314,66 @@ impl Workspace {
             }
             None => log::debug!("the last room isn't in the list any more"),
         }
+    }
+
+    /// Opens a room asked for before the list was there: a clicked
+    /// notification's ([`RoomToOpen`], when the window was in the tray) or a
+    /// link's (`links::Pending`). A room missing from the cache's list may
+    /// be new (a first DM, say), so the ask waits for the server's list
+    /// (`fresh`) before it's given up on. Whether it opened one.
+    fn open_wanted(&mut self, fresh: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Rooms::Loaded(rooms) = &self.rooms else {
+            return false;
+        };
+        if let Some(crate::links::Pending(link)) = cx.try_global::<crate::links::Pending>().cloned()
+        {
+            if !fresh && self.link_waits(&link) {
+                log::debug!("links: its room isn't in the cached list; waiting for the fresh one");
+                return false;
+            }
+            cx.remove_global::<crate::links::Pending>();
+            let before = self.open.as_ref().map(|open| open.entity_id());
+            self.open_link(&link, window, cx);
+            return self.open.as_ref().map(|open| open.entity_id()) != before;
+        }
+        let Some(RoomToOpen(room_id)) = cx.try_global::<RoomToOpen>().cloned() else {
+            return false;
+        };
+        match rooms.iter().find(|room| room.id() == room_id) {
+            Some(room) => {
+                cx.remove_global::<RoomToOpen>();
+                log::debug!("opening the room asked for, {}", room.subscription.name);
+                self.open(room.clone(), window, cx);
+                true
+            }
+            None if fresh => {
+                cx.remove_global::<RoomToOpen>();
+                log::debug!("the room asked for, {room_id}, isn't in the list");
+                false
+            }
+            None => {
+                log::debug!(
+                    "the room asked for isn't in the cached list; waiting for the fresh one"
+                );
+                false
+            }
+        }
+    }
+
+    /// Whether a link is for a room on this server that the list doesn't
+    /// have (yet).
+    fn link_waits(&self, link: &DeepLink) -> bool {
+        let (DeepLink::Room { server, room }, Rooms::Loaded(rooms)) = (link, &self.rooms) else {
+            return false;
+        };
+        if !server.is(self.session.client().server()) {
+            return false;
+        }
+        let (kind, name) = room_key(room);
+        !rooms.iter().any(|entry| {
+            entry.subscription.kind == kind
+                && (entry.subscription.name == *name || entry.id() == name)
+        })
     }
 
     pub(crate) fn server_logo(&self) -> &Entity<ServerLogo> {
