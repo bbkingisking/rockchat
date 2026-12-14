@@ -75,7 +75,10 @@
       status: done
     - name: Trust an untrusted server certificate (self-signed), remembered per host
       where: "shell: navigation, trustedCertificates"
-      status: todo
+      status: done
+      # The server card says why the certificate failed and shows its SHA-256
+      # fingerprint; trusting pins that one certificate for that server, in
+      # trusted-certificates.yaml. REST and the websocket both accept it.
     - name: Client certificates (mutual TLS), picked from the system's
       where: "shell: select-client-certificate"
       status: todo

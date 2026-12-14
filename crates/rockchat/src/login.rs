@@ -31,6 +31,7 @@ use rocketchat_api::auth::{LoginRequest, SignUpRequest};
 use rocketchat_api::error::{ApiError, ApiErrorKind};
 use rocketchat_api::link::Link;
 use rocketchat_api::server::{LoginOptions, PasswordPolicy, PasswordRule, SignUp};
+use rocketchat_api::tls::UntrustedCertificate;
 use rocketchat_api::user::User;
 use rocketchat_api::{Client, Error, Session};
 
@@ -105,6 +106,11 @@ enum Stage {
     SignUp { policy: PasswordPolicy },
     /// An account was made, but can't log in yet.
     SignedUp { username: String, waiting: Waiting },
+    /// The server's certificate isn't one the system trusts: trust it anyway?
+    Untrusted {
+        client: Client,
+        certificate: UntrustedCertificate,
+    },
 }
 
 /// What a new account waits for before it can log in.
@@ -360,7 +366,7 @@ impl Login {
                 .background_spawn(async move { SavedSession::load(&key) })
                 .await
                 && let Some(user) = saved.user.clone()
-                && let Ok(client) = Client::new(server.clone())
+                && let Ok(client) = crate::trusted_certificates::client(server.clone())
             {
                 log::debug!(
                     "login: opening {server}'s saved session straight away, checked as it loads"
@@ -463,7 +469,7 @@ impl Login {
     /// login card, made for it.
     fn choose_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = server_url(&self.server.read(cx).value());
-        let Ok(client) = Client::new(url.clone()) else {
+        let Ok(client) = crate::trusted_certificates::client(url.clone()) else {
             return self.show_error(format!("{url} isn't a server address."), cx);
         };
         let invite = waiting_invite(client.server(), cx);
@@ -511,7 +517,20 @@ impl Login {
                             this.submit(window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(describe_server_error(&url, &error)),
+                    Err(error) => match client.untrusted_certificate() {
+                        Some(certificate) => {
+                            log::debug!(
+                                "login: {url}'s certificate isn't trusted ({}): {}",
+                                certificate.reason,
+                                certificate.fingerprint
+                            );
+                            this.stage = Stage::Untrusted {
+                                client,
+                                certificate,
+                            };
+                        }
+                        None => this.error = Some(describe_server_error(&url, &error)),
+                    },
                 }
                 cx.notify();
             });
@@ -566,8 +585,23 @@ impl Login {
             Stage::ForgotPassword => self.send_reset_link(window, cx),
             Stage::SignUp { .. } => self.sign_up(window, cx),
             Stage::ResetSent { .. } | Stage::SignedUp { .. } => self.show_form(window, cx),
-            Stage::Restoring { .. } => {}
+            // Trusting a certificate takes a click, not Enter.
+            Stage::Restoring { .. } | Stage::Untrusted { .. } => {}
         }
+    }
+
+    /// Trusts the certificate shown, for this server, and goes on with it.
+    fn trust_certificate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::Untrusted {
+            client,
+            certificate,
+        } = &self.stage
+        else {
+            return;
+        };
+        crate::trusted_certificates::trust(client.server(), &certificate.fingerprint);
+        self.stage = Stage::Server;
+        self.choose_server(window, cx);
     }
 
     /// Logs in with username and password, plus the 2FA code when in that stage.
@@ -990,7 +1024,7 @@ async fn resume(
     let credentials = saved.credentials();
     let address = server.clone();
     let result = tokio_bridge::run(async move {
-        let session = Client::new(address)?.session(credentials);
+        let session = crate::trusted_certificates::client(address)?.session(credentials);
         let user = session.me().await?;
         Ok::<_, Error>((session, user))
     })
@@ -1337,6 +1371,52 @@ impl Render for Login {
                         .footer(back_and("send-reset", "Send link", self.busy, true, cx))
                         .into_any_element(),
                 ),
+
+                Stage::Untrusted {
+                    client,
+                    certificate,
+                } => {
+                    let server = self::host(client.server()).to_owned();
+                    (
+                        Some("Untrusted certificate".into()),
+                        None,
+                        v_form()
+                            .child(field().child(div().child(format!(
+                                "{server}'s certificate isn't one this system trusts: {}.",
+                                certificate.reason
+                            ))))
+                            .child(
+                                field().label("Its SHA-256 fingerprint").child(
+                                    div()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_sm()
+                                        .child(certificate.fingerprint.to_string()),
+                                ),
+                            )
+                            .child(field().child(div().text_sm().text_color(muted).child(
+                                "Trust it only if you know it's the server's.",
+                            )))
+                            .footer(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(Button::new("back").ghost().label("Back").on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.change_server(window, cx)
+                                        }),
+                                    ))
+                                    .child(
+                                        Button::new("trust")
+                                            .danger()
+                                            .label("Trust this certificate")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.trust_certificate(window, cx)
+                                            })),
+                                    ),
+                            )
+                            .into_any_element(),
+                    )
+                }
 
                 Stage::ResetSent { email } => (
                     Some("Check your email".into()),

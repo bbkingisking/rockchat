@@ -17,6 +17,9 @@
 //!   arrived, not its content. With RC_WRITE=1 too: instead of waiting, it
 //!   subscribes to your note-to-self DM and sends, edits and deletes a message
 //!   there over REST, to show each change arriving over the websocket.
+//! - RC_TRUST: the SHA-256 fingerprint of a certificate to trust although the
+//!   system doesn't (e.g. a self-signed one). If the server's certificate is
+//!   refused, the probe prints its fingerprint and why, and stops.
 //!
 //! The password and tokens are never printed.
 
@@ -33,6 +36,7 @@ use rocketchat_api::markup;
 use rocketchat_api::message::{self, Message};
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
+use rocketchat_api::tls::Fingerprint;
 use rocketchat_api::user::UserStatus;
 use rocketchat_api::{Client, Error, Events, Realtime, Session};
 
@@ -43,7 +47,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(url) => url,
         Err(_) => prompt("Server URL")?,
     };
-    let client = Client::new(server)?;
+    let trusted = std::env::var("RC_TRUST")
+        .ok()
+        .map(|text| Fingerprint::parse(&text).ok_or("RC_TRUST isn't a SHA-256 fingerprint"))
+        .transpose()?;
+    let client = Client::trusting(server, trusted)?;
+    match client.server_info().await {
+        Ok(info) => println!("GET /api/info → Rocket.Chat {}", info.version),
+        Err(error) => {
+            println!("GET /api/info → {}", describe(&error));
+            if let Some(certificate) = client.untrusted_certificate() {
+                println!(
+                    "The server's certificate isn't trusted: {}.\n\
+                     Its SHA-256 fingerprint: {}\n\
+                     To trust it anyway, check that's the server's, then set RC_TRUST to it.",
+                    certificate.reason, certificate.fingerprint
+                );
+            }
+            return Ok(());
+        }
+    }
 
     // A personal access token if there is one; otherwise a temporary password login.
     let (session, temporary) = match (std::env::var("RC_USER"), std::env::var("RC_PAT")) {

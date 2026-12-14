@@ -5,6 +5,7 @@
 //!
 //! Keeping them separate means an authenticated call without credentials can't compile.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -33,6 +34,7 @@ use crate::server::{
     LoginOptions, PasswordPolicy, PasswordPolicyResponse, PublicSetting, PublicSettingsResponse,
     ServerInfo,
 };
+use crate::tls::{Fingerprint, Tls, UntrustedCertificate};
 use crate::user::{Presence, PresenceResponse, User, UserStatus};
 
 /// A connection to one Rocket.Chat server.
@@ -49,13 +51,29 @@ pub struct Client {
     files: reqwest::Client,
     /// e.g. `https://chat.example.com`, without a trailing slash.
     server: String,
+    /// The TLS both connections use, and the certificate last refused.
+    tls: Arc<Tls>,
 }
 
 impl Client {
-    /// `server` is the base URL, e.g. `https://chat.example.com`.
+    /// `server` is the base URL, e.g. `https://chat.example.com`. Its
+    /// certificate must be one the system trusts.
     pub fn new(server: impl Into<String>) -> Result<Self, Error> {
+        Self::trusting(server, None)
+    }
+
+    /// Like [`Client::new`], but the server may also present the certificate
+    /// with fingerprint `trusted`, even one the system doesn't trust (e.g.
+    /// self-signed): that one only, as the user agreed to when shown it (see
+    /// [`Client::untrusted_certificate`]).
+    pub fn trusting(
+        server: impl Into<String>,
+        trusted: Option<Fingerprint>,
+    ) -> Result<Self, Error> {
+        let tls = Arc::new(Tls::new(trusted)?);
         let builder = || {
             reqwest::Client::builder()
+                .use_preconfigured_tls(tls.rest.clone())
                 // A stable User-Agent matters: the server trusts a device for a while after
                 // a 2FA check, recognizing it partly by this header.
                 .user_agent(concat!("rocketchat-api/", env!("CARGO_PKG_VERSION")))
@@ -69,7 +87,20 @@ impl Client {
             http,
             files,
             server,
+            tls,
         })
+    }
+
+    /// The server's certificate, if the last connection failed because the
+    /// system doesn't trust it (and it isn't the one trusted): to show the
+    /// user, who may choose to trust it (see [`Client::trusting`]).
+    pub fn untrusted_certificate(&self) -> Option<UntrustedCertificate> {
+        self.tls.rejected.lock().ok()?.clone()
+    }
+
+    /// The websocket's TLS, the same checks as REST's.
+    pub(crate) fn websocket_tls(&self) -> Arc<rustls::ClientConfig> {
+        self.tls.websocket.clone()
     }
 
     /// Logs in. With 2FA, the first attempt fails with an [`ApiError`] whose

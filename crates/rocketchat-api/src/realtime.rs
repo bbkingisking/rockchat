@@ -29,7 +29,6 @@ use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper_util::client::proxy::matcher::{Intercept, Matcher};
-use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -156,6 +155,7 @@ impl Realtime {
         let server = Server {
             url: websocket_url(session.client().server()),
             token: session.credentials().auth_token.clone(),
+            tls: session.client().websocket_tls(),
         };
         let (socket, user_id) = server.open().await?;
 
@@ -260,6 +260,8 @@ fn room_streams(room_id: &str) -> [Stream; 2] {
 struct Server {
     url: String,
     token: String,
+    /// The same checks as REST's (see `tls`).
+    tls: Arc<rustls::ClientConfig>,
 }
 
 impl Server {
@@ -272,7 +274,7 @@ impl Server {
                 &self.url,
                 stream,
                 None,
-                Some(tls_connector()?),
+                Some(Connector::Rustls(self.tls.clone())),
             )
             .await?;
             let user_id = self.greet(&mut socket).await?;
@@ -439,17 +441,6 @@ fn tunnel_opened(head: &str) -> Result<(), String> {
 
 fn io_error(error: std::io::Error) -> Error {
     Error::WebSocket(error.into())
-}
-
-/// TLS checked against the operating system's certificates, as reqwest does.
-fn tls_connector() -> Result<Connector, Error> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .and_then(|builder| builder.with_platform_verifier())
-        .map_err(|error| Error::Protocol(format!("TLS setup failed: {error}")))?
-        .with_no_client_auth();
-    Ok(Connector::Rustls(Arc::new(config)))
 }
 
 /// Why a connection ended.

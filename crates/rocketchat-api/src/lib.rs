@@ -18,6 +18,7 @@ pub mod realtime;
 pub mod room;
 pub mod server;
 mod timestamp;
+pub mod tls;
 pub mod user;
 
 // The names most callers need, reachable as `rocketchat_api::Client` etc.
