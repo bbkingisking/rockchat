@@ -28,7 +28,7 @@
     - name: "2FA at login: code by email"
       where: login, users.2fa.sendEmailCode
       status: done
-    - name: Stays logged in across launches
+    - name: Persistent sessions
       where: me, DDP login resume
       status: done
     - name: Log out
@@ -50,39 +50,39 @@
       # Logged out, the login card checks the invite first. Making invites:
       # not yet
       status: done
-    - name: Several servers side by side, a tab each
+    - name: Multiple servers/sessions
       where: "shell: server tab bar, \"Add server\""
-      status: todo
-    - name: rocketchat:// deep links (open a server, room, auth callback)
+      status: never
+      # The official app runs every server at once, each a full web client.
+      # rockchat stays lean: one server at a time; logging out and in
+      # switches. A second copy with its own XDG folders also works.
+    - name: rocketchat:// deep links
       where: "shell: deepLinks"
       # Room and invite links, and a link's server on the login screen;
       # logins handed back come with SSO.
       # Linux: only through the RPM's .desktop entry, not a plain binary
       status: done
-    - name: Notice when the server's version is unsupported
-      where: "shell: SupportedVersionDialog; info.supportedVersions"
-      # Rocket.Chat's own cut-off for its apps (it blocks the server); the
-      # server still works, so rockchat doesn't block, and the warnings are
-      # for admins, who see them in the web client
-      status: never
-    - name: Notice when the server is older than rockchat supports
+    - name: Pin a minimum supported server version
       where: api/info version, against a minimum found by testing
+      # Not Rocket.Chat's own cut-off (info.supportedVersions), which blocks
+      # the server in its apps: the server still works, and its warnings are
+      # for admins, who see them in the web client. rockchat never blocks.
       status: todo
       official: todo
-    - name: Trusting the system's certificate authorities (a company's own CA)
+    - name: Use the system's trusted CAs
       where: "shell: systemCertificates"
       # REST and the websocket both ask the OS (rustls-platform-verifier)
       status: done
-    - name: Trust an untrusted server certificate (self-signed), remembered per host
+    - name: Manually trust a server's certificate
       where: "shell: navigation, trustedCertificates"
       status: done
       # The server card says why the certificate failed and shows its SHA-256
       # fingerprint; trusting pins that one certificate for that server, in
       # trusted-certificates.yaml. REST and the websocket both accept it.
-    - name: Client certificates (mutual TLS), picked from the system's
+    - name: Client certificates (mutual TLS)
       where: "shell: select-client-certificate"
       status: todo
-    - name: The realtime websocket through the system's proxy
+    - name: HTTP proxy support
       where: "shell: Chromium's proxy settings"
       # As REST does (HTTPS_PROXY, NO_PROXY, ..., then macOS's settings),
       # through a CONNECT tunnel; http:// proxies only

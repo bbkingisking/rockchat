@@ -49,7 +49,10 @@ tr.category th {
 }
 
 td { padding: 7px 10px; border-bottom: 1px solid var(--rule); }
-tbody tr:hover td.feature { color: #fff; }
+/* Hovering lights the whole row: a wash behind the feature's cells, and
+   the status cells a touch brighter. */
+tbody tr:not(.category):hover td:not(.status) { background: #23262d; }
+tbody tr:not(.category):hover td.status { filter: brightness(1.25); }
 
 td.status { text-align: center; font: 500 11px var(--mono); border-left: 2px solid var(--bg); }
 /* The official client's column stands apart from rockchat's. */
