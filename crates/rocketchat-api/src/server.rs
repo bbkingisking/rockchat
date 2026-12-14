@@ -7,8 +7,26 @@ use serde_json::Value;
 /// Ruqola uses it to read the server version.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ServerInfo {
-    /// e.g. "7.10.0".
+    /// e.g. "7.10.0"; some servers send only "8.9".
     pub version: String,
+}
+
+impl ServerInfo {
+    /// Whether the server is `major.minor` or newer. A version that can't be
+    /// read counts as new enough: better to try than to warn for nothing.
+    pub fn is_at_least(&self, major: u32, minor: u32) -> bool {
+        version_numbers(&self.version).is_none_or(|(m, n)| (m, n) >= (major, minor))
+    }
+}
+
+/// The first two numbers of a version like "8.9.2" (or "8.9"), if it has them.
+fn version_numbers(version: &str) -> Option<(u32, u32)> {
+    let mut numbers = version.trim().split('.').map(|part| {
+        // "0-rc.1", "0 (dummy)": the digits it starts with.
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    });
+    Some((numbers.next()??, numbers.next().flatten().unwrap_or(0)))
 }
 
 /// One of the settings anyone may read, from [`crate::Client::public_settings`].
@@ -110,18 +128,9 @@ impl LoginOptions {
     pub fn single_sign_on_reaches_apps(&self, version: &str) -> bool {
         match self.oauth_modern_flow {
             Some(on) => on,
-            None => major_version(version) >= 9,
+            None => version_numbers(version).is_some_and(|(major, _)| major >= 9),
         }
     }
-}
-
-/// The first number of a version like "8.9.2"; 0 if there's none.
-fn major_version(version: &str) -> u32 {
-    version
-        .split('.')
-        .next()
-        .and_then(|major| major.trim().parse().ok())
-        .unwrap_or(0)
 }
 
 /// A single sign-on service a server offers on its login page (GitHub,
@@ -394,6 +403,23 @@ mod tests {
         assert!(with(None).single_sign_on_reaches_apps("9.0"));
         assert!(with(None).single_sign_on_reaches_apps("10.1.0"));
         assert!(!with(None).single_sign_on_reaches_apps("nonsense"));
+    }
+
+    #[test]
+    fn server_versions() {
+        let info = |version: &str| ServerInfo {
+            version: version.into(),
+        };
+        assert!(info("8.9.2").is_at_least(8, 7));
+        assert!(info("8.7").is_at_least(8, 7));
+        assert!(info("10.0.0").is_at_least(8, 7));
+        assert!(info("9.0.0-rc.1").is_at_least(8, 7));
+        assert!(!info("8.0.1").is_at_least(8, 7));
+        assert!(!info("7.10.0 (dummy)").is_at_least(8, 7));
+        assert!(!info("8").is_at_least(8, 7));
+        // Unreadable: not warned about.
+        assert!(info("").is_at_least(8, 7));
+        assert!(info("develop").is_at_least(8, 7));
     }
 
     #[test]

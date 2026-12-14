@@ -112,8 +112,11 @@ fn with_auth(
     f(&mut world)
 }
 
+/// The version, as `DUMMY_VERSION` says (e.g. `8.0.1`, to look older than
+/// rockchat is made for); 8.9.0 by default.
 async fn info() -> Response {
-    ok(json!({ "version": "8.9.0 (dummy)" }))
+    let version = std::env::var("DUMMY_VERSION").unwrap_or_else(|_| "8.9.0".into());
+    ok(json!({ "version": format!("{version} (dummy)") }))
 }
 
 async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>) -> Response {

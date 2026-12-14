@@ -19,13 +19,14 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{
     Input, InputContentType, InputEvent, InputState, OtpEvent, OtpInput, OtpState,
 };
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable as _};
+use gpui_kit::component::{ActiveTheme, Disableable as _, Sizable as _};
 use gpui_kit::*;
 use rocketchat_api::auth::{Credentials, LoginRequest, SignUpRequest};
 use rocketchat_api::error::{ApiError, ApiErrorKind};
@@ -123,6 +124,11 @@ pub fn single_sign_on_done(server: &LinkServer, credentials: Credentials, cx: &m
         .unwrap_or(false)
 }
 
+/// The oldest Rocket.Chat rockchat is made for, as (major, minor): where
+/// single sign-on can first reach apps. Older servers get a warning on the
+/// login card, nothing more: most things may well work.
+const MINIMUM_SERVER: (u32, u32) = (8, 7);
+
 /// Where the user is in the login flow.
 enum Stage {
     /// On launch: checking whether a saved session still works. `quietly`
@@ -170,6 +176,8 @@ struct Chosen {
     /// `LoginOptions::single_sign_on_reaches_apps`).
     services: Vec<LoginService>,
     single_sign_on: bool,
+    /// Its version, when older than [`MINIMUM_SERVER`].
+    too_old: Option<String>,
 }
 
 /// What the login card says about an invite link waiting for it.
@@ -213,6 +221,9 @@ pub struct Login {
     /// An invite link waiting for a login on the chosen server (see
     /// `links`), as the server judged it: still good, or not.
     invite: Option<InviteNote>,
+    /// The warning about an old server, waved away: not shown again until
+    /// another server is chosen.
+    old_server_dismissed: bool,
     /// The request in flight. Kept because dropping a `Task` cancels it.
     _request: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -366,6 +377,7 @@ impl Login {
             error: None,
             busy: false,
             invite: None,
+            old_server_dismissed: false,
             _request: None,
             _subscriptions,
         }
@@ -531,19 +543,27 @@ impl Login {
                     Vec::new()
                 });
                 let single_sign_on = options.single_sign_on_reaches_apps(&info.version);
+                let (major, minor) = MINIMUM_SERVER;
+                let too_old = (!info.is_at_least(major, minor)).then(|| info.version.clone());
                 // A waiting invite: still good? Unsure (the check failed):
                 // logging in will tell.
                 let invite = match invite {
                     Some(token) => Some(api.check_invite(&token).await.unwrap_or(true)),
                     None => None,
                 };
-                Ok::<_, rocketchat_api::Error>((options, services, single_sign_on, invite))
+                Ok::<_, rocketchat_api::Error>((options, services, single_sign_on, too_old, invite))
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((options, services, single_sign_on, invite)) => {
+                    Ok((options, services, single_sign_on, too_old, invite)) => {
+                        if let Some(version) = &too_old {
+                            log::debug!(
+                                "login: {url} runs {version}, older than rockchat is made for"
+                            );
+                        }
+                        this.old_server_dismissed = false;
                         log::debug!("login: {url} lets people in like so: {options:?}");
                         if !services.is_empty() {
                             log::debug!(
@@ -565,6 +585,7 @@ impl Login {
                             options,
                             services,
                             single_sign_on,
+                            too_old,
                         });
                         this.show_form(window, cx);
                         // For trying things out unattended (the sandbox, a
@@ -1478,14 +1499,38 @@ impl Render for Login {
                         };
                         div().text_sm().text_color(color).child(text)
                     });
+                    // An old server: said once, and waved away with ×.
+                    let too_old = self
+                        .chosen
+                        .as_ref()
+                        .and_then(|chosen| chosen.too_old.clone())
+                        .filter(|_| !self.old_server_dismissed)
+                        .map(|version| {
+                            let (major, minor) = MINIMUM_SERVER;
+                            Alert::warning(
+                                "old-server",
+                                format!(
+                                    "Rocket.Chat {version}: rockchat is made for {major}.{minor} \
+                                     and newer, so some things may not work."
+                                ),
+                            )
+                            .small()
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                log::debug!("login: old-server warning dismissed");
+                                this.old_server_dismissed = true;
+                                cx.notify();
+                            }))
+                        });
                     (
                         Some("Log in".into()),
                         Some(
                             div()
+                                .w_full()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
                                 .child(on_server("to", cx))
+                                .children(too_old)
                                 .children(invite)
                                 .into_any_element(),
                         ),
@@ -1814,6 +1859,7 @@ impl Render for Login {
             .shadow_xl()
             .children(heading.map(|heading| {
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap_1()

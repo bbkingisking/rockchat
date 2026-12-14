@@ -80,7 +80,9 @@
       # Not Rocket.Chat's own cut-off (info.supportedVersions), which blocks
       # the server in its apps: the server still works, and its warnings are
       # for admins, who see them in the web client. rockchat never blocks.
-      status: todo
+      # 8.7, where single sign-on first reaches apps. Older servers get a
+      # warning on the login card, dismissible; logging in still works
+      status: done
       official: todo
     - name: Use the system's trusted CAs
       where: "shell: systemCertificates"

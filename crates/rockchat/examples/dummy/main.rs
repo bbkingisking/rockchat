@@ -60,6 +60,9 @@ async fn main() {
             "  single sign-on: the old flow ({mode}), which can't reach the app (DUMMY_SSO)"
         ),
     }
+    if let Ok(version) = std::env::var("DUMMY_VERSION") {
+        println!("  pretends to be Rocket.Chat {version} (DUMMY_VERSION)");
+    }
     if world::password_rules() {
         println!("  new passwords follow 8.0's default rules (DUMMY_PASSWORD_RULES=1)");
     }
