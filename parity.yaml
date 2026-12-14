@@ -69,9 +69,25 @@
       where: api/info version, against a minimum found by testing
       status: todo
       official: todo
-    - name: Client certificates, the system's CA store, NTLM proxy login
-      where: "shell: settings"
+    - name: Trusting the system's certificate authorities (a company's own CA)
+      where: "shell: systemCertificates"
+      # REST and the websocket both ask the OS (rustls-platform-verifier)
+      status: done
+    - name: Trust an untrusted server certificate (self-signed), remembered per host
+      where: "shell: navigation, trustedCertificates"
       status: todo
+    - name: Client certificates (mutual TLS), picked from the system's
+      where: "shell: select-client-certificate"
+      status: todo
+    - name: The realtime websocket through the system's proxy
+      where: "shell: Chromium's proxy settings"
+      # REST already uses it (reqwest's system-proxy); the websocket connects
+      # directly
+      status: todo
+    - name: NTLM proxy login
+      where: "shell: Chromium"
+      # Windows networks' scheme, and rockchat has no Windows build
+      status: never
 
 - category: My account
   features:
