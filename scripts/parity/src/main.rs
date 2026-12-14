@@ -27,13 +27,8 @@ struct Category {
 #[serde(deny_unknown_fields)]
 struct Feature {
     name: String,
-    /// Where it lives in the official client; for us, not shown.
-    #[serde(default, rename = "where")]
-    _where: Option<String>,
-    /// For both platforms; `linux`/`macos` override it.
-    status: Option<Status>,
-    linux: Option<Status>,
-    macos: Option<Status>,
+    /// Whether rockchat has it, on every platform it runs on.
+    status: Status,
     /// Whether the official client has it: yes when left out, as it has
     /// nearly everything; no for rockchat's own features.
     official: Option<Status>,
@@ -41,10 +36,10 @@ struct Feature {
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 enum Status {
-    #[serde(rename = "done")]
-    Done,
-    #[serde(rename = "todo")]
-    Todo,
+    #[serde(rename = "yes")]
+    Yes,
+    #[serde(rename = "no")]
+    No,
     /// Not planned: out of scope.
     #[serde(rename = "never")]
     Never,
@@ -54,8 +49,8 @@ impl Status {
     /// The cell's class (page.css) and its text.
     fn cell(self) -> (&'static str, &'static str) {
         match self {
-            Status::Done => ("done", "Yes"),
-            Status::Todo => ("todo", "No"),
+            Status::Yes => ("yes", "Yes"),
+            Status::No => ("no", "No"),
             Status::Never => ("never", "Not planned"),
         }
     }
@@ -97,25 +92,15 @@ fn page(categories: &[Category]) -> Result<String, String> {
     for category in categories {
         write!(
             rows,
-            "<tbody><tr class=\"category\"><th colspan=\"4\">{}</th></tr>",
+            "<tbody><tr class=\"category\"><th colspan=\"3\">{}</th></tr>",
             escape(&category.category)
         )
         .unwrap();
         for feature in &category.features {
-            let status = |own: Option<Status>, platform: &str| {
-                own.or(feature.status).ok_or_else(|| {
-                    format!(
-                        "\"{}\" ({}) has no status for {platform}",
-                        feature.name, category.category
-                    )
-                })
-            };
-            let linux = status(feature.linux, "Linux")?;
-            let macos = status(feature.macos, "macOS")?;
-            let official = feature.official.unwrap_or(Status::Done);
+            let official = feature.official.unwrap_or(Status::Yes);
             if official == Status::Never {
                 return Err(format!(
-                    "\"{}\" ({}): official can only be done or todo",
+                    "\"{}\" ({}): official can only be yes or no",
                     feature.name, category.category
                 ));
             }
@@ -125,10 +110,8 @@ fn page(categories: &[Category]) -> Result<String, String> {
                 escape(&feature.name)
             )
             .unwrap();
-            for platform in [linux, macos] {
-                let (class, text) = platform.cell();
-                write!(rows, "<td class=\"status {class}\">{text}</td>").unwrap();
-            }
+            let (class, text) = feature.status.cell();
+            write!(rows, "<td class=\"status {class}\">{text}</td>").unwrap();
             let (class, text) = official.cell();
             write!(rows, "<td class=\"status official {class}\">{text}</td>").unwrap();
             rows.push_str("</tr>");
@@ -153,8 +136,7 @@ fn page(categories: &[Category]) -> Result<String, String> {
 <p class="lede">rockchat vs the official Rocket.Chat client · {count} features</p>
 <table>
 <thead>
-<tr class="who"><th class="feature" rowspan="2">Feature</th><th class="group" colspan="2">rockchat</th><th class="group official" rowspan="2">Official</th></tr>
-<tr class="platforms"><th class="platform">Linux</th><th class="platform">macOS</th></tr>
+<tr><th class="feature">Feature</th><th class="who">rockchat</th><th class="who official">Official</th></tr>
 </thead>
 {rows}
 </table>

@@ -5,766 +5,575 @@
 # CI turns this into a web page (scripts/parity/) when it changes on main.
 #
 # Each feature:
-#   name:   what it is
-#   where:  where it lives in the official client, then the endpoint or
-#           stream; optional, not shown on the page
-#   status: done | todo | never (not planned)
-#           rockchat's, for both platforms; when they differ, give linux:
-#           and macos: instead (either one overrides status:)
-#           Features of the paid Enterprise edition are never: the server
-#           only offers them with a license (the license modules in
-#           references/rocketchat-server/packages/core-typings/src/license/).
-#   official: done | todo, whether the official client has it; done when
-#           left out, so only rockchat's own features need it (todo)
+#   name:     what it is
+#   status:   yes | no | never: whether rockchat has it, on every platform it
+#             runs on; never is not planned. Features of the paid Enterprise
+#             edition are never: the server only offers them with a license
+#             (the license modules in
+#             references/rocketchat-server/packages/core-typings/src/license/).
+#   official: yes | no, whether the official client has it; yes when left
+#             out, so only features it lacks need it
+#   Comments (#) under a feature say how or why; not shown on the page.
 
 - category: Signing in
   features:
     - name: Username/email and password
-      where: login
-      status: done
+      status: yes
     - name: "2FA at login: authenticator code"
-      where: login + totp
-      status: done
+      status: yes
     - name: "2FA at login: code by email"
-      where: login, users.2fa.sendEmailCode
-      status: done
+      status: yes
     - name: Persistent sessions
-      where: me, DDP login resume
-      status: done
+      status: yes
     - name: Log out
-      where: user menu; logout
-      status: done
+      status: yes
     - name: "SSO: OAuth"
-      where: login page; settings.oauth; /oauth/<service>?loginClient=desktop
       # In the system browser; the server's page hands the login back as a
       # rocketchat://auth link, taken only while the login card waits for
       # one. Needs the server-side OAuth flow: 8.7+ with
       # Accounts_OAuth_Use_Modern_Flow on, or 9.0+. Older servers: the card
       # says why not. Linux: through the RPM's .desktop entry, as deep links
-      status: done
+      status: yes
     - name: "SSO: SAML"
-      where: SAML; rocketchat://auth?type=saml
       # Licence-only (saml-enterprise) on current servers
       status: never
     - name: "SSO: CAS"
-      where: CAS
       # No way for its login to reach an app, only the web client
       status: never
     - name: Sign up
-      where: users.register; Accounts_RegistrationForm; pw.getPolicy
       # Not through the admin's secret link: 8.0 refuses secretURL over REST
-      status: done
+      status: yes
     - name: Forgot password
-      where: users.forgotPassword
-      status: done
+      status: yes
     - name: Invite links (/invite/…)
-      where: useInviteToken
       # Opened as deep links (rocketchat://invite, go.rocket.chat/invite).
       # Logged out, the login card checks the invite first. Making invites:
       # not yet
-      status: done
+      status: yes
     - name: Multiple servers/sessions
-      where: "shell: server tab bar, \"Add server\""
       status: never
       # The official app runs every server at once, each a full web client.
       # rockchat stays lean: one server at a time; logging out and in
       # switches. A second copy with its own XDG folders also works.
     - name: rocketchat:// deep links
-      where: "shell: deepLinks"
       # Room and invite links, a link's server on the login screen, and
       # logins handed back by single sign-on.
       # Linux: only through the RPM's .desktop entry, not a plain binary
-      status: done
+      status: yes
     - name: Pin a minimum supported server version
-      where: api/info version, against a minimum found by testing
       # Not Rocket.Chat's own cut-off (info.supportedVersions), which blocks
       # the server in its apps: the server still works, and its warnings are
       # for admins, who see them in the web client. rockchat never blocks.
       # 8.7, where single sign-on first reaches apps. Older servers get a
-      # warning on the login card, dismissible; logging in still works
-      status: done
-      official: todo
+      # warning on the login card, dismissible; logging in still works.
+      # The official apps have theirs: minimumClientVersions and the cut-off
+      status: yes
     - name: Use the system's trusted CAs
-      where: "shell: systemCertificates"
       # REST and the websocket both ask the OS (rustls-platform-verifier)
-      status: done
+      status: yes
     - name: Manually trust a server's certificate
-      where: "shell: navigation, trustedCertificates"
-      status: done
+      status: yes
       # The server card says why the certificate failed and shows its SHA-256
       # fingerprint; trusting pins that one certificate for that server, in
       # trusted-certificates.yaml. REST and the websocket both accept it.
     - name: Client certificates (mutual TLS)
-      where: "shell: select-client-certificate"
-      status: todo
+      status: no
     - name: HTTP proxy support
-      where: "shell: Chromium's proxy settings"
       # As REST does (HTTPS_PROXY, NO_PROXY, ..., then macOS's settings),
       # through a CONNECT tunnel; http:// proxies only
-      status: done
+      status: yes
     - name: NTLM proxy login
-      where: "shell: Chromium"
       # Windows networks' scheme, and rockchat has no Windows build
       status: never
 
 - category: My account
   features:
     - name: "Profile: name, username, email, bio, nickname, password"
-      where: Account → Profile; users.updateOwnBasicInfo
-      status: todo
+      status: no
     - name: Change avatar (upload, URL, reset)
-      where: Account → Profile; users.setAvatar
-      status: todo
+      status: no
     - name: Turn 2FA on/off, backup codes
-      where: Account → Security; users.enableTotp, users.2fa.*
-      status: todo
+      status: no
     - name: End-to-end encryption password, reset key
-      where: Account → Security; e2e.*, users.resetE2EKey
-      status: todo
+      status: no
     - name: Personal access tokens
-      where: Account → Tokens; users.generatePersonalAccessToken
-      status: todo
+      status: no
     - name: "My devices: see and log out other sessions"
-      where: Account → Manage devices; sessions/*
       status: never
     - name: Download / export my data
-      where: Preferences → My data; users.requestDataDownload
-      status: todo
+      status: no
     - name: Delete my account
-      where: Account → Profile; users.deleteOwnAccount
-      status: todo
+      status: no
 
 - category: Preferences
   features:
     - name: Light / dark theme, following the system
-      where: Accessibility and appearance
-      status: done
+      status: yes
     - name: High-contrast theme
-      where: Accessibility and appearance
       status: never
     - name: Text size
-      where: Accessibility and appearance
-      status: done
+      status: yes
     - name: Reduce motion
-      where: Accessibility and appearance
-      status: done
+      status: yes
     - name: Mentions shown by name or by @username
-      where: Accessibility and appearance
-      status: todo
+      status: no
     - name: Language
-      where: Preferences → Localization
-      status: todo
+      status: no
     - name: 12/24-hour time
-      where: Preferences → Messages
-      status: todo
+      status: no
     - name: Enter sends vs Ctrl/Cmd+Enter sends
-      where: Preferences → Messages
-      status: todo
+      status: no
     - name: Hide avatars / usernames / roles
-      where: Preferences → Messages
-      status: todo
+      status: no
     - name: Don't load pictures by themselves; collapse media
-      where: Preferences → Messages
-      status: todo
+      status: no
     - name: Emoji on/off; turn :) into 🙂
-      where: Preferences → Messages
       status: never
     - name: "Thread replies in the room: always / never; \"also send to room\" default"
-      where: Preferences → Messages
-      status: todo
+      status: no
     - name: Highlight words (notify on them like a mention)
-      where: Preferences → Highlights
-      status: todo
+      status: no
     - name: Away by itself when idle, after how long
-      where: Preferences → User presence
-      status: todo
+      status: no
     - name: Desktop / push / email notification defaults
-      where: Preferences → Notifications
-      status: todo
+      status: no
     - name: Notified of reactions to your messages
-      where: Preferences → Notifications
-      status: todo
+      status: no
     - name: "Sounds: on/off, which, volume, silent in the open room"
-      where: Preferences → Sound; custom-sounds.list
-      status: todo
+      status: no
     - name: Server-synced preferences
-      where: users.getPreferences, users.setPreferences
       status: never
     - name: Portable settings
-      status: done
-      official: todo
+      status: yes
+      official: no
 
 - category: Status and presence
   features:
     - name: Set online / away / busy / invisible
-      where: user menu; users.setStatus
-      status: done
+      status: yes
     - name: Others' presence, live
-      where: users.presence, stream user-status
-      status: done
+      status: yes
     - name: Custom status message, cleared after a set time
-      where: user menu → Custom status
-      status: todo
+      status: no
     - name: Server-defined custom statuses
-      where: custom-user-status.list
-      status: todo
+      status: no
     - name: Hide your status from chosen people
-      where: user menu
-      status: todo
+      status: no
     - name: "Typing indicator: seeing and sending (\"Ann is typing\")"
-      where: composer; stream notify-room user-activity
-      status: todo
+      status: no
     - name: "\"Recording audio / uploading\" activity"
-      where: same stream
-      status: todo
+      status: no
 
 - category: Sidebar
   features:
     - name: Rooms by activity, kept live
-      where: subscriptions.get, rooms.get, stream notify-user
-      status: done
+      status: yes
     - name: Unread markers
-      where: sidebar
-      status: done
+      status: yes
     - name: Unread mention / thread counts, badge colors
-      where: sidebar badges
-      status: todo
+      status: no
     - name: "\"More unread above/below\" when scrolled"
-      where: sidebar (offscreen unreads)
-      status: todo
+      status: no
     - name: Group by kind
-      where: display options
-      status: done
+      status: yes
     - name: Group by unread, by favorites
-      where: display options
-      status: todo
+      status: no
     - name: Sort by name
-      where: display options
       status: never
     - name: Condensed / medium / extended rows, avatars on/off
-      where: display options
       status: never
     - name: Your own categories, rooms moved between them
-      where: sidebar categories
       status: never
     - name: Favorites
-      where: room menu; rooms.favorite
-      status: todo
+      status: no
     - name: Hide a room
-      where: room menu; rooms.hide
-      status: todo
+      status: no
     - name: Mark read
-      where: room menu; subscriptions.read
-      status: done
+      status: yes
     - name: Mark unread
-      where: room menu; subscriptions.unread
-      status: todo
+      status: no
     - name: Leave a room
-      where: room menu; rooms.leave
-      status: todo
+      status: no
     - name: "Drafts panel: rooms with unsent text"
-      where: sidebar → Drafts; rooms.saveDraft
       status: never
     - name: Unsent text stays in the composer when you switch rooms
-      where: composer
-      status: todo
+      status: no
     - name: "Inbox: mentions and followed threads in one list"
-      where: sidebar → Inbox
       status: never
     - name: Teams panel
-      where: sidebar → Teams
-      status: todo
+      status: no
     - name: Name and avatar overrides
-      status: done
-      official: todo
+      status: yes
+      official: no
 
 - category: Creating and finding
   features:
     - name: Find rooms, and the server's channels and people, from one box (Cmd/Ctrl+K, :)
-      where: navbar search
-      status: done
+      status: yes
     - name: Search messages across all rooms
-      where: navbar search
-      status: todo
+      status: no
     - name: "Directory: channels"
-      where: Directory; directory
-      status: done
+      status: yes
     - name: "Directory: people"
-      where: Directory; directory
-      status: done
+      status: yes
     - name: "Directory: teams"
-      where: Directory; directory
-      status: todo
+      status: no
     - name: Preview a channel before joining
-      where: channels.history
-      status: done
+      status: yes
     - name: Join a channel
-      where: channels.join
-      status: done
+      status: yes
     - name: Join with a password
-      where: composer; channels.join joinCode
-      status: todo
+      status: no
     - name: New DM with one person
-      where: Create new; dm.create
-      status: done
+      status: yes
     - name: New group DM
-      where: Create new; dm.create usernames
-      status: todo
+      status: no
     - name: New channel / private group (read-only, broadcast, encrypted)
-      where: Create new; channels.create, groups.create
-      status: todo
+      status: no
     - name: New team
-      where: Create new; teams.create
-      status: todo
+      status: no
     - name: New discussion
-      where: Create new, composer +, message menu; rooms.createDiscussion
-      status: todo
+      status: no
 
 - category: Rooms
   features:
     - name: Find in the room (server search, regex)
-      where: Search messages; chat.search
-      status: done
+      status: yes
     - name: "Room info: topic, description, announcement"
-      where: Room info; rooms.info
-      status: todo
+      status: no
     - name: Announcement banner above the messages
-      where: RoomAnnouncement
-      status: todo
+      status: no
     - name: Members, online first; add people
-      where: Members; channels.members
-      status: todo
+      status: no
     - name: Threads in the room
-      where: Threads; chat.getThreadsList
-      status: todo
+      status: no
     - name: Discussions in the room
-      where: Discussions; chat.getDiscussions
-      status: todo
+      status: no
     - name: Messages mentioning you
-      where: Mentions; chat.getMentionedMessages
-      status: todo
+      status: no
     - name: Starred messages
-      where: Starred; chat.getStarredMessages
-      status: todo
+      status: no
     - name: Pinned messages
-      where: Pinned; chat.getPinnedMessages
-      status: todo
+      status: no
     - name: Files
-      where: Files; channels.files
-      status: todo
+      status: no
     - name: "Picture gallery: step through a room's images"
-      where: ImageGallery; rooms.images
-      status: todo
+      status: no
     - name: Notification preferences for this room; mute it
-      where: Notification preferences; rooms.saveNotification
-      status: todo
+      status: no
     - name: Auto-translate this room
-      where: Auto translate; autotranslate.*
-      status: todo
+      status: no
     - name: "Edit room: name, topic, type, read-only, archive, delete"
-      where: Room info → Edit; rooms.saveRoomSettings
-      status: todo
+      status: no
     - name: Prune messages
-      where: Prune; rooms.cleanHistory
-      status: todo
+      status: no
     - name: Export messages (file or email)
-      where: Export; rooms.export
-      status: todo
+      status: no
     - name: Banned users
-      where: Banned users
-      status: todo
+      status: no
 
 - category: Messages
   features:
     - name: History, paging back
-      where: channels.history, groups.history, dm.history
-      status: done
+      status: yes
     - name: Live messages, edits, deletions
-      where: stream room-messages, notify-room
-      status: done
+      status: yes
     - name: Catching up after being offline; offline cache
-      where: chat.syncMessages
-      status: done
+      status: yes
     - name: "Formatting: bold, italic, strike, links, lists, quotes, headings"
-      where: message md
-      status: done
+      status: yes
     - name: Code blocks with colors and a copy button
-      where: message md
-      status: done
+      status: yes
     - name: Math (KaTeX)
-      where: message md
-      status: todo
+      status: no
     - name: Mentions; clicking opens the DM or room
-      where: message mentions, channels
-      status: done
+      status: yes
     - name: "User card on clicking a name: info, roles, local time, actions"
-      where: UserCard
-      status: todo
+      status: no
     - name: Emoji, custom emoji, animated GIFs
-      where: emoji-custom.list
-      status: done
+      status: yes
     - name: Link preview cards
-      where: message urls
-      status: done
+      status: yes
     - name: Pictures, thumbnails, a viewer
-      where: attachments
-      status: done
+      status: yes
     - name: "Files: open in the system's app, save as"
-      where: attachments
-      status: done
+      status: yes
     - name: Play audio / video in place
-      where: attachments
       status: never
     - name: PDF viewer in the app
-      where: "shell: documentViewer"
       status: never
     - name: System messages
-      where: message t
-      status: done
+      status: yes
     - name: Quotes and forwards; jump to the quoted message
-      where: message attachments
-      status: done
+      status: yes
     - name: Reactions, who reacted, all of them in a dialog
-      where: message reactions
-      status: done
+      status: yes
     - name: Thread replies, shown in the room as quotes
-      where: chat.getThreadMessages
-      status: done
+      status: yes
     - name: "Thread panel: open a thread on its own, reply there"
-      where: Reply in thread; tmid
       status: never
     - name: Discussion messages, opening a discussion
-      where: message drid
-      status: todo
+      status: no
     - name: Read receipts
-      where: chat.getMessageReadReceipts
       status: never
     - name: Jump to present
-      where: message list
-      status: done
+      status: yes
     - name: Jump to first unread, an unread line
-      where: message list
-      status: todo
+      status: no
     - name: Location messages (map)
-      where: ShareLocation
-      status: todo
+      status: no
     - name: Interactive app messages (buttons, blocks)
-      where: message blocks
       status: never
     - name: Video conference messages (join button)
-      where: message blocks
       status: never
 
 - category: Message menu
   features:
     - name: Add a reaction
-      where: chat.react
-      status: done
+      status: yes
     - name: Quote / reply
-      where: QuoteMessageAction
-      status: done
+      status: yes
     - name: Forward
-      where: ForwardMessageAction
-      status: done
+      status: yes
     - name: Copy text
-      where: useCopyAction
-      status: done
+      status: yes
     - name: Edit
-      where: chat.update
-      status: done
+      status: yes
     - name: Delete
-      where: chat.delete
-      status: done
+      status: yes
     - name: Save a file as…
-      where: attachments
-      status: done
+      status: yes
     - name: Reply in thread
-      where: ReplyInThreadMessageAction; tmid
-      status: todo
+      status: no
     - name: Reply in a DM to the sender
-      where: useReplyInDMAction
-      status: todo
+      status: no
     - name: Copy link; open a message link
-      where: usePermalinkAction; chat.getMessage
-      status: todo
+      status: no
     - name: Pin / unpin
-      where: chat.pinMessage
-      status: todo
+      status: no
     - name: Star / unstar
-      where: chat.starMessage
-      status: todo
+      status: no
     - name: Follow / unfollow (its thread)
-      where: chat.followMessage
-      status: todo
+      status: no
     - name: Mark unread from here
-      where: useMarkAsUnreadMessageAction
-      status: todo
+      status: no
     - name: Start a discussion
-      where: useNewDiscussionMessageAction
-      status: todo
+      status: no
     - name: Translate / view original
-      where: autotranslate.translateMessage
-      status: todo
+      status: no
     - name: Read receipts
-      where: useReadReceiptsDetailsAction
       status: never
     - name: Report
-      where: chat.reportMessage
-      status: todo
+      status: no
     - name: Select several messages (to export)
-      where: ComposerSelectMessages
-      status: todo
+      status: no
 
 - category: Composer
   features:
     - name: Send; shown at once, "Sending…", retry
-      where: chat.sendMessage
-      status: done
+      status: yes
     - name: Shift+Enter for a new line
-      where: MessageBox
-      status: done
+      status: yes
     - name: Formatting toolbar (bold, italic, code, link, …)
-      where: MessageBoxFormattingToolbar
-      status: todo
+      status: no
     - name: Emoji picker
-      where: MessageBox
-      status: done
+      status: yes
     - name: "Send files: button, drag and drop, paste"
-      where: useFileUploadAction; rooms.media
-      status: done
+      status: yes
     - name: "@person autocomplete"
-      where: ComposerBoxPopupUser; users.autocomplete
-      status: todo
+      status: no
     - name: "#room autocomplete"
-      where: ComposerBoxPopupRoom; rooms.autocomplete.*
-      status: todo
+      status: no
     - name: ":emoji: autocomplete"
-      where: ComposerBoxPopupEmoji
-      status: todo
+      status: no
     - name: Slash commands, with autocomplete and previews
-      where: ComposerBoxPopupSlashCommand; commands.*
-      status: todo
+      status: no
     - name: Record a voice message
-      where: useAudioMessageAction
-      status: todo
+      status: no
     - name: Record a video message
-      where: useVideoMessageAction
-      status: todo
+      status: no
     - name: Share your location
-      where: useShareLocationAction
-      status: todo
+      status: no
     - name: Insert a timestamp that shows in each reader's time zone
-      where: useTimestampAction
-      status: todo
+      status: no
     - name: Apps' composer buttons
-      where: useMessageboxAppsActionButtons
       status: never
     - name: Up arrow edits your last message
-      where: MessageBox
-      status: todo
+      status: no
     - name: "Read-only, archived, blocked rooms: composer says why"
-      where: ComposerReadOnly, ComposerArchived, ComposerBlocked
-      status: todo
+      status: no
     - name: Drafts kept on the server
-      where: rooms.saveDraft
-      status: todo
+      status: no
 
 - category: Slash commands
   features:
     - name: Action message ("*Ann waves*") (/me)
-      where: commands.run
-      status: todo
+      status: no
     - name: DM someone without opening the DM (/msg @user text)
-      where: commands.run
-      status: todo
+      status: no
     - name: "Join, leave, open a room (/join #room, /leave, /open)"
-      where: commands.run
-      status: todo
+      status: no
     - name: "Create a channel (/create #room)"
-      where: commands.run
-      status: todo
+      status: no
     - name: "Add people (/invite @user, /invite-all-to #room, /invite-all-from #room)"
-      where: commands.run
-      status: todo
+      status: no
     - name: Moderate (/kick @user, /ban @user, /mute @user, /unmute @user)
-      where: commands.run
-      status: todo
+      status: no
     - name: Archive, unarchive, hide the room (/archive, /unarchive, /hide)
-      where: commands.run
-      status: todo
+      status: no
     - name: Set the topic (/topic text)
-      where: commands.run
-      status: todo
+      status: no
     - name: Set your custom status (/status text)
-      where: commands.run
-      status: todo
+      status: no
     - name: Append an ASCII face (/shrug, /tableflip, /unflip, /lenny, /gimme)
-      where: commands.run
-      status: todo
+      status: no
     - name: List the commands (/help)
-      where: commands.run
-      status: todo
+      status: no
     - name: Whatever installed apps add (apps' commands (/jitsi, /poll, …))
-      where: commands.run
-      status: todo
+      status: no
 
 - category: User actions (user card, member list)
   features:
     - name: Open a DM
-      where: useDirectMessageAction
-      status: done
+      status: yes
     - name: Voice call them
-      where: useUserMediaCallAction
       status: never
     - name: Video call them
-      where: useVideoCallAction
       status: never
     - name: Ignore them in this room
-      where: useIgnoreUserAction; chat.ignoreUser
-      status: todo
+      status: no
     - name: Block them
-      where: useBlockUserAction; im.blockUser
-      status: todo
+      status: no
     - name: Report them
-      where: moderation.reportUser
-      status: todo
+      status: no
     - name: Add / remove from the room, ban
-      where: useAddUserAction, useRemoveUserAction, useBanUserAction
-      status: todo
+      status: no
     - name: Mute in the room
-      where: useMuteUserAction; rooms.muteUser
-      status: todo
+      status: no
     - name: Make owner / leader / moderator
-      where: useChangeOwnerAction, ...
-      status: todo
+      status: no
 
 - category: Notifications
   features:
     - name: Desktop notifications; clicking opens the room
-      where: stream notify-user notification
-      status: done
+      status: yes
     - name: Reply from the notification
-      where: "shell: notifications"
-      status: todo
+      status: no
     - name: "Unread shown on the app's icon: the Dock badge on macOS, the tray icon on Linux"
-      where: "shell: Tray icon"
-      status: done
+      status: yes
     - name: Unread count in the tray / menu bar
-      where: "shell: Tray icon unread counter, Menu bar unread count"
-      status: todo
+      status: no
     - name: "Draw attention on new messages: flash the window (Linux), bounce the Dock icon (macOS)"
-      where: "shell: Flash frame"
-      status: todo
+      status: no
     - name: Keeps running when the window closes
-      where: "shell: Minimize on close"
-      status: done
+      status: yes
     - name: Notification sounds
-      where: Preferences → Sound
-      status: todo
+      status: no
     - name: Server banners
-      where: banners
-      status: todo
+      status: no
 
 - category: Calls, encryption and other big features
   features:
     - name: "Video conferences through a provider app (Jitsi, Pexip, BigBlueButton): start, join"
-      where: "video-conference.*; shell: video call window"
       status: never
     - name: "Video conferences: ringing, a room's list of calls, built-in video (LiveKit)"
-      where: Enterprise (videoconference-enterprise, video-conference-native)
       status: never
     - name: Voice calls (VoIP), call history
-      where: media-calls.*; navbar VoIP, mediaCallHistory
       status: never
     - name: "tel: links open in Rocket.Chat"
-      where: "shell: Telephony"
       status: never
     - name: Screen sharing in calls
-      where: "shell: screenSharing"
       status: never
     - name: End-to-end encrypted rooms and files
-      where: e2e.*
-      status: todo
+      status: no
     - name: Outlook calendar sync, meeting reminders
-      where: "calendar-events.*; shell: outlookCalendar"
       status: never
     - name: Federation (Matrix) rooms
-      where: federated rooms
       status: never
     - name: "Omnichannel: an agent's inbox of livechat conversations"
-      where: livechat/*
-      status: todo
+      status: no
     - name: "Omnichannel: canned responses, contact verification, outbound messages"
-      where: Enterprise (canned-responses, contact-id-verification, outbound-messaging)
       status: never
     - name: "Marketplace: browse and install apps"
-      where: Marketplace; apps/*
-      status: todo
+      status: no
 
 - category: Administration
   features:
     - name: "Users: create, edit, deactivate, delete"
-      where: admin pages
       status: never
     - name: Roles and permissions
-      where: admin pages
       status: never
     - name: All rooms
-      where: admin pages
       status: never
     - name: Workspace settings
-      where: admin pages
       status: never
     - name: Custom emoji, sounds, user statuses, assets
-      where: admin pages
       status: never
     - name: "Integrations: webhooks, OAuth apps"
-      where: admin pages
       status: never
     - name: Moderation reports
-      where: admin pages
       status: never
     - name: Statistics, engagement dashboard
-      where: admin pages
       status: never
     - name: Imports, LDAP, email inboxes, licenses, cloud registration
-      where: admin pages
       status: never
     - name: Audit
-      where: admin pages
       status: never
 
 - category: The desktop app itself
   features:
+    - name: Native client (no web dependencies)
+      status: yes
+      official: no
+      # GPUI, drawn on the GPU: no web view, bundled (Electron) or the
+      # system's (Tauri). The official app is Electron: the web client in a
+      # bundled Chromium, which also gives it every web-client feature at once
+    - name: macOS on Apple silicon
+      status: yes
+    - name: macOS on Intel
+      status: never
+    - name: Linux on x86_64
+      status: yes
+    - name: Linux on 64-bit ARM (aarch64)
+      status: yes
+      official: no
+      # The official app's Linux builds are x64 only (electron-builder,
+      # build-release.yml)
+    - name: Windows
+      status: no
+    - name: "Linux packages: RPM and a plain binary"
+      status: yes
+    - name: "Linux packages: deb, Snap, Flatpak, AppImage"
+      status: no
     - name: Updates itself
-      status: done
+      status: yes
     - name: Choose the update channel (stable / beta)
       status: never
     - name: Spell checking, with a choice of languages
-      status: todo
+      status: no
     - name: "Downloads window: progress, history"
       status: never
     - name: Server's own logo / favicon in the window
-      status: done
+      status: yes
     - name: Your own animated logo for your server, kept on your machine
-      status: done
-      official: todo
+      status: yes
+      official: no
     - name: Settings window
-      status: done
+      status: yes
     - name: Keyboard shortcuts
-      status: done
+      status: yes
     - name: Vim keys for getting around
-      status: done
-      official: todo
+      status: yes
+      official: no
     - name: Only one copy running
-      status: done
+      status: yes
     - name: Remembers the last room
-      status: done
+      status: yes
     - name: Hide the window's menu bar / server bar
       status: never
     - name: Clear cache, reset window size
-      status: todo
+      status: no
     - name: "Debug logging (rockchat: RUST_LOG)"
-      status: done
+      status: yes
     - name: Log viewer window
-      status: todo
+      status: no
