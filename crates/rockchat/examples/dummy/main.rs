@@ -65,6 +65,10 @@ async fn main() {
         world::PASSWORD,
     );
     println!(
+        "  invite: rocketchat://invite?host=localhost:{port}&path=invite/{}&secure=no",
+        world::INVITE
+    );
+    println!(
         "  probe: RC_URL=http://localhost:{port} RC_USER={me} RC_PAT={} cargo run -p rocketchat-api --example probe",
         world::PAT
     );

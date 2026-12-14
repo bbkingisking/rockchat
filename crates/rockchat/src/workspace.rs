@@ -556,6 +556,8 @@ pub struct Workspace {
     _load_rooms: Option<Task<()>>,
     /// Starting a DM from a mention.
     _start_direct: Option<Task<()>>,
+    /// Using an invite link, before its room opens.
+    _invite: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
     _log_out: Option<Task<()>>,
 }
@@ -644,6 +646,7 @@ impl Workspace {
             _load_site_name: None,
             _load_rooms: None,
             _start_direct: None,
+            _invite: None,
             _load_presence: None,
             _log_out: None,
         };
@@ -1245,7 +1248,7 @@ impl Workspace {
         let Rooms::Loaded(rooms) = &self.rooms else {
             return false;
         };
-        let DeepLink::Room { server, room } = link else {
+        let Some(server) = link.server() else {
             return true;
         };
         let here = self.session.client().server();
@@ -1261,6 +1264,14 @@ impl Workspace {
             );
             return true;
         }
+        let room = match link {
+            DeepLink::Room { room, .. } => room,
+            DeepLink::Invite { token, .. } => {
+                self.use_invite(token.clone(), window, cx);
+                return true;
+            }
+            _ => return true,
+        };
         let (kind, name) = room_key(room);
         let found = rooms.iter().find(|entry| {
             entry.subscription.kind == kind
@@ -1480,6 +1491,39 @@ impl Workspace {
             cx,
         );
         self._start_direct = Some(task);
+    }
+
+    /// Joins the room an invite link is for (fine if already in it), then
+    /// opens it.
+    fn use_invite(&mut self, token: String, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!("links: using an invite");
+        let session = self.session.clone();
+        self._invite = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = tokio_bridge::run(async move { session.use_invite(&token).await }).await;
+            _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(room) => {
+                    log::debug!("links: the invite is for {}; opening it", room.name);
+                    let task = this.then_open(
+                        async move { Ok(room.id) },
+                        "Couldn't open the room",
+                        window,
+                        cx,
+                    );
+                    this._start_direct = Some(task);
+                }
+                Err(rocketchat_api::Error::Api(api)) if api.code() == "error-invalid-token" => {
+                    log::debug!("links: the invite is no good");
+                    window.push_notification(
+                        "That invite has expired or been used up; ask for a new one.",
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    log::warn!("links: couldn't use the invite: {error}");
+                    window.push_notification(format!("Couldn't use the invite: {error}"), cx);
+                }
+            });
+        }));
     }
 
     /// Joins a previewed channel; then it's a room like any other.

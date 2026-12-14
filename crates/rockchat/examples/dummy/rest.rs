@@ -28,6 +28,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/users.forgotPassword", post(forgot_password))
         .route("/api/v1/users.register", post(sign_up))
+        .route("/api/v1/validateInviteToken", post(validate_invite))
+        .route("/api/v1/useInviteToken", post(use_invite))
         .route("/api/v1/pw.getPolicy", get(password_policy))
         .route("/api/v1/me", get(me))
         .route("/api/v1/subscriptions.get", get(subscriptions))
@@ -708,6 +710,41 @@ async fn join_channel(
         world.subscription_changed(room_id, "inserted");
         let room = world.room(room_id).unwrap();
         ok(json!({ "channel": world.room_json(room, Dates::Iso) }))
+    })
+}
+
+/// Whether an invite can be used; no login needed. As 8.0: unknown ones
+/// are just not valid.
+async fn validate_invite(
+    State(world): State<Shared>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let token = body["token"].as_str().unwrap_or_default();
+    let valid = world.lock().unwrap().invited_room(token).is_some();
+    ok(json!({ "valid": valid }))
+}
+
+/// Joins the invite's room (fine if already in it) and returns it.
+async fn use_invite(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let token = body["token"].as_str().unwrap_or_default();
+        let Some(room) = world.invited_room(token) else {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "error-invalid-token",
+                "The invite token is invalid.",
+            );
+        };
+        let (id, name, kind) = (room.id.clone(), room.name.clone(), room.kind.code());
+        if !world.memberships.contains_key(&id) && world.join(&id) {
+            println!("invite used: joined {name}");
+            world.subscription_changed(&id, "inserted");
+        }
+        ok(json!({ "room": { "rid": id, "fname": name, "name": name, "t": kind } }))
     })
 }
 

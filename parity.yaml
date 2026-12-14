@@ -46,14 +46,17 @@
       status: done
     - name: Invite links (/invite/…)
       where: useInviteToken
-      status: todo
+      # Opened as deep links (rocketchat://invite, go.rocket.chat/invite).
+      # Logged out, the login card checks the invite first. Making invites:
+      # not yet
+      status: done
     - name: Several servers side by side, a tab each
       where: "shell: server tab bar, \"Add server\""
       status: todo
     - name: rocketchat:// deep links (open a server, room, auth callback)
       where: "shell: deepLinks"
-      # Room links, and a link's server on the login screen; invites and
-      # logins handed back come with their features (invite links, SSO).
+      # Room and invite links, and a link's server on the login screen;
+      # logins handed back come with SSO.
       # Linux: only through the RPM's .desktop entry, not a plain binary
       status: done
     - name: Notice when the server's version is unsupported

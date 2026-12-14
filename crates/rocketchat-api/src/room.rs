@@ -99,6 +99,32 @@ impl Room {
     }
 }
 
+/// The room an invite let you into (`POST /api/v1/useInviteToken`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct InvitedRoom {
+    #[serde(rename = "rid")]
+    pub id: String,
+    /// The room's name as in its address (`invite-test`).
+    pub name: String,
+    /// Its display name, when the server keeps one (`fname`).
+    #[serde(rename = "fname", default)]
+    pub display_name: Option<String>,
+    #[serde(rename = "t")]
+    pub kind: RoomKind,
+}
+
+/// The body of `POST /api/v1/useInviteToken`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct UseInviteResponse {
+    pub room: InvitedRoom,
+}
+
+/// The body of `POST /api/v1/validateInviteToken`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ValidateInviteResponse {
+    pub valid: bool,
+}
+
 /// The body of `POST /api/v1/dm.create`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct DirectRoomResponse {
@@ -235,5 +261,22 @@ mod tests {
             serde_json::from_value(json!({ "_id": "r", "t": "x", "lm": null })).unwrap();
         let stored = serde_json::to_string(&room).unwrap();
         assert_eq!(serde_json::from_str::<Room>(&stored).unwrap(), room);
+    }
+
+    #[test]
+    fn invited_room() {
+        // As 8.0 sends it.
+        let body = r#"{"room":{"rid":"6b1eb5901b7f6e531473e20d","fname":"invite-test","name":"invite-test","t":"p"},"success":true}"#;
+        let response: UseInviteResponse = serde_json::from_str(body).unwrap();
+
+        assert_eq!(
+            response.room,
+            InvitedRoom {
+                id: "6b1eb5901b7f6e531473e20d".into(),
+                name: "invite-test".into(),
+                display_name: Some("invite-test".into()),
+                kind: RoomKind::Group,
+            }
+        );
     }
 }

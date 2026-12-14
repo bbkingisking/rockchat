@@ -35,6 +35,9 @@ pub fn password_rules() -> bool {
     std::env::var("DUMMY_PASSWORD_RULES").is_ok_and(|value| value == "1")
 }
 /// A personal access token that always works, for the probe.
+/// The one invite there is, its link `/invite/dummy-invite`: see
+/// [`World::invited_room`].
+pub const INVITE: &str = "dummy-invite";
 pub const PAT: &str = "dummy-pat";
 
 pub struct User {
@@ -261,6 +264,16 @@ impl World {
     }
 
     /// Joins a public channel; `false` if there's no such channel.
+    /// The room an invite is for, if it's ours: [`INVITE`], for the first
+    /// channel we're not in.
+    pub fn invited_room(&self, token: &str) -> Option<&Room> {
+        if token != INVITE {
+            return None;
+        }
+        let (name, _) = OUTSIDE_CHANNELS.first()?;
+        self.rooms.iter().find(|room| room.name == *name)
+    }
+
     pub fn join(&mut self, room_id: &str) -> bool {
         if !self
             .room(room_id)

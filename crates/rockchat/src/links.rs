@@ -10,10 +10,11 @@
 //!   the single-instance socket (`instance`). A plain binary has no entry,
 //!   so its links go nowhere: said once at startup, nothing more.
 //!
-//! What they do: a room link opens its room, once the room list is there
-//! (until then it waits, as [`Pending`]). Links for another server than the
-//! one logged in to say so. Other kinds (invites, logins handed back) wait
-//! for their features.
+//! What they do: a room link opens its room, and an invite link joins its
+//! room and opens it, once the room list is there (until then they wait, as
+//! [`Pending`]: logged out, the login screen takes the link's server, and
+//! says about the invite). Links for another server than the one logged in
+//! to say so. Logins handed back from a browser wait for single sign-on.
 
 use gpui_kit::*;
 use rocketchat_api::link::Link;
@@ -65,8 +66,7 @@ pub fn open(text: &str, cx: &mut App) {
     };
     log::debug!("links: opening {link:?}");
     match &link {
-        Link::Room { .. } => {}
-        Link::Invite { .. } => return log::info!("links: invite links aren't supported yet"),
+        Link::Room { .. } | Link::Invite { .. } => {}
         Link::Login { .. } | Link::SamlLogin { .. } => {
             return log::info!("links: logins from the browser aren't supported yet");
         }

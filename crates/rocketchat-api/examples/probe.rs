@@ -133,6 +133,7 @@ async fn run_checks(session: &Session) {
     check_directory(session, &me.username).await;
     check_public_settings(session.client()).await;
     check_login_options(session.client()).await;
+    check_invites(session).await;
 
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
@@ -282,6 +283,31 @@ async fn check_login_options(client: &Client) {
             )
         }
         Err(error) => println!("POST /api/v1/users.register → {}", describe(&error)),
+    }
+}
+
+/// With a made-up invite, so nothing is ever joined: the check says it's
+/// not valid, and using it is refused.
+async fn check_invites(session: &Session) {
+    const TOKEN: &str = "rockchat-probe-no-such-invite";
+    match session.client().check_invite(TOKEN).await {
+        Ok(valid) => {
+            println!("POST /api/v1/validateInviteToken → valid: {valid} (should be false)")
+        }
+        Err(error) => println!("POST /api/v1/validateInviteToken → {}", describe(&error)),
+    }
+    match session.use_invite(TOKEN).await {
+        Ok(room) => println!(
+            "POST /api/v1/useInviteToken → JOINED {}: it shouldn't have",
+            room.name
+        ),
+        Err(Error::Api(api)) => {
+            println!(
+                "POST /api/v1/useInviteToken → refused as it should be: {}",
+                api.code()
+            )
+        }
+        Err(error) => println!("POST /api/v1/useInviteToken → {}", describe(&error)),
     }
 }
 

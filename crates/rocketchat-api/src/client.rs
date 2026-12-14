@@ -26,7 +26,8 @@ use crate::message::{
     ThreadResponse,
 };
 use crate::room::{
-    DirectRoomResponse, Room, RoomKind, RoomsResponse, Subscription, SubscriptionsResponse,
+    DirectRoomResponse, InvitedRoom, Room, RoomKind, RoomsResponse, Subscription,
+    SubscriptionsResponse, UseInviteResponse, ValidateInviteResponse,
 };
 use crate::server::{
     LoginOptions, PasswordPolicy, PasswordPolicyResponse, PublicSetting, PublicSettingsResponse,
@@ -152,6 +153,16 @@ impl Client {
             .json(&json!({ "email": email }));
         send_raw(request).await?;
         Ok(())
+    }
+
+    /// Whether an invite (the token at the end of its `/invite/<token>`
+    /// link) can still be used: not expired, not used up. Needs no login.
+    pub async fn check_invite(&self, token: &str) -> Result<bool, Error> {
+        let request = self
+            .post("/api/v1/validateInviteToken")
+            .json(&json!({ "token": token }));
+        let response: ValidateInviteResponse = send(request).await?;
+        Ok(response.valid)
     }
 
     /// An authenticated session, from a login or from a personal access token.
@@ -394,6 +405,19 @@ impl Session {
             .post("/api/v1/dm.create")
             .json(&json!({ "username": username }));
         let response: DirectRoomResponse = send(self.authenticate(request)).await?;
+        Ok(response.room)
+    }
+
+    /// Joins the room an invite is for (its token: the end of its
+    /// `/invite/<token>` link), and returns it. Already in it is fine.
+    /// Fails with `error-invalid-token` for an unknown, expired or used-up
+    /// invite.
+    pub async fn use_invite(&self, token: &str) -> Result<InvitedRoom, Error> {
+        let request = self
+            .client
+            .post("/api/v1/useInviteToken")
+            .json(&json!({ "token": token }));
+        let response: UseInviteResponse = send(self.authenticate(request)).await?;
         Ok(response.room)
     }
 

@@ -29,6 +29,7 @@ use gpui_kit::component::{ActiveTheme, Disableable as _};
 use gpui_kit::*;
 use rocketchat_api::auth::{LoginRequest, SignUpRequest};
 use rocketchat_api::error::{ApiError, ApiErrorKind};
+use rocketchat_api::link::Link;
 use rocketchat_api::server::{LoginOptions, PasswordPolicy, PasswordRule, SignUp};
 use rocketchat_api::user::User;
 use rocketchat_api::{Client, Error, Session};
@@ -119,6 +120,26 @@ struct Chosen {
     options: LoginOptions,
 }
 
+/// What the login card says about an invite link waiting for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InviteNote {
+    /// Logging in (or signing up) joins its room.
+    Good,
+    /// Expired, used up, or never was: dropped.
+    Gone,
+}
+
+/// The token of an invite link waiting for a login on `server`, if any.
+fn waiting_invite(server: &str, cx: &App) -> Option<String> {
+    match &cx.try_global::<crate::links::Pending>()?.0 {
+        Link::Invite {
+            server: linked,
+            token,
+        } if linked.is(server) => Some(token.clone()),
+        _ => None,
+    }
+}
+
 pub struct Login {
     stage: Stage,
     /// The server, once it answered: set by the first card, for all the rest.
@@ -137,6 +158,9 @@ pub struct Login {
     error: Option<SharedString>,
     /// A request is in flight: buttons show a spinner, and submitting again does nothing.
     busy: bool,
+    /// An invite link waiting for a login on the chosen server (see
+    /// `links`), as the server judged it: still good, or not.
+    invite: Option<InviteNote>,
     /// The request in flight. Kept because dropping a `Task` cancels it.
     _request: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -289,6 +313,7 @@ impl Login {
             new_account,
             error: None,
             busy: false,
+            invite: None,
             _request: None,
             _subscriptions,
         }
@@ -441,19 +466,36 @@ impl Login {
         let Ok(client) = Client::new(url.clone()) else {
             return self.show_error(format!("{url} isn't a server address."), cx);
         };
+        let invite = waiting_invite(client.server(), cx);
         self.start_request(window, cx, async move |this, cx| {
             let api = client.clone();
             let result = tokio_bridge::run(async move {
                 let info = api.server_info().await?;
                 log::debug!("login: {} is Rocket.Chat {}", api.server(), info.version);
-                api.login_options().await
+                let options = api.login_options().await?;
+                // A waiting invite: still good? Unsure (the check failed):
+                // logging in will tell.
+                let invite = match invite {
+                    Some(token) => Some(api.check_invite(&token).await.unwrap_or(true)),
+                    None => None,
+                };
+                Ok::<_, rocketchat_api::Error>((options, invite))
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(options) => {
+                    Ok((options, invite)) => {
                         log::debug!("login: {url} lets people in like so: {options:?}");
+                        this.invite = invite.map(|good| {
+                            log::debug!("login: an invite waits; good: {good}");
+                            if good {
+                                InviteNote::Good
+                            } else {
+                                cx.remove_global::<crate::links::Pending>();
+                                InviteNote::Gone
+                            }
+                        });
                         this.chosen = Some(Chosen { client, options });
                         this.show_form(window, cx);
                         // For trying things out unattended (the sandbox, a
@@ -1219,9 +1261,30 @@ impl Render for Login {
                             ))
                             .into_any_element()
                     };
+                    let invite = self.invite.map(|note| {
+                        let (text, color) = match note {
+                            InviteNote::Good => (
+                                "You're invited to a room here: log in or create an account to join it.",
+                                muted,
+                            ),
+                            InviteNote::Gone => (
+                                "That invite has expired or been used up; ask for a new one.",
+                                theme.danger,
+                            ),
+                        };
+                        div().text_sm().text_color(color).child(text)
+                    });
                     (
                         Some("Log in".into()),
-                        Some(on_server("to", cx).into_any_element()),
+                        Some(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(on_server("to", cx))
+                                .children(invite)
+                                .into_any_element(),
+                        ),
                         content,
                     )
                 }
