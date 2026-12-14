@@ -81,9 +81,9 @@
       status: todo
     - name: The realtime websocket through the system's proxy
       where: "shell: Chromium's proxy settings"
-      # REST already uses it (reqwest's system-proxy); the websocket connects
-      # directly
-      status: todo
+      # As REST does (HTTPS_PROXY, NO_PROXY, ..., then macOS's settings),
+      # through a CONNECT tunnel; http:// proxies only
+      status: done
     - name: NTLM proxy login
       where: "shell: Chromium"
       # Windows networks' scheme, and rockchat has no Windows build

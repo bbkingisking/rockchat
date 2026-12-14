@@ -16,9 +16,12 @@ rustls-platform-verifier = "0.7"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 url = "2.5"
+# The system's proxy rules for the websocket, as reqwest follows them for REST.
+http = "1.6"
+hyper-util = { version = "0.1.21", features = ["client-proxy", "client-proxy-system"] }
 
 [dev-dependencies]
 rpassword = "7.5.5"

@@ -767,6 +767,9 @@ impl Workspace {
     ) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             let attempt = session.clone();
+            if let Some(proxy) = rocketchat_api::realtime::proxy_for(session.client().server()) {
+                log::debug!("realtime: through the proxy at {proxy}");
+            }
             let result = tokio_bridge::run(async move {
                 let (realtime, events) = Realtime::connect(&attempt).await?;
                 realtime.subscribe_room_list().await?;

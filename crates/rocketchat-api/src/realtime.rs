@@ -28,8 +28,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use hyper_util::client::proxy::matcher::{Intercept, Matcher};
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -144,7 +146,9 @@ enum Command {
 }
 
 impl Realtime {
-    /// Connects to the session's server and logs in with its token.
+    /// Connects to the session's server and logs in with its token. Through
+    /// the system's proxy, if it says to use one, as REST requests go (see
+    /// [`proxy_for`]); only `http://` proxies.
     ///
     /// Must be called within a tokio runtime: the connection runs on a task.
     /// Fails if the first attempt does; after that, it reconnects by itself.
@@ -263,10 +267,11 @@ impl Server {
     /// the socket and the user's ID.
     async fn open(&self) -> Result<(Socket, String), Error> {
         let open = async {
-            let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
+            let stream = connect_tcp(&self.url).await?;
+            let (mut socket, _) = tokio_tungstenite::client_async_tls_with_config(
                 &self.url,
+                stream,
                 None,
-                false,
                 Some(tls_connector()?),
             )
             .await?;
@@ -328,6 +333,112 @@ fn websocket_url(server: &str) -> String {
         })
         .unwrap_or_else(|| server.to_owned());
     format!("{rest}/websocket")
+}
+
+/// The proxy the realtime connection to `server` (`https://chat.example.com`)
+/// goes through, if the system says to use one (see [`Realtime::connect`]):
+/// its address, without any login. For telling the user.
+pub fn proxy_for(server: &str) -> Option<String> {
+    let uri = server.parse::<http::Uri>().ok()?;
+    let proxy = Matcher::from_system().intercept(&uri)?;
+    let proxy = proxy.uri();
+    Some(format!(
+        "{}://{}",
+        proxy.scheme_str().unwrap_or("http"),
+        proxy
+            .authority()
+            .map(|authority| authority.as_str())
+            .unwrap_or_default()
+            .rsplit('@')
+            .next()
+            .unwrap_or_default()
+    ))
+}
+
+/// The TCP connection under the websocket at `url` (`wss://host/websocket`):
+/// straight to the server, or through a tunnel (`CONNECT`) when the system
+/// says to use a proxy. The same rules as reqwest's for REST: `HTTPS_PROXY`,
+/// `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, as curl reads them, and failing
+/// those, the OS's settings (macOS's). Read afresh on each connect.
+async fn connect_tcp(url: &str) -> Result<TcpStream, Error> {
+    let uri: http::Uri = url
+        .parse()
+        .map_err(|error| Error::Protocol(format!("not a websocket URL, {url}: {error}")))?;
+    let secure = uri.scheme_str() == Some("wss");
+    let host = uri
+        .host()
+        .ok_or_else(|| Error::Protocol(format!("no host in {url}")))?;
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    let target = format!("{host}:{port}");
+    // The proxy rules are for web addresses: the server's.
+    let web = format!("{}://{target}/", if secure { "https" } else { "http" });
+    let proxy = web
+        .parse::<http::Uri>()
+        .ok()
+        .and_then(|web| Matcher::from_system().intercept(&web));
+    let Some(proxy) = proxy else {
+        return TcpStream::connect(&target).await.map_err(io_error);
+    };
+    tunnel(&proxy, &target).await
+}
+
+/// A tunnel to `target` (`host:port`) through an HTTP proxy.
+async fn tunnel(proxy: &Intercept, target: &str) -> Result<TcpStream, Error> {
+    let uri = proxy.uri();
+    if uri.scheme_str() != Some("http") {
+        return Err(Error::Proxy(format!(
+            "at {uri} isn't an http:// one, the only kind the realtime connection can use"
+        )));
+    }
+    let host = uri
+        .host()
+        .ok_or_else(|| Error::Proxy(format!("{uri} has no host")))?;
+    let address = format!("{host}:{}", uri.port_u16().unwrap_or(80));
+    let mut stream = TcpStream::connect(&address).await.map_err(io_error)?;
+    let auth = proxy.basic_auth().and_then(|value| value.to_str().ok());
+    stream
+        .write_all(connect_request(target, auth).as_bytes())
+        .await
+        .map_err(io_error)?;
+    // The answer's head, byte by byte: what follows it is the server's.
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 8192 {
+            return Err(Error::Proxy(format!(
+                "at {address} sent too long an answer"
+            )));
+        }
+        let byte = stream.read_u8().await.map_err(io_error)?;
+        head.push(byte);
+    }
+    tunnel_opened(&String::from_utf8_lossy(&head))
+        .map_err(|status| Error::Proxy(format!("at {address} refused: {status}")))?;
+    Ok(stream)
+}
+
+/// What asks a proxy for a tunnel to `target`, with its login if any (a
+/// `Proxy-Authorization` value).
+fn connect_request(target: &str, auth: Option<&str>) -> String {
+    let auth = auth
+        .map(|auth| format!("Proxy-Authorization: {auth}\r\n"))
+        .unwrap_or_default();
+    format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n")
+}
+
+/// Whether a proxy's answer opens the tunnel (a 2xx); if not, its status
+/// line, to show.
+fn tunnel_opened(head: &str) -> Result<(), String> {
+    let status = head.lines().next().unwrap_or_default().trim();
+    let code = status.split_whitespace().nth(1).unwrap_or_default();
+    if status.starts_with("HTTP/1.") && code.len() == 3 && code.starts_with('2') {
+        Ok(())
+    } else {
+        Err(status.to_owned())
+    }
+}
+
+fn io_error(error: std::io::Error) -> Error {
+    Error::WebSocket(error.into())
 }
 
 /// TLS checked against the operating system's certificates, as reqwest does.
@@ -605,6 +716,39 @@ mod tests {
     fn event(collection: &str, event_name: &str, args: Value) -> Option<Event> {
         let fields = serde_json::from_value(json!({ "eventName": event_name, "args": args }));
         to_event(collection, fields.unwrap())
+    }
+
+    #[test]
+    fn asks_a_proxy_for_a_tunnel() {
+        assert_eq!(
+            connect_request("chat.example.com:443", None),
+            "CONNECT chat.example.com:443 HTTP/1.1\r\nHost: chat.example.com:443\r\n\r\n"
+        );
+        assert_eq!(
+            connect_request(
+                "chat.example.com:443",
+                Some("Basic QWxhZGRpbjpvcGVuc2VzYW1l")
+            ),
+            "CONNECT chat.example.com:443 HTTP/1.1\r\nHost: chat.example.com:443\r\n\
+             Proxy-Authorization: Basic QWxhZGRpbjpvcGVuc2VzYW1l\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn reads_whether_the_tunnel_opened() {
+        assert_eq!(
+            tunnel_opened("HTTP/1.1 200 Connection established\r\n\r\n"),
+            Ok(())
+        );
+        assert_eq!(
+            tunnel_opened("HTTP/1.0 200 OK\r\nProxy-Agent: x\r\n\r\n"),
+            Ok(())
+        );
+        assert_eq!(
+            tunnel_opened("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"),
+            Err("HTTP/1.1 407 Proxy Authentication Required".to_owned())
+        );
+        assert!(tunnel_opened("garbage").is_err());
     }
 
     #[test]

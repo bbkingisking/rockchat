@@ -36,6 +36,12 @@ pub enum Error {
     #[error("realtime connection failed: {0}")]
     WebSocket(#[from] tokio_tungstenite::tungstenite::Error),
 
+    /// The system's proxy, which the realtime websocket goes through,
+    /// couldn't be used: it refused the tunnel, or it's a kind this library
+    /// can't use (only `http://` proxies).
+    #[error("the proxy {0}")]
+    Proxy(String),
+
     /// The realtime connection is closed, or closed before an answer came.
     #[error("the realtime connection is closed")]
     Disconnected,
