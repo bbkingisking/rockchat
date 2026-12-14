@@ -14,9 +14,11 @@
 //! room and opens it, once the room list is there (until then they wait, as
 //! [`Pending`]: logged out, the login screen takes the link's server, and
 //! says about the invite). Links for another server than the one logged in
-//! to say so. Logins handed back from a browser wait for single sign-on.
+//! to say so. A login handed back from the browser counts only while the
+//! login screen waits for one from that server (single sign-on).
 
 use gpui_kit::*;
+use rocketchat_api::auth::Credentials;
 use rocketchat_api::link::Link;
 
 /// A link that came before there was a room list to open it in: at launch,
@@ -67,9 +69,26 @@ pub fn open(text: &str, cx: &mut App) {
     log::debug!("links: opening {link:?}");
     match &link {
         Link::Room { .. } | Link::Invite { .. } => {}
-        Link::Login { .. } | Link::SamlLogin { .. } => {
-            return log::info!("links: logins from the browser aren't supported yet");
+        Link::Login {
+            server,
+            user_id,
+            token,
+        } => {
+            let credentials = Credentials {
+                user_id: user_id.clone(),
+                auth_token: token.clone(),
+            };
+            cx.activate(true);
+            if !crate::login::single_sign_on_done(server, credentials, cx) {
+                log::warn!(
+                    "links: a login from the browser for {}, but none was asked for: ignored",
+                    server.host
+                );
+            }
+            return;
         }
+        // SAML is licence-only on current servers: not for rockchat.
+        Link::SamlLogin { .. } => return log::info!("links: SAML logins aren't supported"),
         Link::Other { action } => return log::info!("links: {action} links aren't supported"),
     }
 

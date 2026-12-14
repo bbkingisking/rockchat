@@ -36,6 +36,7 @@ use rocketchat_api::markup;
 use rocketchat_api::message::{self, Message};
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
+use rocketchat_api::server::LoginClient;
 use rocketchat_api::tls::Fingerprint;
 use rocketchat_api::user::UserStatus;
 use rocketchat_api::{Client, Error, Events, Realtime, Session};
@@ -275,9 +276,41 @@ async fn check_public_settings(client: &Client) {
 /// exists), so no email goes anywhere, and a sign-up with an address that
 /// isn't one, which the server refuses before making an account.
 async fn check_login_options(client: &Client) {
-    match client.login_options().await {
-        Ok(options) => println!("login options → {options:?}"),
-        Err(error) => println!("login options → {}", describe(&error)),
+    let options = match client.login_options().await {
+        Ok(options) => {
+            println!("login options → {options:?}");
+            Some(options)
+        }
+        Err(error) => {
+            println!("login options → {}", describe(&error));
+            None
+        }
+    };
+    // Single sign-on: which services, and whether they can log an app in.
+    // Only reads; the browser part needs a person.
+    match client.login_services().await {
+        Ok(services) => {
+            println!("GET /api/v1/settings.oauth → {} services", services.len());
+            for service in &services {
+                println!(
+                    "  {} ({:?}) → {}",
+                    service.label,
+                    service.service,
+                    client.single_sign_on_url(&service.service, LoginClient::Desktop)
+                );
+            }
+            if let (Some(options), Ok(info), false) =
+                (&options, client.server_info().await, services.is_empty())
+            {
+                println!(
+                    "  reaches apps (version {}, modern flow {:?}): {}",
+                    info.version,
+                    options.oauth_modern_flow,
+                    options.single_sign_on_reaches_apps(&info.version)
+                );
+            }
+        }
+        Err(error) => println!("GET /api/v1/settings.oauth → {}", describe(&error)),
     }
     match client.password_policy().await {
         Ok(policy) => println!("GET /api/v1/pw.getPolicy → {:?}", policy.rules),

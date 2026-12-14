@@ -34,6 +34,13 @@ pub fn sign_up_mode() -> String {
 pub fn password_rules() -> bool {
     std::env::var("DUMMY_PASSWORD_RULES").is_ok_and(|value| value == "1")
 }
+/// Single sign-on, by `DUMMY_SSO`: none (unset); `1`, a pretend service
+/// whose login comes back to the app as a `rocketchat://auth` link, as
+/// servers since 8.7 do with the modern OAuth flow on; `old`, the same
+/// service on the old flow, which can't reach apps.
+pub fn single_sign_on() -> String {
+    std::env::var("DUMMY_SSO").unwrap_or_default()
+}
 /// A personal access token that always works, for the probe.
 /// The one invite there is, its link `/invite/dummy-invite`: see
 /// [`World::invited_room`].

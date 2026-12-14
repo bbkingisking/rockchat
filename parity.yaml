@@ -34,9 +34,22 @@
     - name: Log out
       where: user menu; logout
       status: done
-    - name: "SSO: OAuth, SAML, CAS"
-      where: login page; settings.oauth; OAuth ends in loginCode.redeem
-      status: todo
+    - name: "SSO: OAuth"
+      where: login page; settings.oauth; /oauth/<service>?loginClient=desktop
+      # In the system browser; the server's page hands the login back as a
+      # rocketchat://auth link, taken only while the login card waits for
+      # one. Needs the server-side OAuth flow: 8.7+ with
+      # Accounts_OAuth_Use_Modern_Flow on, or 9.0+. Older servers: the card
+      # says why not. Linux: through the RPM's .desktop entry, as deep links
+      status: done
+    - name: "SSO: SAML"
+      where: SAML; rocketchat://auth?type=saml
+      # Licence-only (saml-enterprise) on current servers
+      status: never
+    - name: "SSO: CAS"
+      where: CAS
+      # No way for its login to reach an app, only the web client
+      status: never
     - name: Sign up
       where: users.register; Accounts_RegistrationForm; pw.getPolicy
       # Not through the admin's secret link: 8.0 refuses secretURL over REST
@@ -58,8 +71,8 @@
       # switches. A second copy with its own XDG folders also works.
     - name: rocketchat:// deep links
       where: "shell: deepLinks"
-      # Room and invite links, and a link's server on the login screen;
-      # logins handed back come with SSO.
+      # Room and invite links, a link's server on the login screen, and
+      # logins handed back by single sign-on.
       # Linux: only through the RPM's .desktop entry, not a plain binary
       status: done
     - name: Pin a minimum supported server version

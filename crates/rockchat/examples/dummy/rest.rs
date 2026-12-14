@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -47,6 +47,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/subscriptions.read", post(mark_read))
         .route("/api/v1/users.presence", get(presence))
         .route("/api/v1/settings.public", get(public_settings))
+        .route("/api/v1/settings.oauth", get(login_services))
+        .route("/oauth/{service}", get(single_sign_on))
         .route("/api/v1/emoji-custom.list", get(custom_emoji_list))
         .route("/emoji-custom/{file}", get(custom_emoji_picture))
         .route("/api/v1/users.getStatus", get(my_status))
@@ -242,6 +244,10 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
             "Accounts_EmailVerification",
             json!(world::sign_up_mode() == "confirm-email"),
         ),
+        (
+            "Accounts_OAuth_Use_Modern_Flow",
+            json!(world::single_sign_on() == "1"),
+        ),
     ];
     let wanted: Option<Vec<&str>> = params.get("_id").map(|ids| ids.split(',').collect());
     let settings: Vec<Value> = all
@@ -251,6 +257,61 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
         .collect();
     let count = settings.len();
     ok(json!({ "settings": settings, "count": count, "offset": 0, "total": count }))
+}
+
+/// The single sign-on services, as 8.9 lists them (`DUMMY_SSO`): one
+/// custom service, or none.
+async fn login_services() -> Response {
+    let services = if world::single_sign_on().is_empty() {
+        json!([])
+    } else {
+        json!([{
+            "_id": "dummy-sso", "service": "pretend", "custom": true,
+            "buttonLabelText": "Log in with Pretend SSO", "buttonColor": "#7b3fe4",
+            "buttonLabelColor": "#FFFFFF", "loginStyle": "redirect", "showButton": true,
+        }])
+    };
+    ok(json!({ "services": services }))
+}
+
+/// Where the app sends the browser to log in with a service. The real
+/// server goes through the provider and back to its web page, which opens
+/// `rocketchat://auth?host=…&token=…&userId=…`; here a page with that link
+/// stands in for all of it. With the old flow (`DUMMY_SSO=old`) the real
+/// server has no such address: its web page answers, and never comes back.
+async fn single_sign_on(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Path(service): Path<String>,
+    Query(params): Params,
+) -> Response {
+    let modern = world::single_sign_on() == "1";
+    if !modern || service != "pretend" {
+        return (
+            StatusCode::OK,
+            Html("<p>The web client (no way back to the app).</p>"),
+        )
+            .into_response();
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .unwrap_or("localhost");
+    let mut world = world.lock().unwrap();
+    let token = world.issue_token();
+    let link = format!(
+        "rocketchat://auth?host=http://{host}&token={token}&userId={}",
+        world.me().id
+    );
+    println!(
+        "single sign-on: {service} for {:?}; the page hands back a login",
+        params.get("loginClient")
+    );
+    let page = format!(
+        "<h1>Pretend SSO</h1><p><a href=\"{link}\">Log in as {} and go back to the app</a></p>",
+        world::USERNAME
+    );
+    (StatusCode::OK, Html(page)).into_response()
 }
 
 /// A password reset: success for any address, known or not, as on a real

@@ -51,6 +51,15 @@ async fn main() {
         "" => {}
         mode => println!("  sign-ups: {mode} (DUMMY_SIGN_UP)"),
     }
+    match world::single_sign_on().as_str() {
+        "" => {}
+        "1" => {
+            println!("  single sign-on: a pretend service that comes back to the app (DUMMY_SSO)")
+        }
+        mode => println!(
+            "  single sign-on: the old flow ({mode}), which can't reach the app (DUMMY_SSO)"
+        ),
+    }
     if world::password_rules() {
         println!("  new passwords follow 8.0's default rules (DUMMY_PASSWORD_RULES=1)");
     }

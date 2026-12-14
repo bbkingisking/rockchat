@@ -31,8 +31,8 @@ use crate::room::{
     SubscriptionsResponse, UseInviteResponse, ValidateInviteResponse,
 };
 use crate::server::{
-    LoginOptions, PasswordPolicy, PasswordPolicyResponse, PublicSetting, PublicSettingsResponse,
-    ServerInfo,
+    LoginClient, LoginOptions, LoginService, LoginServicesResponse, PasswordPolicy,
+    PasswordPolicyResponse, PublicSetting, PublicSettingsResponse, ServerInfo,
 };
 use crate::tls::{Fingerprint, Tls, UntrustedCertificate};
 use crate::user::{Presence, PresenceResponse, User, UserStatus};
@@ -149,6 +149,39 @@ impl Client {
     pub async fn login_options(&self) -> Result<LoginOptions, Error> {
         let settings = self.public_settings(LoginOptions::SETTINGS).await?;
         Ok(LoginOptions::from_settings(&settings))
+    }
+
+    /// The single sign-on services the server offers (those with a button on
+    /// its login page). Needs no login. Whether they can log an app in
+    /// depends on the server: see [`LoginOptions::single_sign_on_reaches_apps`].
+    pub async fn login_services(&self) -> Result<Vec<LoginService>, Error> {
+        let response: LoginServicesResponse = send(self.get("/api/v1/settings.oauth")).await?;
+        Ok(response
+            .services
+            .into_iter()
+            .filter(|service| service.show_button)
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Where to send a browser to log in with `service` (a
+    /// [`LoginService::service`]) for an app. Once done there, the server's
+    /// page opens a `rocketchat://auth?host=…&token=…&userId=…` link (see
+    /// [`crate::link::Link::Login`]); pass its user ID and token to
+    /// [`Client::session`] as [`Credentials`].
+    pub fn single_sign_on_url(&self, service: &str, client: LoginClient) -> String {
+        // The service's name as one path segment, escaped as paths are.
+        let segment: String = url::Url::parse("x:/")
+            .map(|mut url| {
+                url.set_path(service);
+                url.path().trim_start_matches('/').replace('/', "%2F")
+            })
+            .unwrap_or_default();
+        format!(
+            "{}/oauth/{segment}?loginClient={}",
+            self.server,
+            client.as_str()
+        )
     }
 
     /// The rules a new password must follow. Needs no login.
@@ -742,6 +775,20 @@ mod tests {
     use std::net::TcpListener;
 
     use super::{Client, path_on_server};
+    use crate::server::LoginClient;
+
+    #[test]
+    fn single_sign_on_url() {
+        let client = Client::new("https://chat.example.com").unwrap();
+        assert_eq!(
+            client.single_sign_on_url("github", LoginClient::Desktop),
+            "https://chat.example.com/oauth/github?loginClient=desktop"
+        );
+        assert_eq!(
+            client.single_sign_on_url("my sso/x", LoginClient::Mobile),
+            "https://chat.example.com/oauth/my%20sso%2Fx?loginClient=mobile"
+        );
+    }
 
     #[test]
     fn downloads_stay_on_the_server() {

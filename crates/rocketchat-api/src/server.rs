@@ -54,6 +54,12 @@ pub struct LoginOptions {
     /// New accounts must confirm their email address before logging in
     /// (`Accounts_EmailVerification`).
     pub email_verification: bool,
+    /// Whether single sign-on runs the server-side ("modern") OAuth flow,
+    /// the one that can hand a login to an app (`Accounts_OAuth_Use_Modern_Flow`,
+    /// 8.7 to 8.x). `None` when the server doesn't have the setting: older
+    /// than 8.7, or 9.0 and newer, where it's the only flow. See
+    /// [`LoginOptions::single_sign_on_reaches_apps`].
+    pub oauth_modern_flow: Option<bool>,
 }
 
 impl LoginOptions {
@@ -67,6 +73,7 @@ impl LoginOptions {
         "Accounts_RequirePasswordConfirmation",
         "Accounts_ManuallyApproveNewUsers",
         "Accounts_EmailVerification",
+        "Accounts_OAuth_Use_Modern_Flow",
     ];
 
     /// From those settings. One the server didn't send (an older server, say)
@@ -91,7 +98,119 @@ impl LoginOptions {
             confirm_password: flag("Accounts_RequirePasswordConfirmation", true),
             manual_approval: flag("Accounts_ManuallyApproveNewUsers", false),
             email_verification: flag("Accounts_EmailVerification", false),
+            oauth_modern_flow: value("Accounts_OAuth_Use_Modern_Flow").and_then(Value::as_bool),
         }
+    }
+
+    /// Whether this server's single sign-on can hand the login to an app
+    /// (see [`crate::Client::single_sign_on_url`]), given its version (from
+    /// [`crate::Client::server_info`]). Only the server-side OAuth flow does:
+    /// from 8.7 where its admin turned it on, always from 9.0. Older flows
+    /// keep the login in the browser's page.
+    pub fn single_sign_on_reaches_apps(&self, version: &str) -> bool {
+        match self.oauth_modern_flow {
+            Some(on) => on,
+            None => major_version(version) >= 9,
+        }
+    }
+}
+
+/// The first number of a version like "8.9.2"; 0 if there's none.
+fn major_version(version: &str) -> u32 {
+    version
+        .split('.')
+        .next()
+        .and_then(|major| major.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A single sign-on service a server offers on its login page (GitHub,
+/// Google, or one its admin set up), from [`crate::Client::login_services`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginService {
+    /// The server's name for it, as in its addresses: `github`, `google`, a
+    /// custom one's (`mock`).
+    pub service: String,
+    /// The button's text: the admin's, or one made from the name ("GitHub").
+    pub label: String,
+    /// The button's colors as the admin set them (CSS, e.g. `#1d74f5`), if any.
+    pub button_color: Option<String>,
+    pub label_color: Option<String>,
+}
+
+/// Which kind of app a single sign-on hands its login to, as a
+/// `rocketchat://auth` link: the server words its page for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginClient {
+    Desktop,
+    Mobile,
+}
+
+impl LoginClient {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            LoginClient::Desktop => "desktop",
+            LoginClient::Mobile => "mobile",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LoginServicesResponse {
+    pub services: Vec<RawLoginService>,
+}
+
+/// As `settings.oauth` sends one: built-in services leave most fields out.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawLoginService {
+    service: String,
+    #[serde(default)]
+    button_label_text: String,
+    #[serde(default)]
+    button_color: String,
+    #[serde(default)]
+    button_label_color: String,
+    #[serde(default = "shown")]
+    pub show_button: bool,
+}
+
+fn shown() -> bool {
+    true
+}
+
+impl From<RawLoginService> for LoginService {
+    fn from(raw: RawLoginService) -> Self {
+        let text = |text: String| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        LoginService {
+            label: text(raw.button_label_text).unwrap_or_else(|| service_name(&raw.service)),
+            button_color: text(raw.button_color),
+            label_color: text(raw.button_label_color),
+            service: raw.service,
+        }
+    }
+}
+
+/// A service's name as people write it: "GitHub" for `github`.
+fn service_name(service: &str) -> String {
+    match service.to_ascii_lowercase().as_str() {
+        "github" => "GitHub".into(),
+        "github_enterprise" => "GitHub Enterprise".into(),
+        "gitlab" => "GitLab".into(),
+        "linkedin" => "LinkedIn".into(),
+        "wordpress" => "WordPress".into(),
+        _ => service
+            .split(['_', '-'])
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                let mut letters = word.chars();
+                letters
+                    .next()
+                    .map(|first| first.to_uppercase().chain(letters).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -253,6 +372,70 @@ mod tests {
         // Not sent: the server's defaults.
         assert!(options.name_required);
         assert!(!options.email_verification);
+    }
+
+    #[test]
+    fn single_sign_on_reaches_apps_by_flow_and_version() {
+        let with = |flow: Option<bool>| {
+            let settings: Vec<PublicSetting> = match flow {
+                Some(on) => serde_json::from_value(
+                    json!([{ "_id": "Accounts_OAuth_Use_Modern_Flow", "value": on }]),
+                )
+                .unwrap(),
+                None => Vec::new(),
+            };
+            LoginOptions::from_settings(&settings)
+        };
+        // 8.7 to 8.x: the admin's choice.
+        assert!(with(Some(true)).single_sign_on_reaches_apps("8.9"));
+        assert!(!with(Some(false)).single_sign_on_reaches_apps("8.9.2"));
+        // No such setting: too old, or 9.0 and newer, where it's the only flow.
+        assert!(!with(None).single_sign_on_reaches_apps("8.0.1"));
+        assert!(with(None).single_sign_on_reaches_apps("9.0"));
+        assert!(with(None).single_sign_on_reaches_apps("10.1.0"));
+        assert!(!with(None).single_sign_on_reaches_apps("nonsense"));
+    }
+
+    #[test]
+    fn parses_login_services() {
+        // From 8.9: a custom service, and a built-in one's sparse entry.
+        let response: LoginServicesResponse = serde_json::from_value(json!({
+            "services": [
+                { "_id": "a", "service": "mock", "custom": true,
+                  "buttonLabelText": "Log in with Mock SSO", "buttonColor": "#1d74f5",
+                  "buttonLabelColor": "#FFFFFF", "showButton": true },
+                { "_id": "b", "service": "github_enterprise" },
+                { "_id": "c", "service": "hidden", "showButton": false },
+            ],
+            "success": true
+        }))
+        .unwrap();
+
+        let services: Vec<LoginService> = response
+            .services
+            .into_iter()
+            .filter(|service| service.show_button)
+            .map(Into::into)
+            .collect();
+
+        assert_eq!(
+            services,
+            [
+                LoginService {
+                    service: "mock".into(),
+                    label: "Log in with Mock SSO".into(),
+                    button_color: Some("#1d74f5".into()),
+                    label_color: Some("#FFFFFF".into()),
+                },
+                LoginService {
+                    service: "github_enterprise".into(),
+                    label: "GitHub Enterprise".into(),
+                    button_color: None,
+                    label_color: None,
+                },
+            ]
+        );
+        assert_eq!(service_name("my-company_sso"), "My Company Sso");
     }
 
     #[test]

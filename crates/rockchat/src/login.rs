@@ -19,7 +19,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::input::{
     Input, InputContentType, InputEvent, InputState, OtpEvent, OtpInput, OtpState,
@@ -27,10 +27,12 @@ use gpui_kit::component::input::{
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable as _};
 use gpui_kit::*;
-use rocketchat_api::auth::{LoginRequest, SignUpRequest};
+use rocketchat_api::auth::{Credentials, LoginRequest, SignUpRequest};
 use rocketchat_api::error::{ApiError, ApiErrorKind};
-use rocketchat_api::link::Link;
-use rocketchat_api::server::{LoginOptions, PasswordPolicy, PasswordRule, SignUp};
+use rocketchat_api::link::{Link, LinkServer};
+use rocketchat_api::server::{
+    LoginClient, LoginOptions, LoginService, PasswordPolicy, PasswordRule, SignUp,
+};
 use rocketchat_api::tls::UntrustedCertificate;
 use rocketchat_api::user::User;
 use rocketchat_api::{Client, Error, Session};
@@ -85,6 +87,42 @@ pub fn link_for(server: String, cx: &mut App) {
     });
 }
 
+/// A login made in the browser, handed back (a `rocketchat://auth` link):
+/// taken only while the login screen waits for one, from the same server.
+/// Any other could log in as someone else, whoever made the link. `false`
+/// if it wasn't taken.
+pub fn single_sign_on_done(server: &LinkServer, credentials: Credentials, cx: &mut App) -> bool {
+    let Some((login, window)) = cx
+        .try_global::<Shown>()
+        .and_then(|shown| Some((shown.0.upgrade()?, shown.1)))
+    else {
+        log::debug!("login: no login screen to take a login from the browser");
+        return false;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            login.update(cx, |login, cx| {
+                let on_card = matches!(login.stage, Stage::SingleSignOn { .. });
+                let chosen = login.chosen.as_ref().map(|chosen| chosen.client.server());
+                let same_server = chosen.is_some_and(|chosen| server.is(chosen));
+                let waiting = on_card && !login.busy && same_server;
+                if !waiting {
+                    log::debug!(
+                        "login: not waiting for a login from the browser (on the card: \
+                         {on_card}, busy: {}, server: {chosen:?})",
+                        login.busy
+                    );
+                }
+                if waiting {
+                    window.activate_window();
+                    login.finish_single_sign_on(credentials, window, cx);
+                }
+                waiting
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// Where the user is in the login flow.
 enum Stage {
     /// On launch: checking whether a saved session still works. `quietly`
@@ -106,6 +144,9 @@ enum Stage {
     SignUp { policy: PasswordPolicy },
     /// An account was made, but can't log in yet.
     SignedUp { username: String, waiting: Waiting },
+    /// Logging in with a single sign-on service in the browser: waiting for
+    /// the server's page to hand the login back, as a link.
+    SingleSignOn { service: LoginService },
     /// The server's certificate isn't one the system trusts: trust it anyway?
     Untrusted {
         client: Client,
@@ -124,6 +165,11 @@ enum Waiting {
 struct Chosen {
     client: Client,
     options: LoginOptions,
+    /// Its single sign-on services, and whether they can log rockchat in:
+    /// only servers that hand the login back to apps (see
+    /// `LoginOptions::single_sign_on_reaches_apps`).
+    services: Vec<LoginService>,
+    single_sign_on: bool,
 }
 
 /// What the login card says about an invite link waiting for it.
@@ -479,20 +525,32 @@ impl Login {
                 let info = api.server_info().await?;
                 log::debug!("login: {} is Rocket.Chat {}", api.server(), info.version);
                 let options = api.login_options().await?;
+                // No services, or none readable: the password form only.
+                let services = api.login_services().await.unwrap_or_else(|error| {
+                    log::debug!("login: no single sign-on services: {error}");
+                    Vec::new()
+                });
+                let single_sign_on = options.single_sign_on_reaches_apps(&info.version);
                 // A waiting invite: still good? Unsure (the check failed):
                 // logging in will tell.
                 let invite = match invite {
                     Some(token) => Some(api.check_invite(&token).await.unwrap_or(true)),
                     None => None,
                 };
-                Ok::<_, rocketchat_api::Error>((options, invite))
+                Ok::<_, rocketchat_api::Error>((options, services, single_sign_on, invite))
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok((options, invite)) => {
+                    Ok((options, services, single_sign_on, invite)) => {
                         log::debug!("login: {url} lets people in like so: {options:?}");
+                        if !services.is_empty() {
+                            log::debug!(
+                                "login: single sign-on with {:?}; reaches apps: {single_sign_on}",
+                                services.iter().map(|s| &s.service).collect::<Vec<_>>()
+                            );
+                        }
                         this.invite = invite.map(|good| {
                             log::debug!("login: an invite waits; good: {good}");
                             if good {
@@ -502,7 +560,12 @@ impl Login {
                                 InviteNote::Gone
                             }
                         });
-                        this.chosen = Some(Chosen { client, options });
+                        this.chosen = Some(Chosen {
+                            client,
+                            options,
+                            services,
+                            single_sign_on,
+                        });
                         this.show_form(window, cx);
                         // For trying things out unattended (the sandbox, a
                         // script): with ROCKCHAT_LOG_IN=1 and everything
@@ -585,8 +648,9 @@ impl Login {
             Stage::ForgotPassword => self.send_reset_link(window, cx),
             Stage::SignUp { .. } => self.sign_up(window, cx),
             Stage::ResetSent { .. } | Stage::SignedUp { .. } => self.show_form(window, cx),
-            // Trusting a certificate takes a click, not Enter.
-            Stage::Restoring { .. } | Stage::Untrusted { .. } => {}
+            // Trusting a certificate takes a click, not Enter; single
+            // sign-on happens in the browser.
+            Stage::Restoring { .. } | Stage::Untrusted { .. } | Stage::SingleSignOn { .. } => {}
         }
     }
 
@@ -602,6 +666,58 @@ impl Login {
         crate::trusted_certificates::trust(client.server(), &certificate.fingerprint);
         self.stage = Stage::Server;
         self.choose_server(window, cx);
+    }
+
+    /// Opens the browser to log in with `service`; the server's page hands
+    /// the login back as a link (see [`single_sign_on_done`]).
+    fn start_single_sign_on(&mut self, service: LoginService, cx: &mut Context<Self>) {
+        let Some(chosen) = &self.chosen else {
+            return;
+        };
+        let url = chosen
+            .client
+            .single_sign_on_url(&service.service, LoginClient::Desktop);
+        log::debug!(
+            "login: single sign-on with {} in the browser: {url}",
+            service.service
+        );
+        cx.open_url(&url);
+        self.error = None;
+        self.stage = Stage::SingleSignOn { service };
+        cx.notify();
+    }
+
+    /// Logs in with the login the browser handed back.
+    fn finish_single_sign_on(
+        &mut self,
+        credentials: Credentials,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chosen) = &self.chosen else {
+            return;
+        };
+        log::debug!("login: the browser handed back a login; checking it");
+        let session = chosen.client.session(credentials);
+        self.start_request(window, cx, async move |this, cx| {
+            let checking = session.clone();
+            match tokio_bridge::run(async move { checking.me().await }).await {
+                Ok(me) => enter(this, session, me, cx).await,
+                Err(error) => {
+                    log::warn!("login: the login from the browser didn't work: {error}");
+                    _ = this.update_in(cx, |this, window, cx| {
+                        this.show_form(window, cx);
+                        this.error = Some(
+                            format!(
+                                "The login from the browser didn't work: {}",
+                                describe_error(&error)
+                            )
+                            .into(),
+                        );
+                    });
+                }
+            }
+        });
     }
 
     /// Logs in with username and password, plus the 2FA code when in that stage.
@@ -651,23 +767,8 @@ impl Login {
                 }
             };
 
-            // Save for next launch *before* announcing the login: whoever hears
-            // `LoggedIn` may drop this view, which would cancel a save still running.
-            log::debug!(
-                "login: logged in as {}; saving the session",
-                login.me.username
-            );
             let session = client.session(login.credentials());
-            let saved = SavedSession::from_session(&session, &login.me);
-            let notice = match cx.background_spawn(async move { saved.save() }).await {
-                Ok(()) => None,
-                Err(error) => Some(format!("Couldn't save the login for next time: {error}")),
-            };
-            _ = this.update(cx, |this, cx| {
-                // A new login, a new token: its cache is new too, opened by the workspace.
-                let cache = Rc::new(Cache::default());
-                this.logged_in(session, login.me, notice.map(Into::into), cache, cx);
-            });
+            enter(this, session, login.me, cx).await;
         });
     }
 
@@ -1006,6 +1107,23 @@ fn server_url(typed: &str) -> String {
 ///
 /// `Ok(None)`: nothing saved, or it no longer works (then it's forgotten).
 /// `Err`: couldn't tell, e.g. offline; the saved session is kept.
+/// After a login: saves the session for next launch, then lets the user in.
+/// Saved *before* announcing the login: whoever hears `LoggedIn` may drop
+/// the login view, which would cancel a save still running.
+async fn enter(this: WeakEntity<Login>, session: Session, me: User, cx: &mut AsyncWindowContext) {
+    log::debug!("login: logged in as {}; saving the session", me.username);
+    let saved = SavedSession::from_session(&session, &me);
+    let notice = match cx.background_spawn(async move { saved.save() }).await {
+        Ok(()) => None,
+        Err(error) => Some(format!("Couldn't save the login for next time: {error}")),
+    };
+    _ = this.update(cx, |this, cx| {
+        // A new login, a new token: its cache is new too, opened by the workspace.
+        let cache = Rc::new(Cache::default());
+        this.logged_in(session, me, notice.map(Into::into), cache, cx);
+    });
+}
+
 async fn resume(
     server: String,
     cx: &mut AsyncWindowContext,
@@ -1225,7 +1343,51 @@ impl Render for Login {
 
                 Stage::Form => {
                     let options = self.chosen.as_ref().map(|chosen| &chosen.options);
-                    let content = if options.is_some_and(|options| options.password_form) {
+                    // Single sign-on: a button per service, in the server's
+                    // colors; or, where its sign-on can't reach apps, why not.
+                    let services = self
+                        .chosen
+                        .as_ref()
+                        .map(|chosen| (chosen.services.clone(), chosen.single_sign_on))
+                        .unwrap_or_default();
+                    let single_sign_on = match services {
+                        (services, _) if services.is_empty() => None,
+                        (services, true) => Some(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(services.into_iter().enumerate().map(|(i, service)| {
+                                    let label = service.label.clone();
+                                    service_button(i, &service, cx)
+                                        .w_full()
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_single_sign_on(service.clone(), cx)
+                                        }))
+                                }))
+                                .into_any_element(),
+                        ),
+                        (services, false) => Some(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(format!(
+                                    "{host} also offers single sign-on ({}), which needs a newer \
+                                     Rocket.Chat to reach apps: 8.7 with the modern OAuth flow \
+                                     on, or 9.0.",
+                                    services
+                                        .iter()
+                                        .map(|service| service.label.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ))
+                                .into_any_element(),
+                        ),
+                    };
+                    let password_form = options.is_some_and(|options| options.password_form);
+                    let content = if password_form {
                         let mut links = div().w_full().flex().flex_col().items_center().gap_1();
                         if options.is_some_and(|options| options.password_reset) {
                             links = links.child(
@@ -1288,13 +1450,21 @@ impl Render for Login {
                                     .child(links),
                             )
                             .into_any_element()
-                    } else {
+                    } else if single_sign_on.is_none() {
                         div()
-                            .child(format!(
-                                "{host} only offers single sign-on, which rockchat can't do yet."
-                            ))
+                            .child(format!("{host} offers no way to log in that rockchat can use."))
                             .into_any_element()
+                    } else {
+                        div().into_any_element()
                     };
+                    let content = div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(content)
+                        .children(single_sign_on)
+                        .into_any_element();
                     let invite = self.invite.map(|note| {
                         let (text, color) = match note {
                             InviteNote::Good => (
@@ -1411,6 +1581,44 @@ impl Render for Login {
                                             .label("Trust this certificate")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.trust_certificate(window, cx)
+                                            })),
+                                    ),
+                            )
+                            .into_any_element(),
+                    )
+                }
+
+                Stage::SingleSignOn { service } => {
+                    let service = service.clone();
+                    (
+                        Some("Continue in your browser".into()),
+                        None,
+                        v_form()
+                            .child(field().child(div().child(format!(
+                                "Log in with {} in the browser window that opened; rockchat \
+                                 continues once it's done.",
+                                service.label
+                            ))))
+                            .footer(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("back")
+                                            .ghost()
+                                            .label("Back")
+                                            .loading(self.busy)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                log::debug!("login: single sign-on given up");
+                                                this.show_form(window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("open-again")
+                                            .outline()
+                                            .label("Open it again")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.start_single_sign_on(service.clone(), cx)
                                             })),
                                     ),
                             )
@@ -1653,6 +1861,27 @@ impl Render for Login {
 }
 
 /// `https://chat.example.com` → `chat.example.com`, for showing.
+/// A single sign-on service's button, in the colors its admin chose, where
+/// they read as colors: tinted at rest, solid under the pointer.
+fn service_button(index: usize, service: &LoginService, cx: &App) -> Button {
+    let color = |css: &Option<String>| {
+        css.as_deref()
+            .and_then(|css| Rgba::try_from(css).ok())
+            .map(Hsla::from)
+    };
+    let button = Button::new(("single-sign-on", index));
+    match (color(&service.button_color), color(&service.label_color)) {
+        (Some(background), foreground) => button.custom(
+            ButtonCustomVariant::new(cx)
+                .color(background)
+                .foreground(foreground.unwrap_or(cx.theme().foreground))
+                .hover(background)
+                .active(background.opacity(0.85)),
+        ),
+        _ => button.outline(),
+    }
+}
+
 fn host(server: &str) -> &str {
     server.split_once("://").map_or(server, |(_, rest)| rest)
 }
