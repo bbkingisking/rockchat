@@ -2892,17 +2892,31 @@ fn codes_dialog(
     let theme = cx.theme();
     let all = codes.join("\n");
     let (save, done) = (this.clone(), this);
+    // The codes, with Copy in the box's top right corner.
     let grid = div()
-        .grid()
-        .grid_cols(2)
-        .gap_x_6()
-        .gap_y_1()
-        .px_4()
-        .py_3()
+        .relative()
         .rounded(px(6.))
         .bg(theme.muted)
-        .font_family(theme.mono_font_family.clone())
-        .children(codes.iter().map(|code| div().child(code.clone())));
+        .child(
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap_x_6()
+                .gap_y_1()
+                .pl_4()
+                .pr_10()
+                .py_3()
+                .font_family(theme.mono_font_family.clone())
+                .children(codes.iter().map(|code| div().child(code.clone()))),
+        )
+        .child(
+            div().absolute().top_1().right_1().child(
+                Clipboard::new("copy-codes")
+                    .value(all)
+                    .tooltip("Copy them all")
+                    .small(),
+            ),
+        );
     dialog
         .w(px(420.))
         .title("Your backup codes")
@@ -2924,19 +2938,12 @@ fn codes_dialog(
                 .justify_between()
                 .w_full()
                 .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(Clipboard::new("copy-codes").value(all).label("Copy"))
-                        .child(
-                            Button::new("save-codes")
-                                .outline()
-                                .label("Save to file…")
-                                .on_click(move |_, window, cx| {
-                                    _ = save
-                                        .update(cx, |account, cx| account.save_codes(window, cx));
-                                }),
-                        ),
+                    Button::new("save-codes")
+                        .outline()
+                        .label("Save to file…")
+                        .on_click(move |_, window, cx| {
+                            _ = save.update(cx, |account, cx| account.save_codes(window, cx));
+                        }),
                 )
                 .child(Button::new("codes-done").primary().label("Done").on_click(
                     move |_, window, cx| {
