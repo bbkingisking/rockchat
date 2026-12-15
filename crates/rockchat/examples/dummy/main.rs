@@ -44,6 +44,9 @@ async fn main() {
     } else {
         ", no 2FA (DUMMY_2FA=1 asks for it)".to_owned()
     };
+    if !world::access_tokens_allowed() {
+        println!("  no personal access tokens for the tester (DUMMY_NO_TOKENS=1)");
+    }
     if world::requires_two_factor() {
         println!("  the user role requires 2FA (DUMMY_REQUIRE_2FA=1)");
     }

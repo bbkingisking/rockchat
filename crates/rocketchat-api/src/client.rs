@@ -433,6 +433,67 @@ impl Session {
         Ok(response.codes)
     }
 
+    /// Your personal access tokens. Without the permission to have any
+    /// (`create-personal-access-tokens`), an `error-unauthorized` error.
+    pub async fn access_tokens(&self) -> Result<Vec<crate::user::AccessToken>, Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            tokens: Vec<crate::user::AccessToken>,
+        }
+        let request = self.authenticate(self.client.get("/api/v1/users.getPersonalAccessTokens"));
+        let response: Response = send(request).await?;
+        Ok(response.tokens)
+    }
+
+    /// Makes a personal access token called `name`, which gets in without
+    /// 2FA's second check if `ignore_two_factor`; returns the token, which
+    /// the server never shows again. Needs a second check; a name already
+    /// used is an `error-token-already-exists` error.
+    pub async fn make_access_token(
+        &self,
+        name: &str,
+        ignore_two_factor: bool,
+        check: Option<&TwoFactorCode>,
+    ) -> Result<String, Error> {
+        let request = self
+            .authenticate(
+                self.client
+                    .post("/api/v1/users.generatePersonalAccessToken"),
+            )
+            .json(&json!({ "tokenName": name, "bypassTwoFactor": ignore_two_factor }));
+        let response: TokenResponse = send(with_check(request, check)).await?;
+        Ok(response.token)
+    }
+
+    /// Replaces the token called `name` with a new one, which it returns;
+    /// the old one stops working at once. Needs a second check.
+    pub async fn regenerate_access_token(
+        &self,
+        name: &str,
+        check: Option<&TwoFactorCode>,
+    ) -> Result<String, Error> {
+        let request = self
+            .authenticate(
+                self.client
+                    .post("/api/v1/users.regeneratePersonalAccessToken"),
+            )
+            .json(&json!({ "tokenName": name }));
+        let response: TokenResponse = send(with_check(request, check)).await?;
+        Ok(response.token)
+    }
+
+    /// Removes the token called `name`. Needs a second check.
+    pub async fn remove_access_token(
+        &self,
+        name: &str,
+        check: Option<&TwoFactorCode>,
+    ) -> Result<(), Error> {
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.removePersonalAccessToken"))
+            .json(&json!({ "tokenName": name }));
+        send_raw(with_check(request, check)).await.map(drop)
+    }
+
     /// The server's roles, with whether each requires 2FA.
     pub async fn roles(&self) -> Result<Vec<crate::user::Role>, Error> {
         #[derive(Deserialize)]
@@ -990,6 +1051,11 @@ fn with_check(request: RequestBuilder, check: Option<&TwoFactorCode>) -> Request
             .header("x-2fa-method", method),
         None => request,
     }
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    token: String,
 }
 
 #[derive(Deserialize)]

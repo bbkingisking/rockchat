@@ -436,6 +436,17 @@ async fn check_profile(session: &Session) {
             ),
         }
     }
+    // Only read: making or removing tokens is never probed.
+    match session.access_tokens().await {
+        Ok(tokens) => println!(
+            "GET /api/v1/users.getPersonalAccessTokens → {} tokens",
+            tokens.len()
+        ),
+        Err(error) => println!(
+            "GET /api/v1/users.getPersonalAccessTokens → {}",
+            describe(&error)
+        ),
+    }
     match session.roles().await {
         Ok(roles) => {
             let required: Vec<_> = roles

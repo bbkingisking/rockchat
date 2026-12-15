@@ -42,6 +42,19 @@ pub fn router(world: Shared) -> Router {
             get(totp_codes_remaining),
         )
         .route("/api/v1/roles.list", get(roles_list))
+        .route("/api/v1/users.getPersonalAccessTokens", get(access_tokens))
+        .route(
+            "/api/v1/users.generatePersonalAccessToken",
+            post(make_access_token),
+        )
+        .route(
+            "/api/v1/users.regeneratePersonalAccessToken",
+            post(regenerate_access_token),
+        )
+        .route(
+            "/api/v1/users.removePersonalAccessToken",
+            post(remove_access_token),
+        )
         .route("/api/v1/users.2fa.enableEmail", post(enable_email_2fa))
         .route("/api/v1/users.2fa.disableEmail", post(disable_email_2fa))
         .route("/api/v1/users.resetAvatar", post(reset_avatar))
@@ -353,6 +366,15 @@ async fn roles_list(State(world): State<Shared>, headers: HeaderMap) -> Response
 /// Twelve backup codes, eight letters and digits each, as the real server's;
 /// made up from the clock (a dummy needs no better).
 fn new_backup_codes() -> Vec<String> {
+    let text = random_text(12 * 8);
+    text.as_bytes()
+        .chunks(8)
+        .map(|code| String::from_utf8_lossy(code).into_owned())
+        .collect()
+}
+
+/// `len` letters and digits, made up from the clock.
+fn random_text(len: usize) -> String {
     const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     let mut state = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -365,7 +387,134 @@ fn new_backup_codes() -> Vec<String> {
         state ^= state << 17;
         CHARS[(state % CHARS.len() as u64) as usize] as char
     };
-    (0..12).map(|_| (0..8).map(|_| next()).collect()).collect()
+    (0..len).map(|_| next()).collect()
+}
+
+/// Without the permission, as the real server (8.9): listing fails with
+/// the code only in `error`'s sentence; the others with `not-authorized`.
+fn no_access_tokens(listing: bool) -> Option<Response> {
+    if world::access_tokens_allowed() {
+        return None;
+    }
+    let body = if listing {
+        json!({ "success": false,
+            "error": "User does not have the permissions required for this action [error-unauthorized]" })
+    } else {
+        json!({ "success": false, "error": "Not Authorized [not-authorized]",
+            "errorType": "not-authorized" })
+    };
+    Some((StatusCode::BAD_REQUEST, axum::Json(body)).into_response())
+}
+
+/// An error as the real server words most: a sentence with the code in
+/// brackets, and the code again in `errorType`.
+fn typed_error(code: &str, sentence: &str) -> Response {
+    let body =
+        json!({ "success": false, "error": format!("{sentence} [{code}]"), "errorType": code });
+    (StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
+}
+
+async fn access_tokens(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = no_access_tokens(true) {
+            return refused;
+        }
+        let tokens: Vec<_> = world
+            .profile
+            .access_tokens
+            .iter()
+            .map(|(name, made, token, ignores)| {
+                json!({
+                    "name": name,
+                    "createdAt": Dates::Iso.of(*made),
+                    "lastTokenPart": token[token.len() - 6..],
+                    "bypassTwoFactor": ignores,
+                })
+            })
+            .collect();
+        ok(json!({ "tokens": tokens }))
+    })
+}
+
+async fn make_access_token(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = no_access_tokens(false).or_else(|| second_check(world, &headers)) {
+            return refused;
+        }
+        let name = body["tokenName"].as_str().unwrap_or("").trim().to_owned();
+        if name.is_empty() {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "The 'tokenName' param is required",
+                "",
+            );
+        }
+        if world
+            .profile
+            .access_tokens
+            .iter()
+            .any(|token| token.0 == name)
+        {
+            return typed_error(
+                "error-token-already-exists",
+                "A token with this name already exists",
+            );
+        }
+        let token = random_text(43);
+        let ignores = body["bypassTwoFactor"].as_bool().unwrap_or(false);
+        world
+            .profile
+            .access_tokens
+            .push((name, Timestamp::now(), token.clone(), ignores));
+        ok(json!({ "token": token }))
+    })
+}
+
+async fn regenerate_access_token(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = no_access_tokens(false).or_else(|| second_check(world, &headers)) {
+            return refused;
+        }
+        let name = body["tokenName"].as_str().unwrap_or("");
+        let Some(found) = world
+            .profile
+            .access_tokens
+            .iter_mut()
+            .find(|token| token.0 == name)
+        else {
+            return typed_error("error-token-does-not-exists", "Token does not exist");
+        };
+        found.1 = Timestamp::now();
+        found.2 = random_text(43);
+        ok(json!({ "token": found.2 }))
+    })
+}
+
+async fn remove_access_token(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = no_access_tokens(false).or_else(|| second_check(world, &headers)) {
+            return refused;
+        }
+        let name = body["tokenName"].as_str().unwrap_or("");
+        let before = world.profile.access_tokens.len();
+        world.profile.access_tokens.retain(|token| token.0 != name);
+        if world.profile.access_tokens.len() == before {
+            return typed_error("error-token-does-not-exists", "Token does not exist");
+        }
+        ok(json!({}))
+    })
 }
 
 /// 2FA by email: the tester's email is verified, so it may be turned on.

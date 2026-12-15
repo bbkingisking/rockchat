@@ -28,6 +28,11 @@ pub fn two_factor() -> bool {
 pub fn requires_two_factor() -> bool {
     std::env::var("DUMMY_REQUIRE_2FA").is_ok_and(|value| value == "1")
 }
+/// Whether the tester may have personal access tokens: all but with
+/// `DUMMY_NO_TOKENS=1`.
+pub fn access_tokens_allowed() -> bool {
+    std::env::var("DUMMY_NO_TOKENS").map_or(true, |value| value != "1")
+}
 /// Whether the server lets people reset a forgotten password, as real ones
 /// do by default: all but with `DUMMY_NO_RESET=1`.
 pub fn password_reset() -> bool {
@@ -78,6 +83,8 @@ pub struct Profile {
     pub app_2fa: bool,
     pub email_2fa: bool,
     pub backup_codes: Vec<String>,
+    /// Personal access tokens: name, made at, token, whether it ignores 2FA.
+    pub access_tokens: Vec<(String, Timestamp, String, bool)>,
 }
 
 /// An account made by signing up.
@@ -826,6 +833,7 @@ pub fn generate() -> World {
             app_2fa: two_factor(),
             email_2fa: false,
             backup_codes: Vec::new(),
+            access_tokens: Vec::new(),
         },
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,

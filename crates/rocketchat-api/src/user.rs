@@ -163,6 +163,22 @@ impl From<RawProfile> for Profile {
     }
 }
 
+/// One of your personal access tokens, as listed: the token itself is only
+/// ever given when made or regenerated.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AccessToken {
+    /// Its name, unique among yours: what regenerating and removing go by.
+    pub name: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: jiff::Timestamp,
+    /// The token's last few characters (six on 8.9), to tell it apart.
+    #[serde(rename = "lastTokenPart")]
+    pub last_part: String,
+    /// Whether it gets in without 2FA's second check.
+    #[serde(rename = "bypassTwoFactor", default)]
+    pub ignores_two_factor: bool,
+}
+
 /// A role on the server (`admin`, `user`, ...), from `roles.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Role {
@@ -232,6 +248,22 @@ mod tests {
         assert_eq!(profile.bio, None);
         assert!(profile.has_password && profile.two_factor_email && !profile.two_factor_app);
         assert_eq!(profile.roles, ["user"]);
+    }
+
+    #[test]
+    fn access_token_from_list() {
+        // From the test server's users.getPersonalAccessTokens (8.9).
+        let token: super::AccessToken = serde_json::from_value(serde_json::json!({
+            "name": "lab-1",
+            "createdAt": "2026-12-15T04:23:19.011Z",
+            "lastTokenPart": "cKQTbT",
+            "bypassTwoFactor": true,
+        }))
+        .unwrap();
+        assert_eq!(token.name, "lab-1");
+        assert_eq!(token.last_part, "cKQTbT");
+        assert!(token.ignores_two_factor);
+        assert_eq!(token.created_at.to_string(), "2026-12-15T04:23:19.011Z");
     }
 
     #[test]

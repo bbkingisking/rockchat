@@ -106,7 +106,11 @@
     - name: End-to-end encryption password, reset key
       status: no
     - name: Personal access tokens
-      status: no
+      status: yes
+      # Managing your own on Access tokens in My account: make (optionally
+      # skipping 2FA), regenerate, remove; shown once, with your user ID.
+      # Without the permission, the page says so. Logging in with one is the
+      # library's (the probe does), not the app's.
     - name: "My devices: see and log out other sessions"
       status: never
     - name: Download / export my data

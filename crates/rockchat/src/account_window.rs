@@ -11,7 +11,9 @@
 //! password) asks for the code or password in a dialog.
 
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
@@ -25,6 +27,7 @@ use rocketchat_api::auth::{AppTwoFactorSetup, TwoFactorCode, TwoFactorMethod};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::server::AccountOptions;
+use rocketchat_api::user::AccessToken;
 use rocketchat_api::user::{Profile, ProfileChanges};
 use rocketchat_api::{Error, Session};
 
@@ -99,16 +102,18 @@ enum Page {
     Profile,
     Password,
     Security,
+    Tokens,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Profile, Page::Password, Page::Security];
+    const ALL: [Page; 4] = [Page::Profile, Page::Password, Page::Security, Page::Tokens];
 
     fn name(self) -> &'static str {
         match self {
             Page::Profile => "Profile",
             Page::Password => "Password",
             Page::Security => "Security",
+            Page::Tokens => "Access tokens",
         }
     }
 }
@@ -205,6 +210,10 @@ enum Action {
     /// Finishing that, with the app's code.
     FinishApp(String),
     StopEmailCodes,
+    /// A new access token: its name, and whether it skips 2FA.
+    MakeToken(String, bool),
+    RegenerateToken(String),
+    RemoveToken(String),
 }
 
 impl Action {
@@ -215,6 +224,9 @@ impl Action {
             Action::StartApp => "starting 2FA by app".into(),
             Action::FinishApp(_) => "finishing 2FA by app".into(),
             Action::StopEmailCodes => "turning email codes off".into(),
+            Action::MakeToken(..) => "making an access token".into(),
+            Action::RegenerateToken(_) => "regenerating an access token".into(),
+            Action::RemoveToken(_) => "removing an access token".into(),
         }
     }
 }
@@ -225,6 +237,25 @@ enum Done {
     StartedApp(AppTwoFactorSetup),
     AppOn(Vec<String>),
     StoppedEmailCodes,
+    /// A token made or regenerated: its name and the token itself.
+    Token(String, String),
+    TokenRemoved,
+}
+
+/// Your access tokens, as the Tokens page knows them.
+enum Tokens {
+    Loading,
+    /// The server doesn't let you have any (no `create-personal-access-tokens`).
+    NotAllowed,
+    Failed(String),
+    Listed(Vec<AccessToken>),
+}
+
+/// Making a token, in its dialog.
+struct NewToken {
+    ignore_two_factor: bool,
+    /// The name typed is already one of yours.
+    taken: bool,
 }
 
 /// An action waiting for the second check the server asked for.
@@ -325,6 +356,11 @@ pub struct AccountWindow {
     ask_app_code: Option<AskAppCode>,
     /// Backup codes to show, once.
     shown_codes: Option<Vec<String>>,
+    tokens: Tokens,
+    token_name: Entity<InputState>,
+    new_token: Option<NewToken>,
+    /// A token just made or regenerated, shown once: its name and itself.
+    shown_token: Option<(String, String)>,
     /// The 2FA dialog (setting up, asking for a code, the backup codes)
     /// while one is open.
     security_dialog: Option<DialogId>,
@@ -354,6 +390,7 @@ impl AccountWindow {
         let picture_link =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/me.png"));
         let app_code = cx.new(|cx| InputState::new(window, cx));
+        let token_name = cx.new(|cx| InputState::new(window, cx));
         // Typing changes what Save can do; Enter does what the nearest
         // button does.
         let mut _subscriptions = Vec::new();
@@ -401,6 +438,10 @@ impl AccountWindow {
             app_setup: None,
             ask_app_code: None,
             shown_codes: None,
+            tokens: Tokens::Loading,
+            token_name,
+            new_token: None,
+            shown_token: None,
             security_dialog: None,
             outcome: None,
             busy: false,
@@ -445,12 +486,14 @@ impl AccountWindow {
                     codes_left,
                     required,
                 };
-                Ok::<_, Error>((profile, options, security))
+                let tokens = list_tokens(&session).await;
+                Ok::<_, Error>((profile, options, security, tokens))
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok((profile, options, security)) => {
+                    Ok((profile, options, security, tokens)) => {
+                        this.tokens = tokens;
                         log::debug!(
                             "account window: loaded; may change {options:?}; 2FA calls: {}; \
                              2FA required: {}",
@@ -963,6 +1006,18 @@ impl AccountWindow {
                         .stop_email_two_factor(check)
                         .await
                         .map(|()| Done::StoppedEmailCodes),
+                    Action::MakeToken(name, ignore) => session
+                        .make_access_token(&name, ignore, check)
+                        .await
+                        .map(|token| Done::Token(name, token)),
+                    Action::RegenerateToken(name) => session
+                        .regenerate_access_token(&name, check)
+                        .await
+                        .map(|token| Done::Token(name, token)),
+                    Action::RemoveToken(name) => session
+                        .remove_access_token(&name, check)
+                        .await
+                        .map(|()| Done::TokenRemoved),
                 }
             })
             .await;
@@ -1101,6 +1156,19 @@ impl AccountWindow {
                 self.set_two_factor(None, Some(false));
                 self.outcome = Some(Outcome::Saved("Email codes are off."));
             }
+            Done::Token(name, token) => {
+                log::debug!("account window: access token ready; showing it once");
+                self.new_token = None;
+                self.close_security_dialog(window, cx);
+                self.shown_token = Some((name, token));
+                self.open_security_dialog(window, cx);
+                self.reload_tokens(window, cx);
+            }
+            Done::TokenRemoved => {
+                log::debug!("account window: access token removed");
+                self.outcome = Some(Outcome::Saved("Token removed."));
+                self.reload_tokens(window, cx);
+            }
         }
     }
 
@@ -1116,6 +1184,19 @@ impl AccountWindow {
                     input.set_value("", window, cx);
                     input.focus(window, cx);
                 });
+            }
+            // A name already used: said in its dialog, which stays.
+            Action::MakeToken(..) if code_of(error) == Some("error-token-already-exists") => {
+                if let Some(new_token) = &mut self.new_token {
+                    new_token.taken = true;
+                }
+                self.token_name
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            Action::MakeToken(..) | Action::RegenerateToken(_) | Action::RemoveToken(_) => {
+                self.new_token = None;
+                self.close_security_dialog(window, cx);
+                self.outcome = Some(Outcome::Failed(format!("Not done: {error}")));
             }
             Action::Profile(_) => self.outcome = Some(Outcome::Failed(describe_error(error))),
             _ => self.outcome = Some(Outcome::Failed(describe_two_factor_error(error))),
@@ -1322,6 +1403,97 @@ impl AccountWindow {
         .detach();
     }
 
+    /// The token list again, after a change.
+    fn reload_tokens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let tokens = tokio_bridge::run(async move { list_tokens(&session).await }).await;
+            _ = this.update(cx, |this, cx| {
+                this.tokens = tokens;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// New token…: its dialog, asking for a name.
+    fn ask_token_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        log::debug!("account window: a new access token");
+        self.new_token = Some(NewToken {
+            ignore_two_factor: false,
+            taken: false,
+        });
+        self.token_name
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.open_security_dialog(window, cx);
+    }
+
+    /// Make, in the new token's dialog.
+    fn make_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new_token) = &mut self.new_token else {
+            return;
+        };
+        let name = self.token_name.read(cx).value().trim().to_owned();
+        if name.is_empty() || self.busy {
+            return;
+        }
+        new_token.taken = false;
+        let ignore = new_token.ignore_two_factor;
+        self.run(Action::MakeToken(name, ignore), None, window, cx);
+    }
+
+    /// Regenerate… or Remove… on a token: asked first, as it can't be undone.
+    fn confirm_token(
+        &mut self,
+        name: String,
+        remove: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let name = name.clone();
+            let (title, text, button) = if remove {
+                (
+                    format!("Remove “{name}”?"),
+                    "Anything using this token can no longer get in.",
+                    "Remove",
+                )
+            } else {
+                (
+                    format!("Regenerate “{name}”?"),
+                    "It gets a new token; anything using the old one can no longer get in.",
+                    "Regenerate",
+                )
+            };
+            alert
+                .title(title)
+                .description(text)
+                .show_cancel(true)
+                .ok_text(button)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
+                    let name = name.clone();
+                    _ = this.update(cx, |account, cx| {
+                        let action = if remove {
+                            Action::RemoveToken(name)
+                        } else {
+                            Action::RegenerateToken(name)
+                        };
+                        account.run(action, None, window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
     fn close_security_dialog(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(id) = self.security_dialog.take() {
             window.close_dialog_by_id(id, cx);
@@ -1331,12 +1503,18 @@ impl AccountWindow {
     /// The 2FA dialog for what's going on: setting up, asking for a code,
     /// or the backup codes. Built again on every frame it shows.
     fn open_security_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.app_code.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus(window, cx);
-        });
+        if self.new_token.is_some() {
+            self.token_name
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.app_code.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+        }
         let this = cx.entity().downgrade();
         let app_code = self.app_code.clone();
+        let token_name = self.token_name.clone();
         let id = window.open_dialog(cx, move |dialog, _, cx| {
             let Some(account) = this.upgrade() else {
                 return dialog;
@@ -1359,6 +1537,8 @@ impl AccountWindow {
                             account.finish_app(window, cx);
                         } else if account.ask_app_code.is_some() {
                             account.use_app_code(window, cx);
+                        } else if account.new_token.is_some() {
+                            account.make_token(window, cx);
                         } else {
                             close = true;
                         }
@@ -1372,6 +1552,18 @@ impl AccountWindow {
                 ask_code_dialog(dialog, ask, &app_code, account.busy, this.clone(), cx)
             } else if let Some(codes) = &account.shown_codes {
                 codes_dialog(dialog, codes, this.clone(), cx)
+            } else if let Some(new_token) = &account.new_token {
+                new_token_dialog(
+                    dialog,
+                    new_token,
+                    &token_name,
+                    account.busy,
+                    this.clone(),
+                    cx,
+                )
+            } else if let Some((name, token)) = &account.shown_token {
+                let user_id = account.session.credentials().user_id.clone();
+                token_dialog(dialog, name, token, &user_id, this.clone(), cx)
             } else {
                 dialog
             }
@@ -1388,6 +1580,8 @@ impl AccountWindow {
         }
         self.ask_app_code = None;
         self.shown_codes = None;
+        self.new_token = None;
+        self.shown_token = None;
         cx.notify();
     }
 
@@ -1453,7 +1647,7 @@ impl AccountWindow {
     /// the left, the control on the right.
     fn row(
         &self,
-        title: &'static str,
+        title: impl Into<SharedString>,
         description: String,
         control: impl IntoElement,
         cx: &App,
@@ -1474,7 +1668,7 @@ impl AccountWindow {
                     .gap_0p5()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().font_medium().child(title))
+                    .child(div().text_sm().font_medium().child(title.into()))
                     .child(
                         div()
                             .text_xs()
@@ -1789,6 +1983,95 @@ impl AccountWindow {
         page
     }
 
+    fn tokens_page(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let allowed = !matches!(self.tokens, Tokens::NotAllowed);
+        let busy = self.busy;
+        let mut page =
+            div()
+                .flex()
+                .flex_col()
+                .child(Self::heading("Access tokens"))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap_6()
+                        .pb_3()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(
+                            if allowed {
+                                "Tokens let scripts and other apps use your account \
+                                 without your password. Each is shown once, when made."
+                            } else {
+                                "Your server doesn't allow you to manage your own access tokens."
+                            },
+                        ))
+                        .child(
+                            Button::new("new-token")
+                                .outline()
+                                .small()
+                                .label("New token…")
+                                .disabled(busy || !matches!(self.tokens, Tokens::Listed(_)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ask_token_name(window, cx)
+                                })),
+                        ),
+                );
+        let note = |text: String| div().pt_3().text_sm().text_color(muted).child(text);
+        match &self.tokens {
+            Tokens::Loading => page = page.child(note("Loading…".into())),
+            Tokens::NotAllowed => {}
+            Tokens::Failed(error) => {
+                page = page.child(note(format!("Couldn't load them: {error}")))
+            }
+            Tokens::Listed(tokens) if tokens.is_empty() => {
+                page = page.child(note("You have none.".into()))
+            }
+            Tokens::Listed(tokens) => {
+                for token in tokens {
+                    let made = token
+                        .created_at
+                        .to_zoned_datetime(jiff::tz::TimeZone::system())
+                        .strftime("%b %-d, %Y");
+                    let mut description = format!("Made {made} · ends in {}", token.last_part);
+                    if token.ignores_two_factor {
+                        description.push_str(" · skips 2FA");
+                    }
+                    let (regenerate, remove) = (token.name.clone(), token.name.clone());
+                    let buttons = div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new(SharedString::from(format!("regen-{}", token.name)))
+                                .outline()
+                                .small()
+                                .label("Regenerate…")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_token(regenerate.clone(), false, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("remove-{}", token.name)))
+                                .outline()
+                                .small()
+                                .label("Remove…")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_token(remove.clone(), true, window, cx)
+                                })),
+                        );
+                    page = page.child(self.row(token.name.clone(), description, buttons, cx));
+                }
+            }
+        }
+        page
+    }
+
     /// Under every page: what the last save said on the left, the page's
     /// buttons on the right.
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1849,8 +2132,8 @@ impl AccountWindow {
                     )
                 })
             }
-            // Its buttons are in its rows.
-            Page::Security => div(),
+            // Their buttons are in their rows.
+            Page::Security | Page::Tokens => div(),
         };
         div()
             .flex_none()
@@ -1936,6 +2219,176 @@ fn on_off(id: &'static str, on: bool, disabled: bool, no_on: bool) -> ButtonGrou
                 .min_w_0()
                 .label("Off")
                 .selected(!on),
+        )
+}
+
+/// Your access tokens, or why there are none to show.
+async fn list_tokens(session: &Session) -> Tokens {
+    match session.access_tokens().await {
+        Ok(tokens) => Tokens::Listed(tokens),
+        // Without the permission: the code only in the sentence (8.9).
+        Err(Error::Api(api)) if api.code().contains("error-unauthorized") => {
+            log::debug!("account window: no access tokens allowed");
+            Tokens::NotAllowed
+        }
+        Err(error) => {
+            log::debug!("account window: couldn't list access tokens: {error}");
+            Tokens::Failed(error.to_string())
+        }
+    }
+}
+
+/// The server's code for an error, if it gave one.
+fn code_of(error: &Error) -> Option<&str> {
+    match error {
+        Error::Api(api) => Some(api.code()),
+        _ => None,
+    }
+}
+
+/// Making an access token: its name, and whether it skips 2FA.
+fn new_token_dialog(
+    dialog: Dialog,
+    new_token: &NewToken,
+    name: &Entity<InputState>,
+    busy: bool,
+    this: WeakEntity<AccountWindow>,
+    cx: &App,
+) -> Dialog {
+    let theme = cx.theme();
+    let (toggle, cancel, make) = (this.clone(), this.clone(), this);
+    dialog
+        .w(px(420.))
+        .title("New access token")
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(explanation(
+                    "A name, to tell it apart from your others:",
+                    cx,
+                ))
+                .child(Input::new(name))
+                .when(new_token.taken, |body| {
+                    body.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child("You already have a token with that name."),
+                    )
+                })
+                .child(
+                    Checkbox::new("skip-2fa")
+                        .label("Skip two-factor authentication when it's used")
+                        .checked(new_token.ignore_two_factor)
+                        .on_click(move |checked: &bool, _, cx| {
+                            let checked = *checked;
+                            _ = toggle.update(cx, |account, cx| {
+                                if let Some(new_token) = &mut account.new_token {
+                                    new_token.ignore_two_factor = checked;
+                                }
+                                cx.notify();
+                            });
+                        }),
+                ),
+        )
+        .footer(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("cancel-token")
+                        .ghost()
+                        .label("Cancel")
+                        .on_click(move |_, window, cx| {
+                            _ = cancel.update(cx, |account, cx| {
+                                account.close_security_dialog(window, cx);
+                                account.security_dialog_closed(cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("make-token")
+                        .primary()
+                        .label("Make")
+                        .loading(busy)
+                        .on_click(move |_, window, cx| {
+                            _ = make.update(cx, |account, cx| account.make_token(window, cx));
+                        }),
+                ),
+        )
+}
+
+/// A token just made or regenerated, shown once, with the user id that
+/// goes with it.
+fn token_dialog(
+    dialog: Dialog,
+    name: &str,
+    token: &str,
+    user_id: &str,
+    this: WeakEntity<AccountWindow>,
+    cx: &App,
+) -> Dialog {
+    let theme = cx.theme();
+    let value = |id: &'static str, label: &'static str, text: &str| {
+        let text = text.to_owned();
+        let copy = text.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(explanation(label, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.))
+                    .bg(theme.muted)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_sm()
+                            .child(text),
+                    )
+                    .child(Clipboard::new(id).value(copy).label("Copy").xsmall()),
+            )
+    };
+    dialog
+        .w(px(460.))
+        .title(format!("Your token “{name}”"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(explanation(
+                    "Copy it now: it won't be shown again. It goes with your user ID \
+                     (the X-Auth-Token and X-User-Id headers).",
+                    cx,
+                ))
+                .child(value("copy-token", "Token", token))
+                .child(value("copy-user-id", "Your user ID", user_id)),
+        )
+        .footer(
+            div().flex().justify_end().child(
+                Button::new("token-done")
+                    .primary()
+                    .label("Done")
+                    .on_click(move |_, window, cx| {
+                        _ = this.update(cx, |account, cx| {
+                            account.close_security_dialog(window, cx);
+                            account.security_dialog_closed(cx);
+                        });
+                    }),
+            ),
         )
 }
 
@@ -2071,15 +2524,10 @@ fn setup_dialog(
                                 .child(grouped(&secret)),
                         )
                         .child(
-                            Button::new("copy-key")
-                                .ghost()
-                                .xsmall()
+                            Clipboard::new("copy-key")
+                                .value(secret.clone())
                                 .label("Copy")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        secret.clone(),
-                                    ));
-                                }),
+                                .xsmall(),
                         ),
                 )
                 .child(explanation("Then enter the code the app shows:", cx))
@@ -2230,11 +2678,7 @@ fn codes_dialog(
                     div()
                         .flex()
                         .gap_2()
-                        .child(Button::new("copy-codes").outline().label("Copy").on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
-                            },
-                        ))
+                        .child(Clipboard::new("copy-codes").value(all).label("Copy"))
                         .child(
                             Button::new("save-codes")
                                 .outline()
@@ -2287,6 +2731,7 @@ impl Render for AccountWindow {
                         let (profile, options) = (profile.clone(), *options);
                         self.security_page(&profile, &options, cx)
                     }
+                    Page::Tokens => self.tokens_page(cx),
                 }
                 .into_any_element()
             }
