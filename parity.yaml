@@ -77,7 +77,10 @@
       # fingerprint; trusting pins that one certificate for that server, in
       # trusted-certificates.yaml. REST and the websocket both accept it.
     - name: Client certificates (mutual TLS)
-      status: no
+      status: yes
+      # A PEM or .p12 file, picked when the server asks, imported per server
+      # (0600, like the sessions). The official app asks the system's store
+      # instead (the Keychain, NSS)
     - name: HTTP proxy support
       # As REST does (HTTPS_PROXY, NO_PROXY, ..., then macOS's settings),
       # through a CONNECT tunnel; http:// proxies only

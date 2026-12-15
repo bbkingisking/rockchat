@@ -23,6 +23,8 @@ sha2 = "0.10"
 # The system's proxy rules for the websocket, as reqwest follows them for REST.
 http = "1.6"
 hyper-util = { version = "0.1.21", features = ["client-proxy", "client-proxy-system"] }
+p12-keystore = "0.4"
+rustls-pki-types = { version = "1", features = ["std"] }
 
 [dev-dependencies]
 rpassword = "7.5.5"

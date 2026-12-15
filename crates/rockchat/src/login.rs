@@ -158,6 +158,20 @@ enum Stage {
         client: Client,
         certificate: UntrustedCertificate,
     },
+    /// The server asks for a certificate from us (mutual TLS): pick a file.
+    ClientCertificate {
+        client: Client,
+        /// Whose certificate the server didn't take, if it was given one.
+        refused: Option<String>,
+        /// A file picked that needs a password, for the password field.
+        picked: Option<PickedFile>,
+    },
+}
+
+/// A certificate file picked, waiting for its password.
+struct PickedFile {
+    name: String,
+    contents: Vec<u8>,
 }
 
 /// What a new account waits for before it can log in.
@@ -210,6 +224,8 @@ pub struct Login {
     password: Entity<InputState>,
     /// Where to send a password reset link.
     email: Entity<InputState>,
+    /// A client certificate file's password.
+    certificate_password: Entity<InputState>,
     /// The 2FA code, one box per digit.
     code: Entity<OtpState>,
     /// The sign-up card's.
@@ -291,6 +307,7 @@ impl Login {
                 .default_value(password)
         });
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
+        let certificate_password = cx.new(|cx| InputState::new(window, cx).masked(true));
         // Authenticator apps show 6 digits.
         let code = cx.new(|cx| OtpState::new(6, window, cx));
         let new_account = NewAccount {
@@ -303,17 +320,18 @@ impl Login {
         };
 
         // Pressing Enter in any field does what the card's button does.
-        let mut _subscriptions: Vec<_> = [&server, &username, &password, &email]
-            .into_iter()
-            .chain(new_account.fields())
-            .map(|input| {
-                cx.subscribe_in(input, window, |this, _, event, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit(window, cx);
-                    }
+        let mut _subscriptions: Vec<_> =
+            [&server, &username, &password, &email, &certificate_password]
+                .into_iter()
+                .chain(new_account.fields())
+                .map(|input| {
+                    cx.subscribe_in(input, window, |this, _, event, window, cx| {
+                        if let InputEvent::PressEnter { .. } = event {
+                            this.submit(window, cx);
+                        }
+                    })
                 })
-            })
-            .collect();
+                .collect();
         // As the sign-up card is filled in, its password rules tick off and
         // its button comes on.
         for input in new_account.fields() {
@@ -372,6 +390,7 @@ impl Login {
             username,
             password,
             email,
+            certificate_password,
             code,
             new_account,
             error: None,
@@ -613,6 +632,18 @@ impl Login {
                                 certificate,
                             };
                         }
+                        None if client.client_certificate_requested() => {
+                            let refused = crate::client_certificates::for_server(&url)
+                                .map(|identity| identity.subject());
+                            log::debug!(
+                                "login: {url} asks for a client certificate; refused: {refused:?} ({error})"
+                            );
+                            this.stage = Stage::ClientCertificate {
+                                client,
+                                refused,
+                                picked: None,
+                            };
+                        }
                         None => this.error = Some(describe_server_error(&url, &error)),
                     },
                 }
@@ -669,6 +700,10 @@ impl Login {
             Stage::ForgotPassword => self.send_reset_link(window, cx),
             Stage::SignUp { .. } => self.sign_up(window, cx),
             Stage::ResetSent { .. } | Stage::SignedUp { .. } => self.show_form(window, cx),
+            Stage::ClientCertificate {
+                picked: Some(_), ..
+            } => self.open_certificate_file(window, cx),
+            Stage::ClientCertificate { picked: None, .. } => self.pick_certificate_file(window, cx),
             // Trusting a certificate takes a click, not Enter; single
             // sign-on happens in the browser.
             Stage::Restoring { .. } | Stage::Untrusted { .. } | Stage::SingleSignOn { .. } => {}
@@ -687,6 +722,107 @@ impl Login {
         crate::trusted_certificates::trust(client.server(), &certificate.fingerprint);
         self.stage = Stage::Server;
         self.choose_server(window, cx);
+    }
+
+    /// The system's file picker, for a client certificate; then opens it.
+    fn pick_certificate_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            log::debug!("login: client certificate file picked: {name}");
+            let read = cx
+                .background_spawn(async move { std::fs::read(&path) })
+                .await;
+            _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(contents) => {
+                    this.try_certificate(PickedFile { name, contents }, None, window, cx)
+                }
+                Err(error) => this.show_error(format!("Couldn't read {name}: {error}."), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The picked file again, with the password typed in.
+    fn open_certificate_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Stage::ClientCertificate { picked, .. } = &mut self.stage else {
+            return;
+        };
+        let Some(file) = picked.take() else {
+            return;
+        };
+        let password = self.certificate_password.read(cx).value().to_string();
+        self.try_certificate(file, Some(password), window, cx);
+    }
+
+    /// Reads `file` as a client certificate (off the main thread: a .p12's
+    /// encryption takes a moment): if it opens, imports it for this server
+    /// and connects again with it; if it needs a password, asks for one.
+    fn try_certificate(
+        &mut self,
+        file: PickedFile,
+        password: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use rocketchat_api::tls::{ClientIdentity, IdentityError};
+        self.start_request(window, cx, async move |this, cx| {
+            let (file, result) = cx
+                .background_spawn(async move {
+                    let result = ClientIdentity::read(&file.contents, password.as_deref());
+                    (file, result)
+                })
+                .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                let Stage::ClientCertificate { client, picked, .. } = &mut this.stage else {
+                    return;
+                };
+                let server = client.server().to_owned();
+                let name = file.name.clone();
+                match result {
+                    Ok(identity) => match crate::client_certificates::import(&server, &identity) {
+                        Ok(()) => {
+                            this.stage = Stage::Server;
+                            this.choose_server(window, cx);
+                        }
+                        Err(error) => {
+                            this.show_error(format!("Couldn't keep {name}: {error}."), cx)
+                        }
+                    },
+                    Err(error @ (IdentityError::NeedsPassword | IdentityError::WrongPassword)) => {
+                        log::debug!("login: {name}: {error}");
+                        let wrong = matches!(error, IdentityError::WrongPassword);
+                        *picked = Some(file);
+                        this.error =
+                            wrong.then(|| format!("That password doesn't open {name}.").into());
+                        this.certificate_password.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                    Err(error) => {
+                        log::debug!("login: {name} isn't usable: {error}");
+                        this.show_error(format!("{name} can't be used: {error}."), cx);
+                    }
+                }
+                cx.notify();
+            });
+        });
     }
 
     /// Opens the browser to log in with `service`; the server's page hands
@@ -1630,6 +1766,61 @@ impl Render for Login {
                                     ),
                             )
                             .into_any_element(),
+                    )
+                }
+
+                Stage::ClientCertificate {
+                    client,
+                    refused,
+                    picked,
+                } => {
+                    let server = self::host(client.server()).to_owned();
+                    let why = match refused {
+                        Some(subject) if !subject.is_empty() => format!(
+                            "{server} didn't accept the certificate for {subject}. Choose another."
+                        ),
+                        Some(_) => format!("{server} didn't accept the certificate. Choose another."),
+                        None => format!(
+                            "{server} asks for a certificate from you before it lets anyone in: \
+                             a file you were given for it, PEM or .p12."
+                        ),
+                    };
+                    let mut form = v_form().child(field().child(div().child(why)));
+                    let (id, label): (&str, &str) = match picked {
+                        Some(file) => {
+                            form = form.child(
+                                field()
+                                    .label(format!("Password for {}", file.name))
+                                    .child(Input::new(&self.certificate_password)),
+                            );
+                            ("open-certificate", "Open")
+                        }
+                        None => ("pick-certificate", "Choose a file…"),
+                    };
+                    (
+                        Some("Client certificate".into()),
+                        None,
+                        form.child(field().child(div().text_sm().text_color(muted).child(
+                            "rockchat keeps a copy for this server, readable only by you.",
+                        )))
+                        .footer(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(Button::new("back").ghost().label("Back").on_click(
+                                    cx.listener(|this, _, window, cx| this.change_server(window, cx)),
+                                ))
+                                .child(
+                                    Button::new(id)
+                                        .primary()
+                                        .label(label)
+                                        .loading(self.busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(window, cx)
+                                        })),
+                                ),
+                        )
+                        .into_any_element(),
                     )
                 }
 

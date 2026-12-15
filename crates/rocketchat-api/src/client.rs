@@ -34,7 +34,7 @@ use crate::server::{
     LoginClient, LoginOptions, LoginService, LoginServicesResponse, PasswordPolicy,
     PasswordPolicyResponse, PublicSetting, PublicSettingsResponse, ServerInfo,
 };
-use crate::tls::{Fingerprint, Tls, UntrustedCertificate};
+use crate::tls::{ClientIdentity, Fingerprint, Tls, UntrustedCertificate};
 use crate::user::{Presence, PresenceResponse, User, UserStatus};
 
 /// A connection to one Rocket.Chat server.
@@ -70,7 +70,18 @@ impl Client {
         server: impl Into<String>,
         trusted: Option<Fingerprint>,
     ) -> Result<Self, Error> {
-        let tls = Arc::new(Tls::new(trusted)?);
+        Self::with_certificates(server, trusted, None)
+    }
+
+    /// Like [`Client::trusting`], presenting `identity` to a server that
+    /// asks for a client certificate (mutual TLS). Whether it asked: see
+    /// [`Client::client_certificate_requested`].
+    pub fn with_certificates(
+        server: impl Into<String>,
+        trusted: Option<Fingerprint>,
+        identity: Option<&ClientIdentity>,
+    ) -> Result<Self, Error> {
+        let tls = Arc::new(Tls::new(trusted, identity)?);
         let builder = || {
             reqwest::Client::builder()
                 .use_preconfigured_tls(tls.rest.clone())
@@ -96,6 +107,14 @@ impl Client {
     /// user, who may choose to trust it (see [`Client::trusting`]).
     pub fn untrusted_certificate(&self) -> Option<UntrustedCertificate> {
         self.tls.rejected.lock().ok()?.clone()
+    }
+
+    /// Whether the server asked for a client certificate, on any connection
+    /// so far. With none given, it then usually refuses the connection: a
+    /// TLS error, or an HTTP error page. To show the user, who may pick one
+    /// (see [`Client::with_certificates`]).
+    pub fn client_certificate_requested(&self) -> bool {
+        self.tls.asked.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The websocket's TLS, the same checks as REST's.

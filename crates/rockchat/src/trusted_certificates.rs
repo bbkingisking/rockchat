@@ -51,8 +51,11 @@ pub fn trust(server: &str, fingerprint: &Fingerprint) {
     }
 }
 
-/// A client for `server`, accepting the certificate trusted for it, if any.
+/// A client for `server`, accepting the certificate trusted for it, if
+/// any, and presenting the client certificate imported for it, if any (see
+/// `client_certificates`).
 pub fn client(server: String) -> Result<Client, Error> {
     let trusted = for_server(&server);
-    Client::trusting(server, trusted)
+    let identity = crate::client_certificates::for_server(&server);
+    Client::with_certificates(server, trusted, identity.as_ref())
 }

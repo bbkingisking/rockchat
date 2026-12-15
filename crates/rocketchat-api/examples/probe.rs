@@ -20,6 +20,9 @@
 //! - RC_TRUST: the SHA-256 fingerprint of a certificate to trust although the
 //!   system doesn't (e.g. a self-signed one). If the server's certificate is
 //!   refused, the probe prints its fingerprint and why, and stops.
+//! - RC_CLIENT_CERT: a client certificate and its key, a PEM or PKCS#12 file,
+//!   for servers that ask for one (mutual TLS); RC_CLIENT_CERT_PASSWORD if it
+//!   needs one. If the server asks and none is given, the probe says so.
 //!
 //! The password and tokens are never printed.
 
@@ -37,7 +40,7 @@ use rocketchat_api::message::{self, Message};
 use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
 use rocketchat_api::server::LoginClient;
-use rocketchat_api::tls::Fingerprint;
+use rocketchat_api::tls::{ClientIdentity, Fingerprint};
 use rocketchat_api::user::UserStatus;
 use rocketchat_api::{Client, Error, Events, Realtime, Session};
 
@@ -52,7 +55,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .map(|text| Fingerprint::parse(&text).ok_or("RC_TRUST isn't a SHA-256 fingerprint"))
         .transpose()?;
-    let client = Client::trusting(server, trusted)?;
+    let identity = match std::env::var("RC_CLIENT_CERT") {
+        Ok(path) => {
+            let password = std::env::var("RC_CLIENT_CERT_PASSWORD").ok();
+            let identity = ClientIdentity::read(&std::fs::read(&path)?, password.as_deref())
+                .map_err(|error| format!("RC_CLIENT_CERT: {error}"))?;
+            println!("Client certificate: {}", identity.subject());
+            Some(identity)
+        }
+        Err(_) => None,
+    };
+    let client = Client::with_certificates(server, trusted, identity.as_ref())?;
     match client.server_info().await {
         Ok(info) => println!("GET /api/info → Rocket.Chat {}", info.version),
         Err(error) => {
@@ -63,6 +76,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                      Its SHA-256 fingerprint: {}\n\
                      To trust it anyway, check that's the server's, then set RC_TRUST to it.",
                     certificate.reason, certificate.fingerprint
+                );
+            }
+            if client.client_certificate_requested() {
+                println!(
+                    "The server asked for a client certificate{}. Set RC_CLIENT_CERT to one.",
+                    if identity.is_some() { " and refused this one" } else { "" }
                 );
             }
             return Ok(());
