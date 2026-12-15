@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use crate::world::{self, Dates, Kind, World};
@@ -93,6 +93,11 @@ pub fn router(world: Shared) -> Router {
         )
         .route("/websocket", get(crate::ws::websocket))
         .route("/file-upload/{id}/{name}", get(file_upload))
+        .route("/data-export/{id}", get(data_export_file))
+        .route(
+            "/api/v1/users.requestDataDownload",
+            get(request_data_export),
+        )
         .route("/og-image.png", get(og_image))
         .route("/avatar/{username}", get(user_avatar))
         .route("/avatar/room/{room_id}", get(room_avatar))
@@ -613,7 +618,7 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
         ("Accounts_AllowPasswordChange", json!(true)),
         ("Accounts_AllowUserAvatarChange", json!(true)),
         ("Accounts_AllowDeleteOwnAccount", json!(false)),
-        ("UserData_EnableDownload", json!(true)),
+        ("UserData_EnableDownload", json!(world::data_export())),
         (
             "Accounts_RegistrationForm",
             json!(match world::sign_up_mode().as_str() {
@@ -1471,6 +1476,63 @@ async fn confirm_media(
 
 /// An attachment's file. Like the real server, it takes the login as
 /// cookies (`rc_uid`, `rc_token`), not headers.
+/// An export of your data: asked for once, ready 15 seconds later (the
+/// real server takes a few minutes), then the same one each time.
+async fn request_data_export(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let full = query.get("fullExport").is_some_and(|value| value == "true");
+        let kind = usize::from(full);
+        let requested = world.profile.exports[kind].is_none();
+        let asked = *world.profile.exports[kind].get_or_insert_with(Timestamp::now);
+        let ready = Timestamp::now().duration_since(asked) >= SignedDuration::from_secs(15);
+        ok(json!({
+            "requested": requested,
+            "exportOperation": {
+                "status": if ready { "completed" } else { "pending" },
+                "fullExport": full,
+            },
+            "url": ready.then(|| format!("/data-export/dummy-{}", if full { "json" } else { "html" })),
+            "pendingOperationsBeforeMyRequest": 0,
+        }))
+    })
+}
+
+/// An export's zip, with your login (headers or cookies, as the real one):
+/// empty, as a dummy's is.
+async fn data_export_file(
+    State(world): State<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let world = world.lock().unwrap();
+    let cookies: HashMap<&str, &str> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .collect();
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let user = header("x-user-id").or(cookies.get("rc_uid").copied());
+    let token = header("x-auth-token").or(cookies.get("rc_token").copied());
+    let logged_in =
+        user == Some(world.me().id.as_str()) && token.is_some_and(|token| world.token_works(token));
+    if !logged_in {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !matches!(id.as_str(), "dummy-html" | "dummy-json") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // An empty zip: just its end record.
+    let mut zip = b"PK\x05\x06".to_vec();
+    zip.resize(22, 0);
+    ([(header::CONTENT_TYPE, "application/zip")], zip).into_response()
+}
+
 async fn file_upload(
     State(world): State<Shared>,
     Path((id, name)): Path<(String, String)>,

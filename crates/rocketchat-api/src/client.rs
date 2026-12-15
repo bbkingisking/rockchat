@@ -494,6 +494,19 @@ impl Session {
         send_raw(with_check(request, check)).await.map(drop)
     }
 
+    /// Asks the server for an export of your data: as HTML pages to read, or
+    /// with `full`, as JSON. Asking again within a day gives the same export
+    /// with how far it got, and once it's ready, where to download it. The
+    /// server may turn exports off (`UserData_EnableDownload`, see
+    /// [`crate::server::AccountOptions::download_data`]).
+    pub async fn request_data_export(&self, full: bool) -> Result<crate::user::DataExport, Error> {
+        let request = self
+            .authenticate(self.client.get("/api/v1/users.requestDataDownload"))
+            .query(&[("fullExport", if full { "true" } else { "false" })]);
+        let response: crate::user::RawDataExport = send(request).await?;
+        Ok(response.into())
+    }
+
     /// The server's roles, with whether each requires 2FA.
     pub async fn roles(&self) -> Result<Vec<crate::user::Role>, Error> {
         #[derive(Deserialize)]

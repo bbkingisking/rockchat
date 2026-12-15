@@ -12,6 +12,9 @@
 //! - RC_WRITE=1: also check sending, editing, reacting and deleting. This only touches
 //!   your own note-to-self DM, and deletes what it sent. Without it, the probe
 //!   changes nothing on the server.
+//! - RC_EXPORT=1: also ask for an export of your data (HTML), print how far
+//!   the server got, and if it's ready, download it (size only). Asking makes
+//!   the server prepare one (at most once a day) and email you a link.
 //! - RC_REALTIME=1: also open the realtime websocket, log in, and listen to
 //!   room-list and status changes for 40 seconds (or RC_LISTEN seconds). Read-only. Prints what kind of event
 //!   arrived, not its content. With RC_WRITE=1 too: instead of waiting, it
@@ -183,6 +186,9 @@ async fn run_checks(session: &Session) {
     check_login_options(session.client()).await;
     check_invites(session).await;
 
+    if std::env::var("RC_EXPORT").as_deref() == Ok("1") {
+        check_data_export(session).await;
+    }
     let write = std::env::var("RC_WRITE").as_deref() == Ok("1");
     let realtime = std::env::var("RC_REALTIME").as_deref() == Ok("1");
     match (write, realtime) {
@@ -190,6 +196,37 @@ async fn run_checks(session: &Session) {
         // The realtime check does the writes itself, watching them arrive.
         (_, true) => check_realtime(session, &me.username, write).await,
         (false, false) => {}
+    }
+}
+
+/// An export of your data (HTML): asked for, and downloaded if it's ready.
+async fn check_data_export(session: &Session) {
+    let export = match session.request_data_export(false).await {
+        Ok(export) => export,
+        Err(error) => {
+            println!("GET /api/v1/users.requestDataDownload → {}", describe(&error));
+            return;
+        }
+    };
+    println!(
+        "GET /api/v1/users.requestDataDownload → {}, {}",
+        if export.new { "requested now" } else { "asked before" },
+        export.status
+    );
+    let Some(path) = export.path else {
+        return;
+    };
+    match session.download_path(&path).await {
+        Ok(download) => println!(
+            "GET {path} → {} bytes, {}",
+            download.bytes.len(),
+            if download.bytes.starts_with(b"PK") {
+                "a zip"
+            } else {
+                "not a zip"
+            }
+        ),
+        Err(error) => println!("GET {path} → {}", describe(&error)),
     }
 }
 

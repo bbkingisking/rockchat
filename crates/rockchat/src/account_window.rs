@@ -39,6 +39,13 @@ struct Open(AnyWindowHandle);
 
 impl Global for Open {}
 
+/// The data exports asked for while logged in (HTML, then JSON), for whose
+/// account: so a window opened later picks them up again. The server can't
+/// be asked about one without making it; asking about one it has is safe.
+struct AskedExports(String, [bool; 2]);
+
+impl Global for AskedExports {}
+
 /// Opens the window for `session`'s account, or brings it to the front.
 /// `workspace` hears of changes to your name and username.
 /// `required`: opened because your server requires 2FA and you have none
@@ -90,6 +97,9 @@ pub fn open(session: Session, workspace: WeakEntity<Workspace>, required: bool, 
 
 /// Closes the window, if open: on logout, its session is gone.
 pub fn close(cx: &mut App) {
+    if cx.has_global::<AskedExports>() {
+        cx.remove_global::<AskedExports>();
+    }
     if let Some(Open(handle)) = cx.try_global::<Open>().map(|open| Open(open.0)) {
         log::debug!("account window: closing");
         _ = cx.update_window(handle, |_, window, _| window.remove_window());
@@ -103,10 +113,17 @@ enum Page {
     Password,
     Security,
     Tokens,
+    Data,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Profile, Page::Password, Page::Security, Page::Tokens];
+    const ALL: [Page; 5] = [
+        Page::Profile,
+        Page::Password,
+        Page::Security,
+        Page::Tokens,
+        Page::Data,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -114,6 +131,7 @@ impl Page {
             Page::Password => "Password",
             Page::Security => "Security",
             Page::Tokens => "Access tokens",
+            Page::Data => "Your data",
         }
     }
 }
@@ -251,6 +269,19 @@ enum Tokens {
     Listed(Vec<AccessToken>),
 }
 
+/// An export of your data (HTML or JSON), as far as this window knows: the
+/// server can't be asked without making one, so it starts unasked.
+#[derive(Clone)]
+enum Export {
+    NotAsked,
+    /// Asked, and being prepared.
+    Preparing,
+    /// Ready to download from this path; and where it was saved, if it was.
+    Ready(String, Option<String>),
+    Saving,
+    Failed(String),
+}
+
 /// Making a token, in its dialog.
 struct NewToken {
     ignore_two_factor: bool,
@@ -361,6 +392,10 @@ pub struct AccountWindow {
     new_token: Option<NewToken>,
     /// A token just made or regenerated, shown once: its name and itself.
     shown_token: Option<(String, String)>,
+    /// The HTML export, then the JSON one.
+    exports: [Export; 2],
+    /// Each asking the server again until its export is ready.
+    _exports: [Option<Task<()>>; 2],
     /// The 2FA dialog (setting up, asking for a code, the backup codes)
     /// while one is open.
     security_dialog: Option<DialogId>,
@@ -442,6 +477,8 @@ impl AccountWindow {
             token_name,
             new_token: None,
             shown_token: None,
+            exports: [Export::NotAsked, Export::NotAsked],
+            _exports: [None, None],
             security_dialog: None,
             outcome: None,
             busy: false,
@@ -451,6 +488,22 @@ impl AccountWindow {
         };
         this.load(window, cx);
         this.fetch_picture(cx);
+        // Exports asked for earlier: picked up where the server is.
+        let user_id = this.session.credentials().user_id.clone();
+        if let Some(AskedExports(user, asked)) = cx.try_global::<AskedExports>()
+            && *user == user_id
+        {
+            let asked = *asked;
+            for full in [false, true] {
+                if asked[usize::from(full)] {
+                    log::debug!(
+                        "account window: data export ({}) asked for earlier",
+                        export_name(full)
+                    );
+                    this.request_export(full, cx);
+                }
+            }
+        }
         window.focus(&this.focus, cx);
         this
     }
@@ -1403,6 +1456,125 @@ impl AccountWindow {
         .detach();
     }
 
+    /// Request on the Your data page: asks for the export, then again every
+    /// 30 seconds while this window is open, until it's ready.
+    fn request_export(&mut self, full: bool, cx: &mut Context<Self>) {
+        let kind = usize::from(full);
+        log::debug!(
+            "account window: asking for a data export ({})",
+            export_name(full)
+        );
+        let user_id = self.session.credentials().user_id.clone();
+        let mut asked = match cx.try_global::<AskedExports>() {
+            Some(AskedExports(user, asked)) if *user == user_id => *asked,
+            _ => [false; 2],
+        };
+        asked[kind] = true;
+        cx.set_global(AskedExports(user_id, asked));
+        self.exports[kind] = Export::Preparing;
+        cx.notify();
+        let session = self.session.clone();
+        self._exports[kind] = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let asked = session.clone();
+                let result =
+                    tokio_bridge::run(async move { asked.request_data_export(full).await }).await;
+                let ready = matches!(&result, Ok(export) if export.is_ready());
+                let stop = ready || result.is_err();
+                let kept = this.update(cx, |this, cx| {
+                    this.exports[kind] = match result {
+                        Ok(export) => {
+                            log::debug!(
+                                "account window: data export ({}): {}{}",
+                                export_name(full),
+                                export.status,
+                                if export.new { ", asked just now" } else { "" }
+                            );
+                            match export.path {
+                                Some(path) => Export::Ready(path, None),
+                                None if export.status == "skipped" => Export::Failed(
+                                    "The server gave up on it; try again tomorrow.".into(),
+                                ),
+                                None => Export::Preparing,
+                            }
+                        }
+                        Err(error) => {
+                            log::debug!("account window: data export not asked for: {error}");
+                            Export::Failed(format!("Couldn't ask for it: {error}"))
+                        }
+                    };
+                    cx.notify();
+                });
+                if stop || kept.is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+            }
+        }));
+    }
+
+    /// Save… on a ready export: where to, then the download.
+    fn save_export(&mut self, full: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = usize::from(full);
+        let Export::Ready(path, _) = self.exports[kind].clone() else {
+            return;
+        };
+        let username = match &self.loaded {
+            Loaded::Ready { profile, .. } => profile.username.clone(),
+            _ => "rocket.chat".into(),
+        };
+        let date = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y-%m-%d")
+            .to_string();
+        let name = format!("{username} data ({}) {date}.zip", export_name(full));
+        let start = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let chosen = cx.prompt_for_new_path(&start, Some(&name));
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(file))) = chosen.await else {
+                log::debug!("account window: data export not saved");
+                return;
+            };
+            _ = this.update(cx, |this, cx| {
+                this.exports[kind] = Export::Saving;
+                cx.notify();
+            });
+            log::debug!("account window: downloading the data export to {file:?}");
+            let from = path.clone();
+            let downloaded =
+                tokio_bridge::run(async move { session.download_path(&from).await }).await;
+            let written = match downloaded {
+                Ok(download) => {
+                    let to = file.clone();
+                    cx.background_spawn(async move { std::fs::write(&to, download.bytes) })
+                        .await
+                        .map_err(|error| format!("Couldn't save it: {error}."))
+                }
+                Err(error) => Err(format!("Couldn't download it: {error}")),
+            };
+            _ = this.update(cx, |this, cx| {
+                this.exports[kind] = match written {
+                    Ok(()) => {
+                        log::debug!("account window: data export saved");
+                        Export::Ready(path, Some(file.display().to_string()))
+                    }
+                    Err(error) => {
+                        log::debug!("account window: data export not saved: {error}");
+                        this.outcome = Some(Outcome::Failed(error));
+                        Export::Ready(path, None)
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The token list again, after a change.
     fn reload_tokens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
@@ -1983,6 +2155,83 @@ impl AccountWindow {
         page
     }
 
+    fn data_page(&self, options: &AccountOptions, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let allowed = options.download_data;
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(Self::heading("Your data"))
+            .child(
+                div()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .text_sm()
+                    .text_color(muted)
+                    .child(if allowed {
+                        "The server prepares an export in the background, usually within a few \
+                     minutes, and emails you a link too. You can ask for each once a day."
+                    } else {
+                        "Your server doesn't allow exporting your data."
+                    }),
+            );
+        for full in [false, true] {
+            let kind = usize::from(full);
+            let (title, about) = if full {
+                (
+                    "Export my data (JSON)",
+                    "Your data in machine-readable format.",
+                )
+            } else {
+                (
+                    "Download my data (HTML)",
+                    "Your data in human-readable format.",
+                )
+            };
+            let state = &self.exports[kind];
+            let description = match state {
+                Export::NotAsked => about.to_owned(),
+                Export::Preparing => format!("{about} Being prepared…"),
+                Export::Ready(_, None) => format!("{about} Ready."),
+                Export::Ready(_, Some(file)) => format!("{about} Saved to {file}."),
+                Export::Saving => format!("{about} Saving…"),
+                Export::Failed(error) => format!("{about} {error}"),
+            };
+            let id = |name: &str| SharedString::from(format!("{name}-{kind}"));
+            let button = match state {
+                Export::NotAsked | Export::Failed(_) => Button::new(id("request"))
+                    .outline()
+                    .small()
+                    .label("Request")
+                    .disabled(!allowed)
+                    .on_click(cx.listener(move |this, _, _, cx| this.request_export(full, cx))),
+                Export::Preparing => Button::new(id("preparing"))
+                    .outline()
+                    .small()
+                    .label("Preparing")
+                    .loading(true)
+                    .disabled(true),
+                Export::Ready(..) => Button::new(id("save"))
+                    .primary()
+                    .small()
+                    .label("Save…")
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.save_export(full, window, cx)),
+                    ),
+                Export::Saving => Button::new(id("saving"))
+                    .primary()
+                    .small()
+                    .label("Saving")
+                    .loading(true)
+                    .disabled(true),
+            };
+            let control = div().flex().justify_end().child(button);
+            page = page.child(self.row(title, description, control, cx));
+        }
+        page
+    }
+
     fn tokens_page(&self, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let allowed = !matches!(self.tokens, Tokens::NotAllowed);
@@ -2133,7 +2382,7 @@ impl AccountWindow {
                 })
             }
             // Their buttons are in their rows.
-            Page::Security | Page::Tokens => div(),
+            Page::Security | Page::Tokens | Page::Data => div(),
         };
         div()
             .flex_none()
@@ -2220,6 +2469,11 @@ fn on_off(id: &'static str, on: bool, disabled: bool, no_on: bool) -> ButtonGrou
                 .label("Off")
                 .selected(!on),
         )
+}
+
+/// An export's kind, as its page names it.
+fn export_name(full: bool) -> &'static str {
+    if full { "JSON" } else { "HTML" }
 }
 
 /// Your access tokens, or why there are none to show.
@@ -2732,6 +2986,10 @@ impl Render for AccountWindow {
                         self.security_page(&profile, &options, cx)
                     }
                     Page::Tokens => self.tokens_page(cx),
+                    Page::Data => {
+                        let options = *options;
+                        self.data_page(&options, cx)
+                    }
                 }
                 .into_any_element()
             }

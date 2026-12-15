@@ -33,6 +33,11 @@ pub fn requires_two_factor() -> bool {
 pub fn access_tokens_allowed() -> bool {
     std::env::var("DUMMY_NO_TOKENS").map_or(true, |value| value != "1")
 }
+/// Whether the server lets people export their data: all but with
+/// `DUMMY_NO_EXPORT=1`.
+pub fn data_export() -> bool {
+    std::env::var("DUMMY_NO_EXPORT").map_or(true, |value| value != "1")
+}
 /// Whether the server lets people reset a forgotten password, as real ones
 /// do by default: all but with `DUMMY_NO_RESET=1`.
 pub fn password_reset() -> bool {
@@ -85,6 +90,8 @@ pub struct Profile {
     pub backup_codes: Vec<String>,
     /// Personal access tokens: name, made at, token, whether it ignores 2FA.
     pub access_tokens: Vec<(String, Timestamp, String, bool)>,
+    /// When each export was asked for: HTML, then JSON.
+    pub exports: [Option<Timestamp>; 2],
 }
 
 /// An account made by signing up.
@@ -834,6 +841,7 @@ pub fn generate() -> World {
             email_2fa: false,
             backup_codes: Vec::new(),
             access_tokens: Vec::new(),
+            exports: [None, None],
         },
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,

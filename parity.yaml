@@ -114,7 +114,10 @@
     - name: "My devices: see and log out other sessions"
       status: never
     - name: Download / export my data
-      status: no
+      status: yes
+      # Your data in My account: HTML or JSON, asked for, prepared by the
+      # server in the background, then saved where you pick. Remembered while
+      # logged in (the server can't be asked about an export without making one).
     - name: Delete my account
       status: no
 

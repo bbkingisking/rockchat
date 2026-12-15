@@ -179,6 +179,53 @@ pub struct AccessToken {
     pub ignores_two_factor: bool,
 }
 
+/// An export of your data, as [`crate::Session::request_data_export`]
+/// found it. The server prepares it in the background (every few minutes),
+/// and emails you a link when it's done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataExport {
+    /// Requested just now, rather than one from the last day found.
+    pub new: bool,
+    /// How far the server got: `pending`, `exporting`, `uploading`,
+    /// `completed`, ... (or `skipped`, if it gave up on it).
+    pub status: String,
+    /// When it's ready: where to download it, a path on the server, for
+    /// [`crate::Session::download_path`]. It needs your login.
+    pub path: Option<String>,
+}
+
+impl DataExport {
+    pub fn is_ready(&self) -> bool {
+        self.path.is_some()
+    }
+}
+
+/// `users.requestDataDownload`'s answer, reading only what's needed: its
+/// `exportOperation` also carries your whole user record.
+#[derive(Deserialize)]
+pub(crate) struct RawDataExport {
+    requested: bool,
+    #[serde(rename = "exportOperation")]
+    operation: RawExportOperation,
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawExportOperation {
+    #[serde(default)]
+    status: String,
+}
+
+impl From<RawDataExport> for DataExport {
+    fn from(raw: RawDataExport) -> Self {
+        Self {
+            new: raw.requested,
+            status: raw.operation.status,
+            path: raw.url.filter(|path| !path.is_empty()),
+        }
+    }
+}
+
 /// A role on the server (`admin`, `user`, ...), from `roles.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Role {
@@ -264,6 +311,31 @@ mod tests {
         assert_eq!(token.last_part, "cKQTbT");
         assert!(token.ignores_two_factor);
         assert_eq!(token.created_at.to_string(), "2026-12-15T04:23:19.011Z");
+    }
+
+    #[test]
+    fn data_export_from_request() {
+        // From the test server's users.requestDataDownload (8.9), trimmed:
+        // its exportOperation also holds the whole user, never read.
+        let ready: super::RawDataExport = serde_json::from_value(serde_json::json!({
+            "requested": false,
+            "exportOperation": {"status": "completed", "fullExport": false, "userData": {}},
+            "url": "/data-export/JDwL38RZQ6SQKqbap",
+            "pendingOperationsBeforeMyRequest": 0,
+            "success": true,
+        }))
+        .unwrap();
+        let ready = super::DataExport::from(ready);
+        assert!(!ready.new && ready.is_ready());
+        assert_eq!(ready.status, "completed");
+        let pending: super::RawDataExport = serde_json::from_value(serde_json::json!({
+            "requested": true,
+            "exportOperation": {"status": "pending"},
+            "url": null,
+        }))
+        .unwrap();
+        let pending = super::DataExport::from(pending);
+        assert!(pending.new && !pending.is_ready());
     }
 
     #[test]
