@@ -745,6 +745,47 @@ impl Session {
         })
     }
 
+    /// Sets your picture from an image file (PNG, JPEG, GIF, ...). The
+    /// server answers before your account points at it (it does that on
+    /// a 500 ms timer, on 8.9): [`Profile::avatar_etag`] changes once it has.
+    pub async fn set_avatar(
+        &self,
+        name: &str,
+        content_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), Error> {
+        let image = reqwest::multipart::Part::bytes(bytes)
+            .file_name(name.to_owned())
+            .mime_str(content_type)?;
+        let form = reqwest::multipart::Form::new().part("image", image);
+        let request = self
+            .client
+            .post("/api/v1/users.setAvatar")
+            .multipart(form)
+            .timeout(FILE_TIMEOUT);
+        send_raw(self.authenticate(request)).await.map(drop)
+    }
+
+    /// Sets your picture from an image on the web, which the server fetches.
+    /// Servers refuse addresses on private networks.
+    pub async fn set_avatar_url(&self, url: &str) -> Result<(), Error> {
+        let request = self
+            .client
+            .post("/api/v1/users.setAvatar")
+            .json(&serde_json::json!({ "avatarUrl": url }));
+        send_raw(self.authenticate(request)).await.map(drop)
+    }
+
+    /// Puts your picture back to the server's default (your initials).
+    pub async fn reset_avatar(&self) -> Result<(), Error> {
+        // The server wants to be told whose, even when it's your own.
+        let request = self
+            .client
+            .post("/api/v1/users.resetAvatar")
+            .json(&serde_json::json!({ "userId": self.credentials.user_id }));
+        send_raw(self.authenticate(request)).await.map(drop)
+    }
+
     /// Downloads a file the server holds, logged in: e.g. an attachment's
     /// [`File::url`](crate::attachment::File::url). Takes a path on the
     /// server (`/file-upload/...`) or a full URL on it. Another server's URL

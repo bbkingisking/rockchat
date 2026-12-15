@@ -95,6 +95,19 @@ impl Avatars {
         }
     }
 
+    /// Fetches `username`'s picture afresh, e.g. after you changed your own;
+    /// the one shown stays until the new one is in.
+    pub fn refetch(&mut self, username: &str, cx: &mut Context<Self>) {
+        log::debug!("picture of {username}: fetching afresh, as it changed");
+        let task = self.fetch(username.to_owned(), cx);
+        if matches!(self.avatars.get(username), Some(Avatar::Loaded(_))) {
+            self.refreshing.insert(username.to_owned(), task);
+        } else {
+            self.avatars
+                .insert(username.to_owned(), Avatar::Loading { _task: task });
+        }
+    }
+
     fn fetch(&self, username: String, cx: &mut Context<Self>) -> Task<()> {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {

@@ -35,7 +35,7 @@ sha2 = "0.10"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 # `sync`: the updater's download progress (updates/).
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # Runs server logos (logo.rs). No `wat`: a logo is a binary module, and text
 # would be parsed as one. No `memory64`: logos have small 32-bit memories.
 wasmi = { version = "2", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }

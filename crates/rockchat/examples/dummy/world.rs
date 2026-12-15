@@ -63,6 +63,10 @@ pub struct Profile {
     pub email: String,
     pub bio: String,
     pub nickname: String,
+    /// A picture set by the tester (its type and bytes), and how many times
+    /// it changed, for the `avatarETag`; none: the made-up square.
+    pub avatar: Option<(String, Vec<u8>)>,
+    pub avatar_changes: u32,
 }
 
 /// An account made by signing up.
@@ -495,6 +499,9 @@ impl World {
         me["emails"] = json!([{ "address": self.profile.email, "verified": true }]);
         me["bio"] = json!(self.profile.bio);
         me["nickname"] = json!(self.profile.nickname);
+        if self.profile.avatar.is_some() {
+            me["avatarETag"] = json!(format!("dummy-avatar-{}", self.profile.avatar_changes));
+        }
         me["services"] = json!({
             "password": { "exists": true },
             "totp": { "enabled": two_factor() },
@@ -801,6 +808,8 @@ pub fn generate() -> World {
             email: "tester@example.com".into(),
             bio: String::new(),
             nickname: String::new(),
+            avatar: None,
+            avatar_changes: 0,
         },
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,

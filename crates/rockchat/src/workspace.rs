@@ -1065,6 +1065,14 @@ impl Workspace {
         }
     }
 
+    /// Your picture changed in the My account window: fetched afresh, so
+    /// the sidebar and your messages show the new one.
+    pub fn avatar_changed(&mut self, cx: &mut Context<Self>) {
+        let username = self.user.username.clone();
+        self.avatars
+            .update(cx, |avatars, cx| avatars.refetch(&username, cx));
+    }
+
     /// Asks before logging out: it also deletes what's cached, so coming
     /// back means loading everything again.
     fn confirm_log_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {

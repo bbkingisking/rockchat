@@ -96,7 +96,7 @@
       # Its own My account window (from your row's menu, and Settings), not a
       # settings page: it lives on the server
     - name: Change avatar (upload, URL, reset)
-      status: no
+      status: yes
     - name: Turn 2FA on/off, backup codes
       status: no
     - name: End-to-end encryption password, reset key

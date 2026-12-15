@@ -105,6 +105,8 @@ pub struct Profile {
     pub two_factor_app: bool,
     /// Whether 2FA with codes by email is on.
     pub two_factor_email: bool,
+    /// Changes whenever your picture does; `None` while it's the default.
+    pub avatar_etag: Option<String>,
 }
 
 /// An email address, and whether its owner confirmed it.
@@ -128,6 +130,8 @@ pub(crate) struct RawProfile {
     nickname: Option<String>,
     #[serde(default)]
     services: Value,
+    #[serde(rename = "avatarETag")]
+    avatar_etag: Option<String>,
 }
 
 impl From<RawProfile> for Profile {
@@ -149,6 +153,7 @@ impl From<RawProfile> for Profile {
             email: raw.emails.into_iter().next(),
             bio: set(raw.bio),
             nickname: set(raw.nickname),
+            avatar_etag: set(raw.avatar_etag),
         }
     }
 }

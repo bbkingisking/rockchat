@@ -17,7 +17,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::sync::Arc;
+
 use rocketchat_api::auth::{TwoFactorCode, TwoFactorMethod};
+use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::server::AccountOptions;
 use rocketchat_api::user::{Profile, ProfileChanges};
@@ -187,6 +190,26 @@ struct Pending {
     wrong: bool,
 }
 
+/// A change to your picture: it takes effect at once, not with Save.
+enum PictureChange {
+    Upload {
+        name: String,
+        content_type: String,
+        bytes: Vec<u8>,
+    },
+    Link(String),
+    Reset,
+}
+
+/// Pixels to fetch your picture at: twice the 64 it's shown, for sharp
+/// pictures on high-density screens.
+const PICTURE_SIZE: u32 = 128;
+
+/// How often, and how long at most, to look for a new picture: the server
+/// stores it a moment after saying yes.
+const PICTURE_POLL: std::time::Duration = std::time::Duration::from_millis(300);
+const PICTURE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The last thing a save said, in the footer.
 enum Outcome {
     Saved(&'static str),
@@ -204,6 +227,12 @@ pub struct AccountWindow {
     new_password_again: Entity<InputState>,
     /// The second check's code or password.
     check: Entity<InputState>,
+    /// The address in the From a link… dialog.
+    picture_link: Entity<InputState>,
+    /// Your picture as the server has it, once fetched; `None` meanwhile or
+    /// if it couldn't be.
+    picture: Option<Arc<Image>>,
+    _picture_fetch: Option<Task<()>>,
     pending: Option<Pending>,
     outcome: Option<Outcome>,
     busy: bool,
@@ -227,6 +256,8 @@ impl AccountWindow {
         let new_password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let new_password_again = cx.new(|cx| InputState::new(window, cx).masked(true));
         let check = cx.new(|cx| InputState::new(window, cx));
+        let picture_link =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/me.png"));
         // Typing changes what Save can do; Enter does what the nearest
         // button does.
         let mut _subscriptions = Vec::new();
@@ -255,6 +286,15 @@ impl AccountWindow {
                 }
             }),
         );
+        _subscriptions.push(cx.subscribe_in(
+            &picture_link,
+            window,
+            |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.use_picture_link(window, cx);
+                }
+            },
+        ));
         let mut this = Self {
             session,
             workspace,
@@ -264,6 +304,9 @@ impl AccountWindow {
             new_password,
             new_password_again,
             check,
+            picture_link,
+            picture: None,
+            _picture_fetch: None,
             pending: None,
             outcome: None,
             busy: false,
@@ -272,6 +315,7 @@ impl AccountWindow {
             _subscriptions,
         };
         this.load(window, cx);
+        this.fetch_picture(cx);
         window.focus(&this.focus, cx);
         this
     }
@@ -316,6 +360,227 @@ impl AccountWindow {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         self.loaded = Loaded::Ready { profile, options };
+    }
+
+    /// Fetches your picture, bigger than the sidebar's.
+    fn fetch_picture(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self._picture_fetch = Some(cx.spawn(async move |this, cx| {
+            let result = tokio_bridge::run(async move {
+                let me = session.me().await?;
+                session
+                    .avatar(AvatarOf::User(&me.username), PICTURE_SIZE)
+                    .await
+            })
+            .await;
+            _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(avatar) => {
+                        let format = avatar
+                            .content_type
+                            .as_deref()
+                            .and_then(|kind| kind.split(';').next())
+                            .and_then(|kind| ImageFormat::from_mime_type(kind.trim()))
+                            .unwrap_or(ImageFormat::Png);
+                        this.picture = Some(Arc::new(Image::from_bytes(format, avatar.bytes)));
+                    }
+                    Err(error) => log::debug!("account window: no picture: {error}"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The system's file picker, for a new picture.
+    fn pick_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = path.file_name().map_or_else(
+                || "picture".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let content_type = image_type(&name);
+            let read = cx
+                .background_spawn(async move { std::fs::read(&path) })
+                .await;
+            _ = this.update_in(cx, |this, window, cx| match read {
+                Ok(bytes) => {
+                    let change = PictureChange::Upload {
+                        name,
+                        content_type: content_type.to_owned(),
+                        bytes,
+                    };
+                    this.change_picture(change, window, cx);
+                }
+                Err(error) => {
+                    this.outcome = Some(Outcome::Failed(format!("Couldn't read {name}: {error}.")));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A dialog asking for the picture's address on the web.
+    fn ask_picture_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let link = self.picture_link.clone();
+        link.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let use_it = this.clone();
+            let theme = cx.theme();
+            dialog
+                .font(crate::fonts::ui(cx))
+                .w(px(420.))
+                .title("Picture from a link")
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(
+                            "The address of an image on the web. The server fetches it; \
+                             it won't from a private network.",
+                        ))
+                        .child(Input::new(&link)),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-link")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(Button::new("use-link").primary().label("Use it").on_click(
+                            move |_, window, cx| {
+                                _ = use_it
+                                    .update(cx, |account, cx| account.use_picture_link(window, cx));
+                            },
+                        )),
+                )
+        });
+    }
+
+    /// The From a link… dialog's address, if there is one: the dialog
+    /// closes and the server is asked to use it. (Its Use it button, and
+    /// Enter in its field.)
+    fn use_picture_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.picture_link.read(cx).value().trim().to_owned();
+        if url.is_empty() {
+            return;
+        }
+        window.close_dialog(cx);
+        self.change_picture(PictureChange::Link(url), window, cx);
+    }
+
+    /// Sends a change to your picture; then fetches it afresh, here and in
+    /// the main window.
+    fn change_picture(
+        &mut self,
+        change: PictureChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (what, done) = match &change {
+            PictureChange::Upload { name, .. } => (format!("upload {name}"), "Picture changed."),
+            PictureChange::Link(_) => ("a link".to_owned(), "Picture changed."),
+            PictureChange::Reset => ("reset".to_owned(), "Picture reset to the default."),
+        };
+        log::debug!("account window: picture: {what}");
+        let before = match &self.loaded {
+            Loaded::Ready { profile, .. } => profile.avatar_etag.clone(),
+            _ => None,
+        };
+        self.busy = true;
+        self.outcome = None;
+        cx.notify();
+        let session = self.session.clone();
+        let was = before.clone();
+        self._request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = tokio_bridge::run(async move {
+                let before = was;
+                match change {
+                    PictureChange::Upload {
+                        name,
+                        content_type,
+                        bytes,
+                    } => session.set_avatar(&name, &content_type, bytes).await?,
+                    PictureChange::Link(url) => session.set_avatar_url(&url).await?,
+                    PictureChange::Reset => session.reset_avatar().await?,
+                }
+                // The server says yes before your account points at the new
+                // picture: it stores the image, then updates the account on a
+                // 500 ms timer nobody waits for (setUserAvatar, 8.9: "TODO:
+                // Why was this timeout added?"). So wait for the picture's tag
+                // to change, so the new one is what's fetched.
+                let mut waited = std::time::Duration::ZERO;
+                loop {
+                    let after = session.profile().await?.avatar_etag;
+                    if after != before || waited >= PICTURE_WAIT {
+                        return Ok::<_, Error>((after, waited));
+                    }
+                    tokio::time::sleep(PICTURE_POLL).await;
+                    waited += PICTURE_POLL;
+                }
+            })
+            .await;
+            _ = this.update_in(cx, |this, _, cx| {
+                this.busy = false;
+                match result {
+                    Ok((after, waited)) if after == before => {
+                        log::debug!(
+                            "account window: picture: still {before:?} after {waited:?}; \
+                             the server said yes but hasn't shown it"
+                        );
+                        this.outcome = Some(Outcome::Failed(
+                            "The server took it but hasn't shown it yet; look again in a moment."
+                                .into(),
+                        ));
+                        this.fetch_picture(cx);
+                    }
+                    Ok((after, waited)) => {
+                        log::debug!(
+                            "account window: picture changed ({before:?} → {after:?}, \
+                             stored after {waited:?})"
+                        );
+                        if let Loaded::Ready { profile, .. } = &mut this.loaded {
+                            profile.avatar_etag = after;
+                        }
+                        this.outcome = Some(Outcome::Saved(done));
+                        this.fetch_picture(cx);
+                        _ = this
+                            .workspace
+                            .update(cx, |workspace, cx| workspace.avatar_changed(cx));
+                    }
+                    Err(error) => {
+                        log::debug!("account window: picture not changed: {error}");
+                        this.outcome = Some(Outcome::Failed(describe_picture_error(&error)));
+                    }
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// The fields that differ from the account, as changes; trimmed, as
@@ -745,8 +1010,110 @@ impl AccountWindow {
         div().pt_4().pb_1().text_lg().font_semibold().child(text)
     }
 
-    fn profile_page(&self, profile: &Profile, options: &AccountOptions, cx: &App) -> Div {
-        let mut page = div().flex().flex_col().child(Self::heading("Profile"));
+    /// Your picture, with what can be done to it.
+    fn picture_row(
+        &self,
+        profile: &Profile,
+        options: &AccountOptions,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let size = px(64.);
+        let picture = match &self.picture {
+            Some(image) => img(image.clone())
+                .size(size)
+                .rounded_full()
+                .into_any_element(),
+            None => div()
+                .size(size)
+                .rounded_full()
+                .bg(theme.muted)
+                .into_any_element(),
+        };
+        let allowed = options.change_avatar;
+        let description = if allowed {
+            "Shown next to your name and messages."
+        } else {
+            "Your server doesn't let you change this."
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex_none().child(picture))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_medium().child("Picture"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(description),
+                    ),
+            )
+            .when(allowed, |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(
+                            Button::new("upload-picture")
+                                .outline()
+                                .small()
+                                .label("Upload…")
+                                .disabled(self.busy)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.pick_picture(window, cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("link-picture")
+                                .outline()
+                                .small()
+                                .label("From a link…")
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ask_picture_link(window, cx)
+                                })),
+                        )
+                        .when(profile.avatar_etag.is_some(), |buttons| {
+                            buttons.child(
+                                Button::new("reset-picture")
+                                    .ghost()
+                                    .small()
+                                    .label("Reset")
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.change_picture(PictureChange::Reset, window, cx)
+                                    })),
+                            )
+                        }),
+                )
+            })
+    }
+
+    fn profile_page(
+        &self,
+        profile: &Profile,
+        options: &AccountOptions,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .child(Self::heading("Profile"))
+            .child(self.picture_row(profile, options, cx));
         for (field, input) in Field::ALL.iter().zip(&self.fields) {
             let allowed = field.allowed(options);
             let mut description = field.description().to_owned();
@@ -900,6 +1267,35 @@ fn describe_changes(changes: &ProfileChanges) -> String {
         .join(", ")
 }
 
+/// A picture file's type, from its name; the server checks the contents.
+fn image_type(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("bmp") => "image/bmp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A picture change's error, in words.
+fn describe_picture_error(error: &Error) -> String {
+    match error {
+        Error::Api(api) => match api.code() {
+            "error-avatar-invalid-url" => {
+                "The server couldn't use that link: it must be an image it can reach.".into()
+            }
+            "ufs: cannot upload file" => "That file isn't an image the server can use.".into(),
+            "error-not-allowed" => "Your server doesn't let you change your picture.".into(),
+            _ => format!("Not changed: {error}"),
+        },
+        _ => format!("Not changed: {error}"),
+    }
+}
+
 /// A save's error, in words.
 fn describe_error(error: &Error) -> String {
     match error {
@@ -941,11 +1337,12 @@ impl Render for AccountWindow {
             .child(body);
         div()
             .track_focus(&self.focus)
-            // Escape closes it, as the settings window does; but while the
+            // Escape closes it, as the settings window does; but while a
             // dialog is up, Escape is the dialog's.
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, _| {
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" && !key.modifiers.modified() && this.pending.is_none() {
+                if key.key == "escape" && !key.modifiers.modified() && !window.has_active_dialog(cx)
+                {
                     log::debug!("account window: Escape closes it");
                     window.remove_window();
                 }

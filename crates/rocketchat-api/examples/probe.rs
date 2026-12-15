@@ -442,6 +442,24 @@ async fn check_update_profile(session: &Session) {
     }
 }
 
+/// Asks for a picture from an address on this machine: servers refuse
+/// those (they won't fetch from private networks), so your picture stays.
+async fn check_avatar_refused(session: &Session) {
+    match session
+        .set_avatar_url("http://127.0.0.1/rockchat-probe.png")
+        .await
+    {
+        Ok(()) => println!("POST /api/v1/users.setAvatar (a local URL) → accepted?!"),
+        Err(error) => println!(
+            "POST /api/v1/users.setAvatar (a local URL) → refused as it should be: {}",
+            match &error {
+                Error::Api(api) => api.code().to_owned(),
+                other => other.to_string(),
+            }
+        ),
+    }
+}
+
 /// Sets your status to what it already is: accepted, and nothing changes
 /// for anyone watching.
 async fn check_set_status(session: &Session) {
@@ -787,6 +805,7 @@ async fn check_writes(session: &Session, username: &str) {
     check_upload(session, &room).await;
     check_set_status(session).await;
     check_update_profile(session).await;
+    check_avatar_refused(session).await;
 
     let before = last_seen(session, &room.id).await;
     match session.mark_read(&room.id).await {

@@ -29,6 +29,8 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/users.forgotPassword", post(forgot_password))
         .route("/api/v1/users.register", post(sign_up))
         .route("/api/v1/users.updateOwnBasicInfo", post(update_profile))
+        .route("/api/v1/users.setAvatar", post(set_avatar))
+        .route("/api/v1/users.resetAvatar", post(reset_avatar))
         .route("/api/v1/validateInviteToken", post(validate_invite))
         .route("/api/v1/useInviteToken", post(use_invite))
         .route("/api/v1/pw.getPolicy", get(password_policy))
@@ -1254,8 +1256,92 @@ async fn og_image() -> Response {
     ([(header::CONTENT_TYPE, "image/png")], picture.as_slice()).into_response()
 }
 
-async fn user_avatar(Path(username): Path<String>, params: Params) -> Response {
+async fn user_avatar(
+    State(world): State<Shared>,
+    Path(username): Path<String>,
+    params: Params,
+) -> Response {
+    // The tester's own picture, if they set one.
+    {
+        let world = world.lock().unwrap();
+        if username == world.me().username
+            && let Some((content_type, bytes)) = &world.profile.avatar
+        {
+            return (
+                [(header::CONTENT_TYPE, content_type.clone())],
+                bytes.clone(),
+            )
+                .into_response();
+        }
+    }
     avatar(&username, params)
+}
+
+/// Sets the tester's picture: an `image` file, as multipart; or, as JSON,
+/// an `avatarUrl`, which the dummy can't fetch and refuses as the real
+/// server refuses one it can't (or mayn't) reach.
+async fn set_avatar(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+) -> Response {
+    use axum::extract::FromRequest as _;
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("application/json"));
+    if json {
+        return with_auth(&world, &headers, |_| {
+            error(
+                StatusCode::BAD_REQUEST,
+                "error-avatar-invalid-url",
+                "Invalid avatar URL (the dummy fetches nothing)",
+            )
+        });
+    }
+    let Ok(mut form) = axum::extract::Multipart::from_request(request, &()).await else {
+        return bad_request("Expected an image, as multipart.");
+    };
+    let mut image = None;
+    while let Ok(Some(field)) = form.next_field().await {
+        if field.name() != Some("image") {
+            continue;
+        }
+        let content_type = field.content_type().unwrap_or("image/png").to_owned();
+        let Ok(bytes) = field.bytes().await else {
+            return bad_request("The image didn't arrive whole.");
+        };
+        image = Some((content_type, bytes.to_vec()));
+    }
+    with_auth(&world, &headers, |world| {
+        let Some((content_type, bytes)) = image else {
+            return bad_request("No image.");
+        };
+        // As the real server: a file it can't read as a picture is refused.
+        if image::guess_format(&bytes).is_err() {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "ufs: cannot upload file",
+                "Error: Input file contains unsupported image format",
+            );
+        }
+        println!(
+            "{} has a new picture ({} bytes)",
+            world::USERNAME,
+            bytes.len()
+        );
+        world.profile.avatar = Some((content_type, bytes));
+        world.profile.avatar_changes += 1;
+        ok(json!({}))
+    })
+}
+
+async fn reset_avatar(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        world.profile.avatar = None;
+        world.profile.avatar_changes += 1;
+        ok(json!({}))
+    })
 }
 
 async fn room_avatar(Path(room_id): Path<String>, params: Params) -> Response {
