@@ -10,7 +10,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
     WindowExt as _,
@@ -436,22 +435,50 @@ impl SettingsWindow {
                     })
                     .into_any_element()
             }
-            Setting::CodeColors => Switch::new("code-colors")
-                .checked(settings.code_colors)
-                .on_click(|checked, window, cx| {
-                    let checked = *checked;
-                    log::debug!("code colors: {}", if checked { "on" } else { "off" });
-                    Settings::update(window, cx, |s| s.code_colors = checked);
-                })
-                .into_any_element(),
-            Setting::VimMode => Switch::new("vim-mode")
-                .checked(settings.vim_mode)
-                .on_click(|checked, window, cx| {
-                    let checked = *checked;
-                    log::debug!("vim mode: {}", if checked { "on" } else { "off" });
-                    Settings::update(window, cx, |s| s.vim_mode = checked);
-                })
-                .into_any_element(),
+            Setting::CodeColors => {
+                let choices = [(true, "On"), (false, "Off")];
+                ButtonGroup::new("code-colors")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(choices.iter().map(|(value, name)| {
+                        Button::new(*name)
+                            .flex_1()
+                            .min_w_0()
+                            .label(*name)
+                            .selected(settings.code_colors == *value)
+                    }))
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            log::debug!("code colors: {}", if value { "on" } else { "off" });
+                            Settings::update(window, cx, |s| s.code_colors = value);
+                        }
+                    })
+                    .into_any_element()
+            }
+            Setting::VimMode => {
+                let choices = [(true, "On"), (false, "Off")];
+                ButtonGroup::new("vim-mode")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(choices.iter().map(|(value, name)| {
+                        Button::new(*name)
+                            .flex_1()
+                            .min_w_0()
+                            .label(*name)
+                            .selected(settings.vim_mode == *value)
+                    }))
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            log::debug!("vim mode: {}", if value { "on" } else { "off" });
+                            Settings::update(window, cx, |s| s.vim_mode = value);
+                        }
+                    })
+                    .into_any_element()
+            }
             Setting::ServerLogo => {
                 let length = self
                     .workspace
