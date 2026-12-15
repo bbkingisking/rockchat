@@ -1804,14 +1804,6 @@ impl AccountWindow {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(crate::login::host(self.session.client().server()).to_owned()),
-            )
             .children(pages)
     }
 
