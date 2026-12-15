@@ -246,8 +246,8 @@ pub struct Role {
 /// each field left `None` stays as it is; an empty string clears it (name,
 /// bio, nickname). A new email or password needs a second check (see
 /// [`crate::auth::TwoFactorCode`]); a new password also logs out every other
-/// session of the account.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// session of the account. Its Debug hides the new password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileChanges {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -262,6 +262,22 @@ pub struct ProfileChanges {
     pub nickname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_password: Option<String>,
+}
+
+impl std::fmt::Debug for ProfileChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileChanges")
+            .field("name", &self.name)
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("bio", &self.bio)
+            .field("nickname", &self.nickname)
+            .field(
+                "new_password",
+                &self.new_password.as_ref().map(|_| "<hidden>"),
+            )
+            .finish()
+    }
 }
 
 impl ProfileChanges {
@@ -295,6 +311,20 @@ mod tests {
         assert_eq!(profile.bio, None);
         assert!(profile.has_password && profile.two_factor_email && !profile.two_factor_app);
         assert_eq!(profile.roles, ["user"]);
+    }
+
+    #[test]
+    fn profile_changes_hide_the_password() {
+        let changes = super::ProfileChanges {
+            name: Some("Cecco".into()),
+            new_password: Some("hunter2".into()),
+            ..Default::default()
+        };
+        let shown = format!("{changes:?}");
+        assert!(
+            shown.contains("Cecco") && !shown.contains("hunter2"),
+            "{shown}"
+        );
     }
 
     #[test]

@@ -867,6 +867,7 @@ impl Login {
                 Err(error) => {
                     log::warn!("login: the login from the browser didn't work: {error}");
                     _ = this.update_in(cx, |this, window, cx| {
+                        this.busy = false;
                         this.show_form(window, cx);
                         this.error = Some(
                             format!(

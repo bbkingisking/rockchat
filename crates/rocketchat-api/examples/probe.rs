@@ -204,13 +204,20 @@ async fn check_data_export(session: &Session) {
     let export = match session.request_data_export(false).await {
         Ok(export) => export,
         Err(error) => {
-            println!("GET /api/v1/users.requestDataDownload → {}", describe(&error));
+            println!(
+                "GET /api/v1/users.requestDataDownload → {}",
+                describe(&error)
+            );
             return;
         }
     };
     println!(
         "GET /api/v1/users.requestDataDownload → {}, {}",
-        if export.new { "requested now" } else { "asked before" },
+        if export.new {
+            "requested now"
+        } else {
+            "asked before"
+        },
         export.status
     );
     let Some(path) = export.path else {
