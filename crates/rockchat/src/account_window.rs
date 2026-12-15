@@ -2062,7 +2062,10 @@ impl AccountWindow {
             ));
         }
         let supported = self.security.supported;
-        if self.security.required {
+        // Said while it's needed: gone once either kind is on.
+        let has = (options.two_factor_app && profile.two_factor_app)
+            || (options.two_factor_email && profile.two_factor_email);
+        if self.security.required && !has {
             page = page.child(
                 Alert::warning(
                     "required-2fa",

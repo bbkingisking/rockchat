@@ -188,7 +188,6 @@ impl Global for FileProblem {}
 /// that reads fine but isn't as rockchat writes it (from an older version,
 /// or missing a newer setting) is written afresh, keeping its settings.
 pub fn load(cx: &mut App) {
-    remove_old_defaults();
     if let Some(path) = path()
         && !path.exists()
     {
@@ -367,20 +366,6 @@ pub fn edit_file() {
         Settings::default().save();
     }
     open_in_editor(&path);
-}
-
-/// Removes `default-settings.yaml`, which earlier versions wrote next to
-/// yours for reference: your own file shows every default now.
-fn remove_old_defaults() {
-    let Some(path) = crate::paths::config_dir().map(|dir| dir.join("default-settings.yaml")) else {
-        return;
-    };
-    if path.exists() {
-        match std::fs::remove_file(&path) {
-            Ok(()) => log::debug!("settings: removed the old {}", path.display()),
-            Err(error) => log::debug!("settings: couldn't remove {}: {error}", path.display()),
-        }
-    }
 }
 
 /// The OS's text editor: `open -t` on macOS (TextEdit, or whichever editor
