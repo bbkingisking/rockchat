@@ -130,6 +130,60 @@ pub enum TwoFactorMethod {
     Unknown,
 }
 
+impl TwoFactorMethod {
+    /// The name the server uses, as in the `x-2fa-method` header; `None` for
+    /// [`TwoFactorMethod::Unknown`].
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            TwoFactorMethod::Totp => Some("totp"),
+            TwoFactorMethod::Email => Some("email"),
+            TwoFactorMethod::Password => Some("password"),
+            TwoFactorMethod::Unknown => None,
+        }
+    }
+}
+
+/// The second check some changes need once logged in (a new email or
+/// password, say): the code the server asked for, by the method it named in
+/// its [`TwoFactorChallenge`]. Sent with the request, not in it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TwoFactorCode {
+    pub method: TwoFactorMethod,
+    /// As the server wants it: for [`TwoFactorMethod::Password`], the
+    /// password's SHA-256, in hex (see [`TwoFactorCode::password`]).
+    pub code: String,
+}
+
+impl TwoFactorCode {
+    /// A code from an authenticator app or an email.
+    pub fn new(method: TwoFactorMethod, code: impl Into<String>) -> Self {
+        Self {
+            method,
+            code: code.into().trim().to_owned(),
+        }
+    }
+
+    /// The account's password, for servers that ask for it instead of a code
+    /// (no 2FA set up).
+    pub fn password(password: &str) -> Self {
+        use sha2::{Digest as _, Sha256};
+        let hash = Sha256::digest(password.as_bytes());
+        Self {
+            method: TwoFactorMethod::Password,
+            code: hash.iter().map(|byte| format!("{byte:02x}")).collect(),
+        }
+    }
+}
+
+// By hand, so a code or a password's hash never ends up in a log.
+impl std::fmt::Debug for TwoFactorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TwoFactorCode")
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The `details` of a `totp-required` error: the server wants a 2FA code before it continues.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,6 +202,18 @@ pub struct TwoFactorChallenge {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn password_codes_are_hashed() {
+        let code = TwoFactorCode::password("rockchat-test");
+        assert_eq!(code.method, TwoFactorMethod::Password);
+        // `printf rockchat-test | shasum -a 256`
+        assert_eq!(
+            code.code,
+            "8fd94e98b9711a4e9a84052f2dc44a039b890e90daccc43f76b03b6a6254540e"
+        );
+        assert!(!format!("{code:?}").contains(&code.code));
+    }
 
     #[test]
     fn parses_login_response() {

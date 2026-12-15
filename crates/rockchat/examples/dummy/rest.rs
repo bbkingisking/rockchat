@@ -28,6 +28,7 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/logout", post(logout))
         .route("/api/v1/users.forgotPassword", post(forgot_password))
         .route("/api/v1/users.register", post(sign_up))
+        .route("/api/v1/users.updateOwnBasicInfo", post(update_profile))
         .route("/api/v1/validateInviteToken", post(validate_invite))
         .route("/api/v1/useInviteToken", post(use_invite))
         .route("/api/v1/pw.getPolicy", get(password_policy))
@@ -200,7 +201,77 @@ async fn logout(State(world): State<Shared>, headers: HeaderMap) -> Response {
 }
 
 async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
-    with_auth(&world, &headers, |world| ok(world.user_json(0)))
+    with_auth(&world, &headers, |world| ok(world.me_json()))
+}
+
+/// Changes the tester's profile, as the real server does: a new email or
+/// password needs a second check in the `x-2fa-*` headers, the 2FA code if
+/// 2FA is on (`DUMMY_2FA=1`), otherwise the password's SHA-256. A new
+/// password is accepted but not kept: the tester's stays `password`.
+async fn update_profile(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let data = &body["data"];
+        let text = |key: &str| data[key].as_str().map(str::to_owned);
+        if text("email").is_some() || text("newPassword").is_some() {
+            let (method, wanted) = if world::two_factor() {
+                ("totp", world::TWO_FACTOR_CODE)
+            } else {
+                ("password", world::PASSWORD_SHA256)
+            };
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+            let (code, message) = match header("x-2fa-code") {
+                None => ("totp-required", "TOTP Required"),
+                Some(code) if code != wanted || header("x-2fa-method") != Some(method) => {
+                    ("totp-invalid", "TOTP Invalid")
+                }
+                Some(_) => ("", ""),
+            };
+            if !code.is_empty() {
+                let body = json!({
+                    "success": false, "error": format!("{message} [{code}]"), "errorType": code,
+                    "details": { "method": method, "codeGenerated": false, "availableMethods": [] },
+                });
+                return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
+            }
+        }
+        if let Some(username) = text("username") {
+            if world.users[1..]
+                .iter()
+                .any(|user| user.username == username)
+            {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "error-could-not-save-identity",
+                    "Could not save user identity",
+                );
+            }
+            world.users[0].username = username;
+        }
+        if let Some(name) = text("name") {
+            world.users[0].name = name;
+        }
+        for (key, field) in [
+            ("email", &mut world.profile.email),
+            ("bio", &mut world.profile.bio),
+            ("nickname", &mut world.profile.nickname),
+        ] {
+            if let Some(value) = data[key].as_str() {
+                *field = value.to_owned();
+            }
+        }
+        if text("newPassword").is_some() {
+            println!(
+                "a new password for {}: pretended (it stays {})",
+                world::USERNAME,
+                world::PASSWORD
+            );
+        }
+        ok(json!({ "user": world.me_json() }))
+    })
 }
 
 /// Settings anyone may read, without logging in; `_id` picks some
@@ -225,6 +296,14 @@ async fn public_settings(headers: HeaderMap, Query(params): Params) -> Response 
         ),
         ("Accounts_PasswordReset", json!(world::password_reset())),
         ("Accounts_ShowFormLogin", json!(true)),
+        ("Accounts_AllowUserProfileChange", json!(true)),
+        ("Accounts_AllowRealNameChange", json!(true)),
+        ("Accounts_AllowUsernameChange", json!(true)),
+        ("Accounts_AllowEmailChange", json!(true)),
+        ("Accounts_AllowPasswordChange", json!(true)),
+        ("Accounts_AllowUserAvatarChange", json!(true)),
+        ("Accounts_AllowDeleteOwnAccount", json!(false)),
+        ("UserData_EnableDownload", json!(true)),
         (
             "Accounts_RegistrationForm",
             json!(match world::sign_up_mode().as_str() {

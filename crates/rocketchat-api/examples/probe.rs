@@ -41,7 +41,7 @@ use rocketchat_api::realtime::Event;
 use rocketchat_api::room::{Room, RoomKind, Subscription};
 use rocketchat_api::server::LoginClient;
 use rocketchat_api::tls::{ClientIdentity, Fingerprint};
-use rocketchat_api::user::UserStatus;
+use rocketchat_api::user::{ProfileChanges, UserStatus};
 use rocketchat_api::{Client, Error, Events, Realtime, Session};
 
 // Starts a tokio runtime and runs `main` on it: the library needs one.
@@ -81,7 +81,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if client.client_certificate_requested() {
                 println!(
                     "The server asked for a client certificate{}. Set RC_CLIENT_CERT to one.",
-                    if identity.is_some() { " and refused this one" } else { "" }
+                    if identity.is_some() {
+                        " and refused this one"
+                    } else {
+                        ""
+                    }
                 );
             }
             return Ok(());
@@ -172,6 +176,7 @@ async fn run_checks(session: &Session) {
     check_avatars(session, &me.username, group.as_ref()).await;
     check_presence(session).await;
     check_my_status(session).await;
+    check_profile(session).await;
     check_custom_emojis(session).await;
     check_directory(session, &me.username).await;
     check_public_settings(session.client()).await;
@@ -390,6 +395,50 @@ async fn check_my_status(session: &Session) {
     match session.my_status().await {
         Ok(status) => println!("GET /api/v1/users.getStatus → {status:?}"),
         Err(error) => println!("GET /api/v1/users.getStatus → {}", describe(&error)),
+    }
+}
+
+/// Your profile and what the server lets you change: yes/no only, no
+/// names or addresses.
+async fn check_profile(session: &Session) {
+    match session.profile().await {
+        Ok(profile) => println!(
+            "GET /api/v1/me (profile) → name {}, email {} ({}), bio {}, nickname {}; \
+             password {}; 2FA by app {}, by email {}",
+            yes_no(profile.name.is_some()),
+            yes_no(profile.email.is_some()),
+            if profile.email.as_ref().is_some_and(|e| e.verified) {
+                "verified"
+            } else {
+                "not verified"
+            },
+            yes_no(profile.bio.is_some()),
+            yes_no(profile.nickname.is_some()),
+            yes_no(profile.has_password),
+            yes_no(profile.two_factor_app),
+            yes_no(profile.two_factor_email),
+        ),
+        Err(error) => println!("GET /api/v1/me (profile) → {}", describe(&error)),
+    }
+    match session.client().account_options().await {
+        Ok(options) => println!("account options → {options:?}"),
+        Err(error) => println!("account options → {}", describe(&error)),
+    }
+}
+
+/// Sets your nickname to what it already is: accepted, and nothing changes.
+/// Never the email or password, which may email you a 2FA code.
+async fn check_update_profile(session: &Session) {
+    let Ok(profile) = session.profile().await else {
+        return;
+    };
+    let changes = ProfileChanges {
+        nickname: Some(profile.nickname.unwrap_or_default()),
+        ..Default::default()
+    };
+    match session.update_profile(&changes, None).await {
+        Ok(_) => println!("set your nickname to what it is → ok"),
+        Err(error) => println!("set your nickname to what it is → {}", describe(&error)),
     }
 }
 
@@ -737,6 +786,7 @@ async fn check_writes(session: &Session, username: &str) {
 
     check_upload(session, &room).await;
     check_set_status(session).await;
+    check_update_profile(session).await;
 
     let before = last_seen(session, &room.id).await;
     match session.mark_read(&room.id).await {
@@ -1589,4 +1639,8 @@ fn prompt(label: &str) -> io::Result<String> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_owned())
+}
+
+fn yes_no(yes: bool) -> &'static str {
+    if yes { "yes" } else { "no" }
 }

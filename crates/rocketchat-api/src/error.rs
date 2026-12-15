@@ -147,6 +147,15 @@ impl ApiError {
     }
 
     pub fn kind(&self) -> ApiErrorKind {
+        // The 2FA ones by their code: logging in sends it in `error`, other
+        // endpoints in `errorType`, with a sentence in `error`.
+        match (self.code(), self.two_factor_challenge()) {
+            ("totp-required", Some(challenge)) => {
+                return ApiErrorKind::TwoFactorRequired(challenge);
+            }
+            ("totp-invalid", Some(challenge)) => return ApiErrorKind::TwoFactorInvalid(challenge),
+            _ => {}
+        }
         match (self.error.as_str(), self.two_factor_challenge()) {
             ("totp-required", Some(challenge)) => ApiErrorKind::TwoFactorRequired(challenge),
             ("totp-invalid", Some(challenge)) => ApiErrorKind::TwoFactorInvalid(challenge),
@@ -166,6 +175,22 @@ mod tests {
     use super::*;
     use crate::auth::TwoFactorMethod;
     use serde_json::json;
+
+    #[test]
+    fn two_factor_outside_login() {
+        // users.updateOwnBasicInfo on 8.9, changing the email.
+        let body = json!({
+            "success": false,
+            "error": "TOTP Required [totp-required]",
+            "errorType": "totp-required",
+            "details": {"method": "password", "codeGenerated": false, "availableMethods": []},
+        });
+        let error: ApiError = serde_json::from_value(body).unwrap();
+        let ApiErrorKind::TwoFactorRequired(challenge) = error.kind() else {
+            panic!("not a 2FA challenge: {:?}", error.kind());
+        };
+        assert_eq!(challenge.method, TwoFactorMethod::Password);
+    }
 
     // The response bodies below are copied from a real server (see examples/login.rs).
 

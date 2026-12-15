@@ -698,6 +698,23 @@ impl SettingsWindow {
                     .flex()
                     .flex_col()
                     .items_start()
+                    // Your account isn't a setting of this machine's: it's on
+                    // the server, in its own window. Only while logged in.
+                    .when(self.workspace.upgrade().is_some(), |links| {
+                        let workspace = self.workspace.clone();
+                        links.child(
+                            Button::new("my-account")
+                                .ghost()
+                                .small()
+                                .icon(IconName::User)
+                                .label("My account…")
+                                .tooltip("Your profile and password, on the server")
+                                .on_click(move |_, _, cx| {
+                                    _ = workspace
+                                        .update(cx, |workspace, cx| workspace.open_account(cx));
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("edit-file")
                             .ghost()

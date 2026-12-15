@@ -83,8 +83,143 @@ pub(crate) struct PresenceResponse {
     pub users: Vec<Presence>,
 }
 
+/// Your own account, as the server has it: what an account page shows and
+/// may change. From [`crate::Session::profile`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub id: String,
+    /// The `@handle`.
+    pub username: String,
+    /// Display name, if set.
+    pub name: Option<String>,
+    /// The account's email address (the first, if it has several), if any.
+    pub email: Option<Email>,
+    /// A few words about you, if set.
+    pub bio: Option<String>,
+    /// Another name you go by, if set.
+    pub nickname: Option<String>,
+    /// Whether the account has a password: accounts made by single sign-on
+    /// may not, and can't change one they don't have.
+    pub has_password: bool,
+    /// Whether 2FA with an authenticator app is on.
+    pub two_factor_app: bool,
+    /// Whether 2FA with codes by email is on.
+    pub two_factor_email: bool,
+}
+
+/// An email address, and whether its owner confirmed it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Email {
+    pub address: String,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+/// `/api/v1/me`, or the `user` the server answers a change with.
+#[derive(Deserialize)]
+pub(crate) struct RawProfile {
+    #[serde(rename = "_id")]
+    id: String,
+    username: String,
+    name: Option<String>,
+    #[serde(default)]
+    emails: Vec<Email>,
+    bio: Option<String>,
+    nickname: Option<String>,
+    #[serde(default)]
+    services: Value,
+}
+
+impl From<RawProfile> for Profile {
+    fn from(raw: RawProfile) -> Self {
+        let set = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+        let on = |path: &[&str]| {
+            path.iter()
+                .try_fold(&raw.services, |value, key| value.get(key))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        Self {
+            has_password: on(&["password", "exists"]),
+            two_factor_app: on(&["totp", "enabled"]),
+            two_factor_email: on(&["email2fa", "enabled"]),
+            id: raw.id,
+            username: raw.username,
+            name: set(raw.name),
+            email: raw.emails.into_iter().next(),
+            bio: set(raw.bio),
+            nickname: set(raw.nickname),
+        }
+    }
+}
+
+/// Changes to your own account, for [`crate::Session::update_profile`]:
+/// each field left `None` stays as it is; an empty string clears it (name,
+/// bio, nickname). A new email or password needs a second check (see
+/// [`crate::auth::TwoFactorCode`]); a new password also logs out every other
+/// session of the account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileChanges {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_password: Option<String>,
+}
+
+impl ProfileChanges {
+    /// Whether it changes anything.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_from_me() {
+        // Trimmed from the test server's /api/v1/me (8.9).
+        let raw: super::RawProfile = serde_json::from_value(serde_json::json!({
+            "_id": "4YEWWGhWBwRfHrXyv",
+            "services": {"email2fa": {"enabled": true}, "password": {"exists": true}},
+            "username": "cecco",
+            "emails": [{"address": "cecco@example.com", "verified": false}],
+            "name": "Cecco",
+            "bio": "",
+            "settings": {},
+        }))
+        .unwrap();
+        let profile = super::Profile::from(raw);
+        assert_eq!(profile.username, "cecco");
+        assert_eq!(profile.name.as_deref(), Some("Cecco"));
+        assert_eq!(profile.email.as_ref().unwrap().address, "cecco@example.com");
+        assert!(!profile.email.unwrap().verified);
+        assert_eq!(profile.bio, None);
+        assert!(profile.has_password && profile.two_factor_email && !profile.two_factor_app);
+    }
+
+    #[test]
+    fn profile_changes_send_only_whats_set() {
+        let changes = super::ProfileChanges {
+            bio: Some(String::new()),
+            new_password: Some("x".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&changes).unwrap(),
+            serde_json::json!({"bio": "", "newPassword": "x"})
+        );
+        assert!(super::ProfileChanges::default().is_empty());
+    }
+
     use super::*;
     use serde_json::json;
 

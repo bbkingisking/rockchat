@@ -2119,6 +2119,6 @@ fn service_button(index: usize, service: &LoginService, cx: &App) -> Button {
     }
 }
 
-fn host(server: &str) -> &str {
+pub(crate) fn host(server: &str) -> &str {
     server.split_once("://").map_or(server, |(_, rest)| rest)
 }

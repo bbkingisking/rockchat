@@ -133,6 +133,67 @@ impl LoginOptions {
     }
 }
 
+/// What a server lets you change about your own account, from its public
+/// settings: for an account page to offer only what works. From
+/// [`crate::Client::account_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountOptions {
+    /// Your display name (`Accounts_AllowRealNameChange`).
+    pub change_name: bool,
+    /// Your username (`Accounts_AllowUsernameChange`).
+    pub change_username: bool,
+    /// Your email address (`Accounts_AllowEmailChange`).
+    pub change_email: bool,
+    /// Your bio and nickname: the rest of the profile.
+    pub change_profile: bool,
+    /// Your password (`Accounts_AllowPasswordChange`).
+    pub change_password: bool,
+    /// Your picture (`Accounts_AllowUserAvatarChange`).
+    pub change_avatar: bool,
+    /// Deleting your own account (`Accounts_AllowDeleteOwnAccount`).
+    pub delete_account: bool,
+    /// Asking for a copy of your data (`UserData_EnableDownload`).
+    pub download_data: bool,
+}
+
+impl AccountOptions {
+    /// The settings to ask [`crate::Client::public_settings`] for.
+    pub const SETTINGS: &[&str] = &[
+        "Accounts_AllowUserProfileChange",
+        "Accounts_AllowRealNameChange",
+        "Accounts_AllowUsernameChange",
+        "Accounts_AllowEmailChange",
+        "Accounts_AllowPasswordChange",
+        "Accounts_AllowUserAvatarChange",
+        "Accounts_AllowDeleteOwnAccount",
+        "UserData_EnableDownload",
+    ];
+
+    /// From those settings. One the server didn't send takes the server's
+    /// default. `Accounts_AllowUserProfileChange` off turns the whole profile
+    /// off (name, username, email, bio, nickname), as in the web client.
+    pub fn from_settings(settings: &[PublicSetting]) -> Self {
+        let flag = |id: &str, default: bool| {
+            settings
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.value.as_bool())
+                .unwrap_or(default)
+        };
+        let profile = flag("Accounts_AllowUserProfileChange", true);
+        Self {
+            change_name: profile && flag("Accounts_AllowRealNameChange", true),
+            change_username: profile && flag("Accounts_AllowUsernameChange", true),
+            change_email: profile && flag("Accounts_AllowEmailChange", true),
+            change_profile: profile,
+            change_password: flag("Accounts_AllowPasswordChange", true),
+            change_avatar: flag("Accounts_AllowUserAvatarChange", true),
+            delete_account: flag("Accounts_AllowDeleteOwnAccount", false),
+            download_data: flag("UserData_EnableDownload", true),
+        }
+    }
+}
+
 /// A single sign-on service a server offers on its login page (GitHub,
 /// Google, or one its admin set up), from [`crate::Client::login_services`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +442,26 @@ mod tests {
         // Not sent: the server's defaults.
         assert!(options.name_required);
         assert!(!options.email_verification);
+    }
+
+    #[test]
+    fn account_options() {
+        let setting = |id: &str, value: bool| PublicSetting {
+            id: id.into(),
+            value: Value::Bool(value),
+        };
+        // Nothing sent: the server's defaults.
+        let defaults = AccountOptions::from_settings(&[]);
+        assert!(defaults.change_name && defaults.change_password && !defaults.delete_account);
+        // The profile off takes the name, username and email with it, not
+        // the password.
+        let off = AccountOptions::from_settings(&[
+            setting("Accounts_AllowUserProfileChange", false),
+            setting("Accounts_AllowRealNameChange", true),
+            setting("Accounts_AllowDeleteOwnAccount", true),
+        ]);
+        assert!(!off.change_name && !off.change_username && !off.change_email);
+        assert!(off.change_password && off.delete_account);
     }
 
     #[test]

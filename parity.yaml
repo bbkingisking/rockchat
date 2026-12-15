@@ -92,7 +92,9 @@
 - category: My account
   features:
     - name: "Profile: name, username, email, bio, nickname, password"
-      status: no
+      status: yes
+      # Its own My account window (from your row's menu, and Settings), not a
+      # settings page: it lives on the server
     - name: Change avatar (upload, URL, reset)
       status: no
     - name: Turn 2FA on/off, backup codes

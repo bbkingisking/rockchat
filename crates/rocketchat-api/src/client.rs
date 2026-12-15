@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
 use crate::auth::{
     Credentials, LoginData, LoginRequest, LoginResponse, SignUpRequest, SignUpResponse, SignedUp,
+    TwoFactorCode,
 };
 use crate::avatar::{self, Avatar, AvatarOf};
 use crate::directory::{DirectoryChannel, DirectoryResponse, DirectoryUser};
@@ -31,11 +32,13 @@ use crate::room::{
     SubscriptionsResponse, UseInviteResponse, ValidateInviteResponse,
 };
 use crate::server::{
-    LoginClient, LoginOptions, LoginService, LoginServicesResponse, PasswordPolicy,
+    AccountOptions, LoginClient, LoginOptions, LoginService, LoginServicesResponse, PasswordPolicy,
     PasswordPolicyResponse, PublicSetting, PublicSettingsResponse, ServerInfo,
 };
 use crate::tls::{ClientIdentity, Fingerprint, Tls, UntrustedCertificate};
-use crate::user::{Presence, PresenceResponse, User, UserStatus};
+use crate::user::{
+    Presence, PresenceResponse, Profile, ProfileChanges, RawProfile, User, UserStatus,
+};
 
 /// A connection to one Rocket.Chat server.
 ///
@@ -168,6 +171,13 @@ impl Client {
     pub async fn login_options(&self) -> Result<LoginOptions, Error> {
         let settings = self.public_settings(LoginOptions::SETTINGS).await?;
         Ok(LoginOptions::from_settings(&settings))
+    }
+
+    /// What the server lets people change about their own account. Needs no
+    /// login; for an account page to offer only what works.
+    pub async fn account_options(&self) -> Result<AccountOptions, Error> {
+        let settings = self.public_settings(AccountOptions::SETTINGS).await?;
+        Ok(AccountOptions::from_settings(&settings))
     }
 
     /// The single sign-on services the server offers (those with a button on
@@ -317,6 +327,41 @@ impl Session {
     /// The logged-in user. Also a cheap way to check that the credentials still work.
     pub async fn me(&self) -> Result<User, Error> {
         send(self.authenticate(self.client.get("/api/v1/me"))).await
+    }
+
+    /// Your own account, all an account page shows (see
+    /// [`Client::account_options`] for what may change).
+    pub async fn profile(&self) -> Result<Profile, Error> {
+        let raw: RawProfile = send(self.authenticate(self.client.get("/api/v1/me"))).await?;
+        Ok(raw.into())
+    }
+
+    /// Changes your own account; answers with it as changed. A new email or
+    /// password needs `check`: without it, or with a wrong one, the error's
+    /// kind is `TwoFactorRequired` or `TwoFactorInvalid`, naming the method
+    /// (an authenticator app, an emailed code, or else the password); retry
+    /// with its code. A new password logs out every other session.
+    pub async fn update_profile(
+        &self,
+        changes: &ProfileChanges,
+        check: Option<&TwoFactorCode>,
+    ) -> Result<Profile, Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            user: RawProfile,
+        }
+        let mut request = self
+            .authenticate(self.client.post("/api/v1/users.updateOwnBasicInfo"))
+            .json(&serde_json::json!({ "data": changes }));
+        if let Some(check) = check
+            && let Some(method) = check.method.as_str()
+        {
+            request = request
+                .header("x-2fa-code", &check.code)
+                .header("x-2fa-method", method);
+        }
+        let response: Response = send(request).await?;
+        Ok(response.user.into())
     }
 
     /// Users' statuses (online, away, busy). Servers list only users who are

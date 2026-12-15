@@ -1047,6 +1047,24 @@ impl Workspace {
         }));
     }
 
+    /// Opens the My account window, for this session.
+    pub fn open_account(&mut self, cx: &mut Context<Self>) {
+        crate::account_window::open(self.session.clone(), cx.entity().downgrade(), cx);
+    }
+
+    /// Your name or username changed in the My account window: shown at once.
+    pub fn profile_changed(
+        &mut self,
+        profile: &rocketchat_api::user::Profile,
+        cx: &mut Context<Self>,
+    ) {
+        if self.user.id == profile.id {
+            self.user.username = profile.username.clone();
+            self.user.name = profile.name.clone();
+            cx.notify();
+        }
+    }
+
     /// Asks before logging out: it also deletes what's cached, so coming
     /// back means loading everything again.
     fn confirm_log_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2406,7 +2424,11 @@ impl Workspace {
                         .disabled(true),
                 );
                 let log_out = workspace.downgrade();
+                let account = workspace.downgrade();
                 menu.separator()
+                    .item(PopupMenuItem::new("My account…").on_click(move |_, _, cx| {
+                        _ = account.update(cx, |workspace, cx| workspace.open_account(cx));
+                    }))
                     .item(
                         PopupMenuItem::new("Log out")
                             .danger()

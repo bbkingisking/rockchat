@@ -12,6 +12,9 @@ use tokio::sync::broadcast;
 pub const USERNAME: &str = "tester";
 pub const PASSWORD: &str = "password";
 pub const TWO_FACTOR_CODE: &str = "123456";
+/// `PASSWORD`'s SHA-256, in hex: how a password comes as a 2FA check.
+pub const PASSWORD_SHA256: &str =
+    "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8";
 
 /// Whether logging in with a password asks for the 2FA code too, as the
 /// real server does: only with `DUMMY_2FA=1`.
@@ -53,6 +56,13 @@ pub struct User {
     pub name: String,
     /// "online", "away", "busy" or "offline".
     pub status: &'static str,
+}
+
+/// What the tester's account page shows besides the name and username.
+pub struct Profile {
+    pub email: String,
+    pub bio: String,
+    pub nickname: String,
 }
 
 /// An account made by signing up.
@@ -164,6 +174,8 @@ pub struct World {
     /// in with one works as logging in as `users[0]`: the world is seen
     /// through one pair of eyes.
     pub sign_ups: Vec<SignedUp>,
+    /// The rest of the tester's profile; the name and username are in `users[0]`.
+    pub profile: Profile,
     /// Auth tokens that currently work. Kept in [`tokens_file`] too, so a
     /// login survives restarting the dummy server, as on a real one.
     tokens: HashSet<String>,
@@ -477,6 +489,19 @@ impl World {
         json!({ "_id": user.id, "username": user.username, "name": user.name })
     }
 
+    /// `/api/v1/me`: the tester, with the profile.
+    pub fn me_json(&self) -> Value {
+        let mut me = self.user_json(0);
+        me["emails"] = json!([{ "address": self.profile.email, "verified": true }]);
+        me["bio"] = json!(self.profile.bio);
+        me["nickname"] = json!(self.profile.nickname);
+        me["services"] = json!({
+            "password": { "exists": true },
+            "totp": { "enabled": two_factor() },
+        });
+        me
+    }
+
     pub fn message_json(&self, message: &Message, dates: Dates) -> Value {
         let mut json = json!({
             "_id": message.id,
@@ -772,6 +797,11 @@ pub fn generate() -> World {
         memberships: HashMap::new(),
         uploads: HashMap::new(),
         sign_ups: Vec::new(),
+        profile: Profile {
+            email: "tester@example.com".into(),
+            bio: String::new(),
+            nickname: String::new(),
+        },
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,
         next_id: 0,

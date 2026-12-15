@@ -1,6 +1,7 @@
 //! The rockchat app. A library so that examples can start it too (see
 //! `examples/sandbox.rs`); `main.rs` just calls [`run`].
 
+mod account_window;
 mod attachments;
 mod avatars;
 mod cache;
@@ -133,6 +134,8 @@ impl Rockchat {
             &workspace,
             window,
             |this, _, event: &LoggedOut, window, cx| {
+                // Its session is gone.
+                crate::account_window::close(cx);
                 this.show_login(event.notice.clone(), window, cx);
             },
         );
