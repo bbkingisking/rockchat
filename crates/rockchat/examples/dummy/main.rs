@@ -44,6 +44,9 @@ async fn main() {
     } else {
         ", no 2FA (DUMMY_2FA=1 asks for it)".to_owned()
     };
+    if world::requires_two_factor() {
+        println!("  the user role requires 2FA (DUMMY_REQUIRE_2FA=1)");
+    }
     if !world::password_reset() {
         println!("  password reset is off (DUMMY_NO_RESET=1)");
     }

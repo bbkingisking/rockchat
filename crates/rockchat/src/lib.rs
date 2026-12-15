@@ -130,6 +130,9 @@ impl Rockchat {
             event.cache.clone(),
         );
         let workspace = cx.new(|cx| Workspace::new(session, user, notice, cache, window, cx));
+        if event.fresh {
+            workspace.update(cx, |workspace, cx| workspace.check_two_factor_required(cx));
+        }
         self._screen_events = cx.subscribe_in(
             &workspace,
             window,

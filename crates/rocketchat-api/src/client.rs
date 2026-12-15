@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::attachment::{Download, FileMessage, UploadResponse, Uploaded};
 use crate::auth::{
-    Credentials, LoginData, LoginRequest, LoginResponse, SignUpRequest, SignUpResponse, SignedUp,
-    TwoFactorCode,
+    AppTwoFactorSetup, Credentials, LoginData, LoginRequest, LoginResponse, SignUpRequest,
+    SignUpResponse, SignedUp, TwoFactorCode,
 };
 use crate::avatar::{self, Avatar, AvatarOf};
 use crate::directory::{DirectoryChannel, DirectoryResponse, DirectoryUser};
@@ -350,18 +350,126 @@ impl Session {
         struct Response {
             user: RawProfile,
         }
-        let mut request = self
+        let request = self
             .authenticate(self.client.post("/api/v1/users.updateOwnBasicInfo"))
             .json(&serde_json::json!({ "data": changes }));
-        if let Some(check) = check
-            && let Some(method) = check.method.as_str()
-        {
-            request = request
-                .header("x-2fa-code", &check.code)
-                .header("x-2fa-method", method);
-        }
-        let response: Response = send(request).await?;
+        let response: Response = send(with_check(request, check)).await?;
         Ok(response.user.into())
+    }
+
+    // 2FA, your own. The REST calls arrived in Rocket.Chat 8.8 (before, the
+    // same were realtime methods, which 9.0 removed). Turning a kind on or
+    // off is confirmed like a sensitive profile change: without `check`, a
+    // server that wants one says so with a 2FA challenge (see
+    // [`ApiErrorKind::TwoFactorRequired`](crate::error::ApiErrorKind)).
+
+    /// Starts setting up 2FA with an authenticator app: the secret for it.
+    /// Nothing changes until [`Session::finish_app_two_factor`].
+    pub async fn start_app_two_factor(
+        &self,
+        check: Option<&TwoFactorCode>,
+    ) -> Result<AppTwoFactorSetup, Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            secret: String,
+            url: String,
+        }
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.enableTotp"))
+            .json(&json!({}));
+        let response: Response = send(with_check(request, check)).await?;
+        Ok(AppTwoFactorSetup {
+            secret: response.secret,
+            url: response.url,
+        })
+    }
+
+    /// Finishes setting up 2FA with an app, with a `code` the app shows: from
+    /// then on it's on. Returns the backup codes, each good for one login
+    /// instead of the app's; the server won't show them again. A wrong code
+    /// is an `invalid-totp` error.
+    pub async fn finish_app_two_factor(
+        &self,
+        code: &str,
+        check: Option<&TwoFactorCode>,
+    ) -> Result<Vec<String>, Error> {
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.validateTotp"))
+            .json(&json!({ "code": code }));
+        let response: BackupCodesResponse = send(with_check(request, check)).await?;
+        Ok(response.codes)
+    }
+
+    /// Turns 2FA with an app off, with a `code` it shows or a backup code.
+    /// A wrong one is an `invalid-totp` error.
+    pub async fn stop_app_two_factor(&self, code: &str) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            disabled: bool,
+        }
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.disableTotp"))
+            .json(&json!({ "code": code }));
+        let response: Response = send(request).await?;
+        // A wrong code is a success that disabled nothing.
+        if response.disabled {
+            Ok(())
+        } else {
+            Err(wrong_code())
+        }
+    }
+
+    /// New backup codes, with a `code` the app shows; the old ones stop
+    /// working. A wrong code is an `invalid-totp` error.
+    pub async fn new_backup_codes(&self, code: &str) -> Result<Vec<String>, Error> {
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.regenerateTotpCodes"))
+            .json(&json!({ "code": code }));
+        let response: BackupCodesResponse = send(request).await?;
+        // Likewise: a wrong code comes back as a success without codes.
+        if response.codes.is_empty() {
+            return Err(wrong_code());
+        }
+        Ok(response.codes)
+    }
+
+    /// The server's roles, with whether each requires 2FA.
+    pub async fn roles(&self) -> Result<Vec<crate::user::Role>, Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            roles: Vec<crate::user::Role>,
+        }
+        let request = self.authenticate(self.client.get("/api/v1/roles.list"));
+        let response: Response = send(request).await?;
+        Ok(response.roles)
+    }
+
+    /// How many backup codes are left unused (with 2FA by app on).
+    pub async fn backup_codes_left(&self) -> Result<u32, Error> {
+        #[derive(Deserialize)]
+        struct Response {
+            remaining: u32,
+        }
+        let request = self.authenticate(self.client.get("/api/v1/users.totpCodesRemaining"));
+        let response: Response = send(request).await?;
+        Ok(response.remaining)
+    }
+
+    /// Turns on 2FA with codes by email. Needs a verified email address:
+    /// otherwise an `error-invalid-user` error.
+    pub async fn start_email_two_factor(&self) -> Result<(), Error> {
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.2fa.enableEmail"))
+            .json(&json!({}));
+        send_raw(request).await.map(drop)
+    }
+
+    /// Turns off 2FA with codes by email.
+    pub async fn stop_email_two_factor(&self, check: Option<&TwoFactorCode>) -> Result<(), Error> {
+        let request = self
+            .authenticate(self.client.post("/api/v1/users.2fa.disableEmail"))
+            .json(&json!({}));
+        send_raw(with_check(request, check)).await.map(drop)
     }
 
     /// Users' statuses (online, away, busy). Servers list only users who are
@@ -872,6 +980,33 @@ async fn send_raw(request: RequestBuilder) -> Result<Response, Error> {
             source,
         })?;
     Err(api_error.into())
+}
+
+/// A request with a 2FA check in its headers, if there is one.
+fn with_check(request: RequestBuilder, check: Option<&TwoFactorCode>) -> RequestBuilder {
+    match check.and_then(|check| Some((check, check.method.as_str()?))) {
+        Some((check, method)) => request
+            .header("x-2fa-code", &check.code)
+            .header("x-2fa-method", method),
+        None => request,
+    }
+}
+
+#[derive(Deserialize)]
+struct BackupCodesResponse {
+    #[serde(default)]
+    codes: Vec<String>,
+}
+
+/// What a wrong 2FA code would have been, for calls whose server says
+/// "success" to one: the same `invalid-totp` as the others.
+fn wrong_code() -> Error {
+    Error::Api(Box::new(ApiError {
+        error: "invalid-totp".into(),
+        message: "The code was wrong".into(),
+        details: None,
+        error_type: Some("invalid-totp".into()),
+    }))
 }
 
 #[cfg(test)]

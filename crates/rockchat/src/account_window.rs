@@ -10,16 +10,18 @@
 //! last save said. A change the server wants confirmed (a new email or
 //! password) asks for the code or password in a dialog.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::sync::Arc;
 
-use rocketchat_api::auth::{TwoFactorCode, TwoFactorMethod};
+use gpui_kit::component::dialog::{Dialog, DialogId};
+use rocketchat_api::auth::{AppTwoFactorSetup, TwoFactorCode, TwoFactorMethod};
 use rocketchat_api::avatar::AvatarOf;
 use rocketchat_api::error::ApiErrorKind;
 use rocketchat_api::server::AccountOptions;
@@ -36,7 +38,10 @@ impl Global for Open {}
 
 /// Opens the window for `session`'s account, or brings it to the front.
 /// `workspace` hears of changes to your name and username.
-pub fn open(session: Session, workspace: WeakEntity<Workspace>, cx: &mut App) {
+/// `required`: opened because your server requires 2FA and you have none
+/// on; it starts at Security, which says so (as it always does when it's
+/// required).
+pub fn open(session: Session, workspace: WeakEntity<Workspace>, required: bool, cx: &mut App) {
     if let Some(Open(handle)) = cx.try_global::<Open>()
         && cx
             .update_window(*handle, |_, window, _| window.activate_window())
@@ -45,7 +50,14 @@ pub fn open(session: Session, workspace: WeakEntity<Workspace>, cx: &mut App) {
         log::debug!("account window: already open, bringing it to the front");
         return;
     }
-    log::debug!("account window: opening");
+    log::debug!(
+        "account window: opening{}",
+        if required {
+            ", as your server requires 2FA"
+        } else {
+            ""
+        }
+    );
     let size = size(px(760.), px(560.));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
@@ -64,7 +76,7 @@ pub fn open(session: Session, workspace: WeakEntity<Workspace>, cx: &mut App) {
         ..Default::default()
     };
     let opening = open_window(options, cx, move |window, cx| {
-        cx.new(|cx| AccountWindow::new(session, workspace, window, cx))
+        cx.new(|cx| AccountWindow::new(session, workspace, required, window, cx))
     });
     cx.spawn(async move |cx| match opening.await {
         Ok((handle, _)) => cx.update(|cx| cx.set_global(Open(handle))),
@@ -86,15 +98,17 @@ pub fn close(cx: &mut App) {
 enum Page {
     Profile,
     Password,
+    Security,
 }
 
 impl Page {
-    const ALL: [Page; 2] = [Page::Profile, Page::Password];
+    const ALL: [Page; 3] = [Page::Profile, Page::Password, Page::Security];
 
     fn name(self) -> &'static str {
         match self {
             Page::Profile => "Profile",
             Page::Password => "Password",
+            Page::Security => "Security",
         }
     }
 }
@@ -182,11 +196,79 @@ enum Loaded {
     },
 }
 
-/// Changes waiting for the second check the server asked for.
+/// What the window asks the server for that may need a second check.
+#[derive(Clone)]
+enum Action {
+    Profile(ProfileChanges),
+    /// Starting to set up 2FA with an app.
+    StartApp,
+    /// Finishing that, with the app's code.
+    FinishApp(String),
+    StopEmailCodes,
+}
+
+impl Action {
+    /// For the log: never values.
+    fn describe(&self) -> String {
+        match self {
+            Action::Profile(changes) => format!("saving {}", describe_changes(changes)),
+            Action::StartApp => "starting 2FA by app".into(),
+            Action::FinishApp(_) => "finishing 2FA by app".into(),
+            Action::StopEmailCodes => "turning email codes off".into(),
+        }
+    }
+}
+
+/// What an [`Action`] got back.
+enum Done {
+    Profile(Profile),
+    StartedApp(AppTwoFactorSetup),
+    AppOn(Vec<String>),
+    StoppedEmailCodes,
+}
+
+/// An action waiting for the second check the server asked for.
 struct Pending {
-    changes: ProfileChanges,
+    action: Action,
     method: TwoFactorMethod,
     /// The last code given was wrong.
+    wrong: bool,
+}
+
+/// What the Security page knows besides the profile.
+#[derive(Default)]
+struct Security {
+    /// Whether the server has the REST calls for 2FA (8.8 and later).
+    supported: bool,
+    /// Backup codes left, with 2FA by app on.
+    codes_left: Option<u32>,
+    /// Whether one of your roles requires 2FA: said on the Security page.
+    required: bool,
+}
+
+/// Setting up 2FA with an app, in its dialog.
+struct AppSetup {
+    setup: AppTwoFactorSetup,
+    /// The QR code and how big to show it.
+    qr: Option<(Arc<Image>, Pixels)>,
+    /// The check that started it, sent again to finish it: the server
+    /// wants one both times, and a password does twice. (An emailed code
+    /// works once; the server then asks for another.)
+    check: Option<TwoFactorCode>,
+    /// The last code given was wrong.
+    wrong: bool,
+}
+
+/// What a code from the app (or a backup code) is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppCodeFor {
+    TurnOff,
+    NewCodes,
+}
+
+/// The dialog asking for a code from the app.
+struct AskAppCode {
+    purpose: AppCodeFor,
     wrong: bool,
 }
 
@@ -234,6 +316,18 @@ pub struct AccountWindow {
     picture: Option<Arc<Image>>,
     _picture_fetch: Option<Task<()>>,
     pending: Option<Pending>,
+    /// The second check's dialog while it's open.
+    check_dialog: Option<DialogId>,
+    security: Security,
+    /// The code from the app, in the 2FA dialogs.
+    app_code: Entity<InputState>,
+    app_setup: Option<AppSetup>,
+    ask_app_code: Option<AskAppCode>,
+    /// Backup codes to show, once.
+    shown_codes: Option<Vec<String>>,
+    /// The 2FA dialog (setting up, asking for a code, the backup codes)
+    /// while one is open.
+    security_dialog: Option<DialogId>,
     outcome: Option<Outcome>,
     busy: bool,
     focus: FocusHandle,
@@ -246,6 +340,7 @@ impl AccountWindow {
     fn new(
         session: Session,
         workspace: WeakEntity<Workspace>,
+        required: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -258,6 +353,7 @@ impl AccountWindow {
         let check = cx.new(|cx| InputState::new(window, cx));
         let picture_link =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/me.png"));
+        let app_code = cx.new(|cx| InputState::new(window, cx));
         // Typing changes what Save can do; Enter does what the nearest
         // button does.
         let mut _subscriptions = Vec::new();
@@ -279,26 +375,17 @@ impl AccountWindow {
                 }),
             );
         }
-        _subscriptions.push(
-            cx.subscribe_in(&check, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.confirm(window, cx);
-                }
-            }),
-        );
-        _subscriptions.push(cx.subscribe_in(
-            &picture_link,
-            window,
-            |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.use_picture_link(window, cx);
-                }
-            },
-        ));
+        // The dialogs' fields need no Enter of their own: Enter is the
+        // dialog's Confirm, which each handles with `on_ok` (a field's
+        // PressEnter would only arrive after the dialog had closed).
         let mut this = Self {
             session,
             workspace,
-            page: Page::Profile,
+            page: if required {
+                Page::Security
+            } else {
+                Page::Profile
+            },
             loaded: Loaded::Loading,
             fields,
             new_password,
@@ -308,6 +395,13 @@ impl AccountWindow {
             picture: None,
             _picture_fetch: None,
             pending: None,
+            check_dialog: None,
+            security: Security::default(),
+            app_code,
+            app_setup: None,
+            ask_app_code: None,
+            shown_codes: None,
+            security_dialog: None,
             outcome: None,
             busy: false,
             focus: cx.focus_handle(),
@@ -328,13 +422,42 @@ impl AccountWindow {
             let result = tokio_bridge::run(async move {
                 let profile = session.profile().await?;
                 let options = session.client().account_options().await?;
-                Ok::<_, Error>((profile, options))
+                // 2FA's REST calls came in 8.8; a server that won't say is
+                // given the benefit of the doubt.
+                let supported = session
+                    .client()
+                    .server_info()
+                    .await
+                    .map_or(true, |info| info.is_at_least(8, 8));
+                let codes_left = if profile.two_factor_app && supported {
+                    session.backup_codes_left().await.ok()
+                } else {
+                    None
+                };
+                // If the roles can't be read, nothing is said.
+                let required = session.roles().await.is_ok_and(|roles| {
+                    roles
+                        .iter()
+                        .any(|role| role.requires_two_factor && profile.roles.contains(&role.id))
+                });
+                let security = Security {
+                    supported,
+                    codes_left,
+                    required,
+                };
+                Ok::<_, Error>((profile, options, security))
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok((profile, options)) => {
-                        log::debug!("account window: loaded; may change {options:?}");
+                    Ok((profile, options, security)) => {
+                        log::debug!(
+                            "account window: loaded; may change {options:?}; 2FA calls: {}; \
+                             2FA required: {}",
+                            security.supported,
+                            security.required
+                        );
+                        this.security = security;
                         this.show(profile, options, window, cx);
                     }
                     Err(error) => {
@@ -447,6 +570,14 @@ impl AccountWindow {
                 .font(crate::fonts::ui(cx))
                 .w(px(420.))
                 .title("Picture from a link")
+                // Enter: use it (which closes the dialog itself).
+                .on_ok({
+                    let this = use_it.clone();
+                    move |_, window, cx| {
+                        _ = this.update(cx, |account, cx| account.use_picture_link(window, cx));
+                        false
+                    }
+                })
                 .child(
                     div()
                         .flex()
@@ -618,7 +749,7 @@ impl AccountWindow {
             self.outcome = Some(Outcome::Failed("A username can't be empty.".into()));
             return cx.notify();
         }
-        self.send(changes, None, window, cx);
+        self.run(Action::Profile(changes), None, window, cx);
     }
 
     fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -638,10 +769,10 @@ impl AccountWindow {
             new_password: Some(password),
             ..Default::default()
         };
-        self.send(changes, None, window, cx);
+        self.run(Action::Profile(changes), None, window, cx);
     }
 
-    /// The waiting changes again, with the code or password typed in.
+    /// The waiting action again, with the code or password typed in.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = &self.pending else {
             return;
@@ -654,25 +785,37 @@ impl AccountWindow {
             TwoFactorMethod::Password => TwoFactorCode::password(&typed),
             method => TwoFactorCode::new(method, typed),
         };
-        self.send(pending.changes.clone(), Some(code), window, cx);
+        self.run(pending.action.clone(), Some(code), window, cx);
     }
 
-    /// The dialog was closed without confirming: the changes stay typed in,
+    /// The dialog was closed without confirming: changes stay typed in,
     /// not saved.
     fn cancel_check(&mut self, cx: &mut Context<Self>) {
-        if self.pending.take().is_some() {
+        self.check_dialog = None;
+        if let Some(pending) = self.pending.take() {
             log::debug!("account window: second check given up");
-            self.outcome = Some(Outcome::Failed("Not saved: not confirmed.".into()));
+            let message = match pending.action {
+                Action::Profile(_) => "Not saved: not confirmed.",
+                _ => "Not done: not confirmed.",
+            };
+            self.outcome = Some(Outcome::Failed(message.into()));
             cx.notify();
+        }
+    }
+
+    /// Closes the second check's dialog, if it's open.
+    fn close_check_dialog(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(id) = self.check_dialog.take() {
+            window.close_dialog_by_id(id, cx);
         }
     }
 
     /// The dialog asking for the second check, over the window. Built again
     /// on every frame it shows, from what's pending then.
-    fn open_check_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_check_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let check = self.check.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        let id = window.open_dialog(cx, move |dialog, _, cx| {
             let Some(account) = this.upgrade() else {
                 return dialog;
             };
@@ -715,6 +858,14 @@ impl AccountWindow {
                 .font(crate::fonts::ui(cx))
                 .w(px(380.))
                 .title(title)
+                // Enter: confirm, and stay open until the server answers.
+                .on_ok({
+                    let this = this.clone();
+                    move |_, window, cx| {
+                        _ = this.update(cx, |account, cx| account.confirm(window, cx));
+                        false
+                    }
+                })
                 .on_close({
                     let this = this.clone();
                     move |_, _, cx| {
@@ -747,8 +898,10 @@ impl AccountWindow {
                                 .ghost()
                                 .label("Cancel")
                                 .on_click(move |_, window, cx| {
-                                    _ = cancel.update(cx, |account, cx| account.cancel_check(cx));
-                                    window.close_dialog(cx);
+                                    _ = cancel.update(cx, |account, cx| {
+                                        account.close_check_dialog(window, cx);
+                                        account.cancel_check(cx);
+                                    });
                                 }),
                         )
                         .child(
@@ -763,21 +916,21 @@ impl AccountWindow {
                         ),
                 )
         });
+        self.check_dialog = Some(id);
     }
 
-    /// Sends `changes`; on success shows the account as the server now has
-    /// it; if the server wants a second check, asks for it.
-    fn send(
+    /// Asks the server for `action`; if it wants a second check, asks for
+    /// it, then sends the action again with it.
+    fn run(
         &mut self,
-        changes: ProfileChanges,
+        action: Action,
         check: Option<TwoFactorCode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let password = changes.new_password.is_some();
         log::debug!(
-            "account window: saving {}{}",
-            describe_changes(&changes),
+            "account window: {}{}",
+            action.describe(),
             if check.is_some() {
                 ", with a second check"
             } else {
@@ -788,36 +941,39 @@ impl AccountWindow {
         self.outcome = None;
         let session = self.session.clone();
         cx.notify();
+        let used = check.clone();
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
-            let sent = changes.clone();
+            let sent = action.clone();
             let result = tokio_bridge::run(async move {
-                session.update_profile(&sent, check.as_ref()).await
+                let check = check.as_ref();
+                match sent {
+                    Action::Profile(changes) => session
+                        .update_profile(&changes, check)
+                        .await
+                        .map(Done::Profile),
+                    Action::StartApp => session
+                        .start_app_two_factor(check)
+                        .await
+                        .map(Done::StartedApp),
+                    Action::FinishApp(code) => session
+                        .finish_app_two_factor(&code, check)
+                        .await
+                        .map(Done::AppOn),
+                    Action::StopEmailCodes => session
+                        .stop_email_two_factor(check)
+                        .await
+                        .map(|()| Done::StoppedEmailCodes),
+                }
             })
             .await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(profile) => {
-                        log::debug!("account window: saved");
-                        if this.pending.take().is_some() {
-                            window.close_dialog(cx);
-                        }
-                        this.tell_workspace(&profile, cx);
-                        if password {
-                            for input in [&this.new_password, &this.new_password_again] {
-                                input.update(cx, |input, cx| input.set_value("", window, cx));
-                            }
-                        }
-                        let options = match &this.loaded {
-                            Loaded::Ready { options, .. } => *options,
-                            _ => AccountOptions::from_settings(&[]),
-                        };
-                        this.show(profile, options, window, cx);
-                        this.outcome = Some(Outcome::Saved(if password {
-                            "Password changed. Your other sessions are logged out."
-                        } else {
-                            "Saved."
-                        }));
+                    Ok(done) => {
+                        log::debug!("account window: done");
+                        this.pending = None;
+                        this.close_check_dialog(window, cx);
+                        this.done(done, &action, used, window, cx);
                     }
                     Err(Error::Api(api))
                         if matches!(
@@ -843,9 +999,12 @@ impl AccountWindow {
                         } else {
                             let asking = this.pending.is_some();
                             this.pending = Some(Pending {
-                                changes,
+                                action,
                                 method: challenge.method,
-                                wrong,
+                                // Only a code typed in the dialog can be
+                                // wrong: a kept one (see `AppSetup::check`)
+                                // just gets asked for afresh.
+                                wrong: wrong && asking,
                             });
                             if !asking {
                                 this.open_check_dialog(window, cx);
@@ -862,16 +1021,374 @@ impl AccountWindow {
                         }
                     }
                     Err(error) => {
-                        log::debug!("account window: not saved: {error}");
-                        if this.pending.take().is_some() {
-                            window.close_dialog(cx);
-                        }
-                        this.outcome = Some(Outcome::Failed(describe_error(&error)));
+                        log::debug!("account window: not done: {error}");
+                        this.pending = None;
+                        this.close_check_dialog(window, cx);
+                        this.failed(&action, &error, window, cx);
                     }
                 }
                 cx.notify();
             });
         }));
+    }
+
+    /// What an action got back, shown.
+    fn done(
+        &mut self,
+        done: Done,
+        action: &Action,
+        check: Option<TwoFactorCode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match done {
+            Done::Profile(profile) => {
+                let password =
+                    matches!(action, Action::Profile(changes) if changes.new_password.is_some());
+                self.tell_workspace(&profile, cx);
+                if password {
+                    for input in [&self.new_password, &self.new_password_again] {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                }
+                let (options, profile) = match &self.loaded {
+                    // A save's answer may leave out how you log in: kept.
+                    Loaded::Ready {
+                        options,
+                        profile: before,
+                    } => (
+                        *options,
+                        Profile {
+                            has_password: profile.has_password || before.has_password,
+                            two_factor_app: before.two_factor_app,
+                            two_factor_email: before.two_factor_email,
+                            ..profile
+                        },
+                    ),
+                    _ => (AccountOptions::from_settings(&[]), profile),
+                };
+                self.show(profile, options, window, cx);
+                self.outcome = Some(Outcome::Saved(if password {
+                    "Password changed. Your other sessions are logged out."
+                } else {
+                    "Saved."
+                }));
+            }
+            Done::StartedApp(setup) => {
+                log::debug!("account window: 2FA by app: scan and confirm");
+                let qr = qr_code(&setup.url);
+                self.app_setup = Some(AppSetup {
+                    setup,
+                    qr,
+                    check,
+                    wrong: false,
+                });
+                self.open_security_dialog(window, cx);
+            }
+            Done::AppOn(codes) => {
+                log::debug!(
+                    "account window: 2FA by app is on, {} backup codes",
+                    codes.len()
+                );
+                self.app_setup = None;
+                self.set_two_factor(Some(true), None);
+                self.security.codes_left = Some(codes.len() as u32);
+                self.outcome = Some(Outcome::Saved("2FA with an app is on."));
+                self.show_codes(codes, window, cx);
+            }
+            Done::StoppedEmailCodes => {
+                log::debug!("account window: email codes are off");
+                self.set_two_factor(None, Some(false));
+                self.outcome = Some(Outcome::Saved("Email codes are off."));
+            }
+        }
+    }
+
+    /// An action's error, shown.
+    fn failed(&mut self, action: &Action, error: &Error, window: &mut Window, cx: &mut App) {
+        match action {
+            // A wrong code from the app: said in its dialog, which stays.
+            Action::FinishApp(_) if is_wrong_code(error) => {
+                if let Some(setup) = &mut self.app_setup {
+                    setup.wrong = true;
+                }
+                self.app_code.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
+            }
+            Action::Profile(_) => self.outcome = Some(Outcome::Failed(describe_error(error))),
+            _ => self.outcome = Some(Outcome::Failed(describe_two_factor_error(error))),
+        }
+    }
+
+    /// 2FA by app or by email turned on or off: the account as it now is,
+    /// without touching what's typed in the profile.
+    fn set_two_factor(&mut self, app: Option<bool>, email: Option<bool>) {
+        if let Loaded::Ready { profile, .. } = &mut self.loaded {
+            if let Some(app) = app {
+                profile.two_factor_app = app;
+            }
+            if let Some(email) = email {
+                profile.two_factor_email = email;
+            }
+        }
+    }
+
+    /// Set up… on the Security page.
+    fn start_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.run(Action::StartApp, None, window, cx);
+        }
+    }
+
+    /// Turn on, in the setting-up dialog: the app's code.
+    fn finish_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.app_code.read(cx).value().trim().to_owned();
+        let Some(setup) = &self.app_setup else {
+            return;
+        };
+        if code.is_empty() || self.busy {
+            return;
+        }
+        let check = setup.check.clone();
+        self.run(Action::FinishApp(code), check, window, cx);
+    }
+
+    /// Turn off… or New backup codes…: the dialog asking for a code.
+    fn ask_for_app_code(
+        &mut self,
+        purpose: AppCodeFor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.ask_app_code = Some(AskAppCode {
+            purpose,
+            wrong: false,
+        });
+        self.open_security_dialog(window, cx);
+    }
+
+    /// The code asked for, used: 2FA by app off, or new backup codes.
+    fn use_app_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = &self.ask_app_code else {
+            return;
+        };
+        let code = self.app_code.read(cx).value().trim().to_owned();
+        if code.is_empty() || self.busy {
+            return;
+        }
+        let purpose = ask.purpose;
+        log::debug!(
+            "account window: 2FA by app: {}",
+            match purpose {
+                AppCodeFor::TurnOff => "turning it off",
+                AppCodeFor::NewCodes => "new backup codes",
+            }
+        );
+        self.busy = true;
+        self.outcome = None;
+        cx.notify();
+        let session = self.session.clone();
+        self._request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = tokio_bridge::run(async move {
+                match purpose {
+                    AppCodeFor::TurnOff => session.stop_app_two_factor(&code).await.map(|()| None),
+                    AppCodeFor::NewCodes => session.new_backup_codes(&code).await.map(Some),
+                }
+            })
+            .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(None) => {
+                        log::debug!("account window: 2FA by app is off");
+                        this.ask_app_code = None;
+                        this.close_security_dialog(window, cx);
+                        this.set_two_factor(Some(false), None);
+                        this.security.codes_left = None;
+                        this.outcome = Some(Outcome::Saved("2FA with an app is off."));
+                    }
+                    Ok(Some(codes)) => {
+                        log::debug!("account window: {} new backup codes", codes.len());
+                        this.ask_app_code = None;
+                        this.close_security_dialog(window, cx);
+                        this.security.codes_left = Some(codes.len() as u32);
+                        this.outcome = Some(Outcome::Saved(
+                            "New backup codes made; the old ones no longer work.",
+                        ));
+                        this.show_codes(codes, window, cx);
+                    }
+                    Err(error) if is_wrong_code(&error) => {
+                        log::debug!("account window: that code was wrong");
+                        if let Some(ask) = &mut this.ask_app_code {
+                            ask.wrong = true;
+                        }
+                        this.app_code.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                            input.focus(window, cx);
+                        });
+                    }
+                    Err(error) => {
+                        log::debug!("account window: not done: {error}");
+                        this.ask_app_code = None;
+                        this.close_security_dialog(window, cx);
+                        this.outcome = Some(Outcome::Failed(describe_two_factor_error(&error)));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Email codes on: needs no check, only a verified address.
+    fn start_email_codes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        log::debug!("account window: turning email codes on");
+        self.busy = true;
+        self.outcome = None;
+        cx.notify();
+        let session = self.session.clone();
+        self._request = Some(cx.spawn_in(window, async move |this, cx| {
+            let result =
+                tokio_bridge::run(async move { session.start_email_two_factor().await }).await;
+            _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        log::debug!("account window: email codes are on");
+                        this.set_two_factor(None, Some(true));
+                        this.outcome = Some(Outcome::Saved("Email codes are on."));
+                    }
+                    Err(error) => {
+                        log::debug!("account window: email codes not on: {error}");
+                        this.outcome = Some(Outcome::Failed(describe_two_factor_error(&error)));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn stop_email_codes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.run(Action::StopEmailCodes, None, window, cx);
+        }
+    }
+
+    /// The backup codes, in their dialog.
+    fn show_codes(&mut self, codes: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_security_dialog(window, cx);
+        self.shown_codes = Some(codes);
+        self.open_security_dialog(window, cx);
+    }
+
+    /// Save to file…, in the backup codes' dialog.
+    fn save_codes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(codes) = self.shown_codes.clone() else {
+            return;
+        };
+        let host = crate::login::host(self.session.client().server());
+        let name = format!("rockchat backup codes ({host}).txt");
+        let start = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let chosen = cx.prompt_for_new_path(&start, Some(&name));
+        let text = codes_text(host, &codes);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                log::debug!("account window: backup codes not saved to a file");
+                return;
+            };
+            let written = cx
+                .background_spawn(async move { std::fs::write(&path, text).map(|()| path) })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.outcome = Some(match written {
+                    Ok(path) => {
+                        log::debug!("account window: backup codes saved to {path:?}");
+                        Outcome::Saved("Backup codes saved.")
+                    }
+                    Err(error) => Outcome::Failed(format!("Couldn't save them: {error}.")),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_security_dialog(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(id) = self.security_dialog.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+    }
+
+    /// The 2FA dialog for what's going on: setting up, asking for a code,
+    /// or the backup codes. Built again on every frame it shows.
+    fn open_security_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app_code.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        let this = cx.entity().downgrade();
+        let app_code = self.app_code.clone();
+        let id = window.open_dialog(cx, move |dialog, _, cx| {
+            let Some(account) = this.upgrade() else {
+                return dialog;
+            };
+            let account = account.read(cx);
+            let dialog = dialog.font(crate::fonts::ui(cx)).on_close({
+                let this = this.clone();
+                move |_, _, cx| {
+                    _ = this.update(cx, |account, cx| account.security_dialog_closed(cx));
+                }
+            });
+            // Enter does what the dialog's main button does; it stays open
+            // while the server answers. With the backup codes, it's Done.
+            let dialog = dialog.on_ok({
+                let this = this.clone();
+                move |_, window, cx| {
+                    let mut close = false;
+                    _ = this.update(cx, |account, cx| {
+                        if account.app_setup.is_some() {
+                            account.finish_app(window, cx);
+                        } else if account.ask_app_code.is_some() {
+                            account.use_app_code(window, cx);
+                        } else {
+                            close = true;
+                        }
+                    });
+                    close
+                }
+            });
+            if let Some(setup) = &account.app_setup {
+                setup_dialog(dialog, setup, &app_code, account.busy, this.clone(), cx)
+            } else if let Some(ask) = &account.ask_app_code {
+                ask_code_dialog(dialog, ask, &app_code, account.busy, this.clone(), cx)
+            } else if let Some(codes) = &account.shown_codes {
+                codes_dialog(dialog, codes, this.clone(), cx)
+            } else {
+                dialog
+            }
+        });
+        self.security_dialog = Some(id);
+    }
+
+    /// The 2FA dialog closed by Escape or a click outside: given up on.
+    fn security_dialog_closed(&mut self, cx: &mut Context<Self>) {
+        self.security_dialog = None;
+        if self.app_setup.take().is_some() {
+            log::debug!("account window: setting up 2FA by app given up");
+            self.outcome = Some(Outcome::Saved("Not set up: 2FA with an app is still off."));
+        }
+        self.ask_app_code = None;
+        self.shown_codes = None;
+        cx.notify();
     }
 
     /// Your name and username in the sidebar's row, as changed.
@@ -1172,6 +1689,106 @@ impl AccountWindow {
         )
     }
 
+    fn security_page(
+        &self,
+        profile: &Profile,
+        options: &AccountOptions,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let note = |text: &'static str| div().pt_2().text_sm().text_color(muted).child(text);
+        let mut page = div().flex().flex_col().child(Self::heading("Security"));
+        if !options.two_factor_app && !options.two_factor_email {
+            return page.child(note(
+                "Your server doesn't offer two-factor authentication (2FA).",
+            ));
+        }
+        let supported = self.security.supported;
+        if self.security.required {
+            page = page.child(
+                Alert::warning(
+                    "required-2fa",
+                    "Your server requires two-factor authentication (2FA).",
+                )
+                .small(),
+            );
+        }
+        if !supported {
+            page = page.child(note(
+                "Turning 2FA on or off from here needs Rocket.Chat 8.8 or newer; \
+                 on this server, use its web page.",
+            ));
+        }
+        let busy = self.busy;
+        let switch_cell = |choice: ButtonGroup| div().flex().justify_end().child(choice);
+        if options.two_factor_app {
+            let on = profile.two_factor_app;
+            let switch = on_off("app-2fa", on, busy || !supported, false).on_click(cx.listener(
+                move |this, clicked: &Vec<usize>, window, cx| match clicked.first() {
+                    Some(0) if !on => this.start_app(window, cx),
+                    Some(1) if on => this.ask_for_app_code(AppCodeFor::TurnOff, window, cx),
+                    _ => {}
+                },
+            ));
+            page = page.child(self.row(
+                "Authenticator app",
+                "Login will require a one-time code from an authenticator app.".into(),
+                switch_cell(switch),
+                cx,
+            ));
+            if on {
+                let description = match self.security.codes_left {
+                    Some(1) => "1 left. Each logs you in once, if you lose your phone.".to_owned(),
+                    Some(left) => {
+                        format!("{left} left. Each logs you in once, if you lose your phone.")
+                    }
+                    None => "Each logs you in once, if you lose your phone.".to_owned(),
+                };
+                let button = div().flex().justify_end().when(supported, |cell| {
+                    cell.child(
+                        Button::new("new-codes")
+                            .outline()
+                            .small()
+                            .label("New codes…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ask_for_app_code(AppCodeFor::NewCodes, window, cx)
+                            })),
+                    )
+                });
+                page = page.child(self.row("Backup codes", description, button, cx));
+            }
+        }
+        if options.two_factor_email {
+            let on = profile.two_factor_email;
+            let email = profile.email.as_ref();
+            let verified = email.is_some_and(|email| email.verified);
+            let description = match email {
+                None if !on => "Needs an email address, on the Profile page.".to_owned(),
+                Some(email) if !on && !email.verified => format!(
+                    "Needs a verified email address: {} isn't verified yet.",
+                    email.address
+                ),
+                Some(email) => format!(
+                    "Login will require a one-time code sent to {}.",
+                    email.address
+                ),
+                None => "Login will require a one-time code sent to your email.".to_owned(),
+            };
+            let switch = on_off("email-2fa", on, busy || !supported, !on && !verified).on_click(
+                cx.listener(
+                    move |this, clicked: &Vec<usize>, window, cx| match clicked.first() {
+                        Some(0) if !on => this.start_email_codes(window, cx),
+                        Some(1) if on => this.stop_email_codes(window, cx),
+                        _ => {}
+                    },
+                ),
+            );
+            page = page.child(self.row("Email codes", description, switch_cell(switch), cx));
+        }
+        page
+    }
+
     /// Under every page: what the last save said on the left, the page's
     /// buttons on the right.
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1232,6 +1849,8 @@ impl AccountWindow {
                     )
                 })
             }
+            // Its buttons are in its rows.
+            Page::Security => div(),
         };
         div()
             .flex_none()
@@ -1296,6 +1915,347 @@ fn describe_picture_error(error: &Error) -> String {
     }
 }
 
+/// An On / Off choice, as Settings has them; `no_on` greys out On alone.
+fn on_off(id: &'static str, on: bool, disabled: bool, no_on: bool) -> ButtonGroup {
+    ButtonGroup::new(id)
+        .outline()
+        .small()
+        .w(px(216.))
+        .disabled(disabled)
+        .child(
+            Button::new("on")
+                .flex_1()
+                .min_w_0()
+                .label("On")
+                .selected(on)
+                .disabled(no_on),
+        )
+        .child(
+            Button::new("off")
+                .flex_1()
+                .min_w_0()
+                .label("Off")
+                .selected(!on),
+        )
+}
+
+/// Whether `error` is the server saying a code from the app was wrong.
+fn is_wrong_code(error: &Error) -> bool {
+    matches!(error, Error::Api(api) if api.code() == "invalid-totp")
+}
+
+/// A 2FA change's error, in words.
+fn describe_two_factor_error(error: &Error) -> String {
+    match error {
+        Error::Api(api) => match api.code() {
+            "error-invalid-user" if api.error.contains("verify") => {
+                "Verify your email address first: the server sent a link when you set it.".into()
+            }
+            "invalid-totp" => "That code didn't work.".into(),
+            _ => format!("Not done: {error}"),
+        },
+        _ => format!("Not done: {error}"),
+    }
+}
+
+/// A QR code holding `data`, as an image to show and its size: black on
+/// white with the margin scanners need, 8 pixels a square, shown at 4
+/// points a square (sharp on a high-density screen).
+fn qr_code(data: &str) -> Option<(Arc<Image>, Pixels)> {
+    const SCALE: usize = 8;
+    const MARGIN: usize = 4;
+    let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
+    let width = code.width();
+    let side = (width + 2 * MARGIN) * SCALE;
+    let mut picture = image::GrayImage::from_pixel(side as u32, side as u32, image::Luma([255]));
+    for (i, color) in code.to_colors().into_iter().enumerate() {
+        if color != qrcode::Color::Dark {
+            continue;
+        }
+        let (x, y) = ((i % width + MARGIN) * SCALE, (i / width + MARGIN) * SCALE);
+        for dy in 0..SCALE {
+            for dx in 0..SCALE {
+                picture.put_pixel((x + dx) as u32, (y + dy) as u32, image::Luma([0]));
+            }
+        }
+    }
+    let mut png = Vec::new();
+    picture
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+    Some((image, px((side / 2) as f32)))
+}
+
+/// The secret in groups of four, easier to type.
+fn grouped(secret: &str) -> String {
+    secret
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The backup codes as a file says them.
+fn codes_text(host: &str, codes: &[String]) -> String {
+    let mut text = format!(
+        "rockchat: backup codes for {host}\n\
+         Each logs you in once instead of a code from your authenticator app.\n\n"
+    );
+    for code in codes {
+        text.push_str(code);
+        text.push('\n');
+    }
+    text
+}
+
+/// A line of muted text, as the dialogs explain themselves.
+fn explanation(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// Setting up 2FA with an app: the QR code, the key, and the app's code.
+fn setup_dialog(
+    dialog: Dialog,
+    setup: &AppSetup,
+    app_code: &Entity<InputState>,
+    busy: bool,
+    this: WeakEntity<AccountWindow>,
+    cx: &App,
+) -> Dialog {
+    let theme = cx.theme();
+    let secret = setup.setup.secret.clone();
+    let (cancel, turn_on) = (this.clone(), this);
+    let qr = setup.qr.clone().map(|(image, size)| {
+        div()
+            .flex()
+            .justify_center()
+            .child(img(image).size(size).rounded(px(6.)))
+    });
+    dialog
+        .w(px(440.))
+        .title("Set up an authenticator app")
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(explanation(
+                    "Scan this with an authenticator app on your phone:",
+                    cx,
+                ))
+                .children(qr)
+                .child(explanation("Or type this key in:", cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(6.))
+                        .bg(theme.muted)
+                        .child(
+                            // Wraps between the groups rather than run out
+                            // of the dialog.
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_sm()
+                                .child(grouped(&secret)),
+                        )
+                        .child(
+                            Button::new("copy-key")
+                                .ghost()
+                                .xsmall()
+                                .label("Copy")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        secret.clone(),
+                                    ));
+                                }),
+                        ),
+                )
+                .child(explanation("Then enter the code the app shows:", cx))
+                .child(Input::new(app_code))
+                .when(setup.wrong, |body| {
+                    body.child(div().text_sm().text_color(theme.danger).child(
+                        "That code didn't work: check the phone's clock, or wait for the next code.",
+                    ))
+                }),
+        )
+        .footer(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("cancel-setup")
+                        .ghost()
+                        .label("Cancel")
+                        .on_click(move |_, window, cx| {
+                            _ = cancel.update(cx, |account, cx| {
+                                account.close_security_dialog(window, cx);
+                                account.security_dialog_closed(cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("turn-on")
+                        .primary()
+                        .label("Turn on")
+                        .loading(busy)
+                        .on_click(move |_, window, cx| {
+                            _ = turn_on.update(cx, |account, cx| account.finish_app(window, cx));
+                        }),
+                ),
+        )
+}
+
+/// Asking for a code from the app: to turn it off, or for new backup codes.
+fn ask_code_dialog(
+    dialog: Dialog,
+    ask: &AskAppCode,
+    app_code: &Entity<InputState>,
+    busy: bool,
+    this: WeakEntity<AccountWindow>,
+    cx: &App,
+) -> Dialog {
+    let theme = cx.theme();
+    let (title, text, button) = match ask.purpose {
+        AppCodeFor::TurnOff => (
+            "Turn off 2FA with an app",
+            "Enter a code from your authenticator app, or a backup code.",
+            "Turn off",
+        ),
+        AppCodeFor::NewCodes => (
+            "New backup codes",
+            "Enter a code from your authenticator app. Your old backup codes will stop working.",
+            "Make new codes",
+        ),
+    };
+    let (cancel, go) = (this.clone(), this);
+    dialog
+        .w(px(400.))
+        .title(title)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(explanation(text, cx))
+                .child(Input::new(app_code))
+                .when(ask.wrong, |body| {
+                    body.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.danger)
+                            .child("That code didn't work."),
+                    )
+                }),
+        )
+        .footer(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(Button::new("cancel-code").ghost().label("Cancel").on_click(
+                    move |_, window, cx| {
+                        _ = cancel.update(cx, |account, cx| {
+                            account.close_security_dialog(window, cx);
+                            account.security_dialog_closed(cx);
+                        });
+                    },
+                ))
+                .child(
+                    Button::new("use-code")
+                        .primary()
+                        .label(button)
+                        .loading(busy)
+                        .on_click(move |_, window, cx| {
+                            _ = go.update(cx, |account, cx| account.use_app_code(window, cx));
+                        }),
+                ),
+        )
+}
+
+/// The backup codes, shown once.
+fn codes_dialog(
+    dialog: Dialog,
+    codes: &[String],
+    this: WeakEntity<AccountWindow>,
+    cx: &App,
+) -> Dialog {
+    let theme = cx.theme();
+    let all = codes.join("\n");
+    let (save, done) = (this.clone(), this);
+    let grid = div()
+        .grid()
+        .grid_cols(2)
+        .gap_x_6()
+        .gap_y_1()
+        .px_4()
+        .py_3()
+        .rounded(px(6.))
+        .bg(theme.muted)
+        .font_family(theme.mono_font_family.clone())
+        .children(codes.iter().map(|code| div().child(code.clone())));
+    dialog
+        .w(px(420.))
+        .title("Your backup codes")
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(explanation(
+                    "If you lose your phone, each of these logs you in once instead of a code \
+                     from the app. Keep them somewhere safe: they won't be shown again.",
+                    cx,
+                ))
+                .child(grid),
+        )
+        .footer(
+            div()
+                .flex()
+                .justify_between()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Button::new("copy-codes").outline().label("Copy").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
+                            },
+                        ))
+                        .child(
+                            Button::new("save-codes")
+                                .outline()
+                                .label("Save to file…")
+                                .on_click(move |_, window, cx| {
+                                    _ = save
+                                        .update(cx, |account, cx| account.save_codes(window, cx));
+                                }),
+                        ),
+                )
+                .child(Button::new("codes-done").primary().label("Done").on_click(
+                    move |_, window, cx| {
+                        _ = done.update(cx, |account, cx| {
+                            account.close_security_dialog(window, cx);
+                            account.security_dialog_closed(cx);
+                        });
+                    },
+                )),
+        )
+}
+
 /// A save's error, in words.
 fn describe_error(error: &Error) -> String {
     match error {
@@ -1323,6 +2283,10 @@ impl Render for AccountWindow {
                 match self.page {
                     Page::Profile => self.profile_page(profile, options, cx),
                     Page::Password => self.password_page(profile, options, cx),
+                    Page::Security => {
+                        let (profile, options) = (profile.clone(), *options);
+                        self.security_page(&profile, &options, cx)
+                    }
                 }
                 .into_any_element()
             }
@@ -1380,5 +2344,18 @@ mod tests {
         };
         let logged = super::describe_changes(&changes);
         assert_eq!(logged, "name, password");
+    }
+
+    #[test]
+    fn two_factor_helpers() {
+        assert_eq!(super::grouped("JBSWY3DPEHPK3PXP"), "JBSW Y3DP EHPK 3PXP");
+        assert_eq!(super::grouped("ABCDEF"), "ABCD EF");
+        let (_, size) =
+            super::qr_code("otpauth://totp/Rocket.Chat:bob?secret=JBSWY3DPEHPK3PXP").unwrap();
+        // 4 points a square, with a margin of 4 squares a side.
+        assert!(f32::from(size) >= (21. + 8.) * 4.);
+        let text = super::codes_text("chat.example.com", &["aaaa1111".into(), "bbbb2222".into()]);
+        assert!(text.starts_with("rockchat: backup codes for chat.example.com\n"));
+        assert!(text.ends_with("aaaa1111\nbbbb2222\n"));
     }
 }

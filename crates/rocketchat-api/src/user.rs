@@ -107,6 +107,8 @@ pub struct Profile {
     pub two_factor_email: bool,
     /// Changes whenever your picture does; `None` while it's the default.
     pub avatar_etag: Option<String>,
+    /// Your roles' ids (`user`, `admin`, ...): see [`Role`].
+    pub roles: Vec<String>,
 }
 
 /// An email address, and whether its owner confirmed it.
@@ -132,6 +134,8 @@ pub(crate) struct RawProfile {
     services: Value,
     #[serde(rename = "avatarETag")]
     avatar_etag: Option<String>,
+    #[serde(default)]
+    roles: Vec<String>,
 }
 
 impl From<RawProfile> for Profile {
@@ -154,8 +158,25 @@ impl From<RawProfile> for Profile {
             bio: set(raw.bio),
             nickname: set(raw.nickname),
             avatar_etag: set(raw.avatar_etag),
+            roles: raw.roles,
         }
     }
+}
+
+/// A role on the server (`admin`, `user`, ...), from `roles.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Role {
+    /// Its id, which is what a user's `roles` hold (`user`, `admin`, or a
+    /// generated one for a custom role).
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub name: String,
+    /// "Users must use two-factor authentication": the admin asks everyone
+    /// with this role to turn 2FA on. The server only records it (Rocket.Chat
+    /// 8.9 enforces nothing); the official web client won't let you in until
+    /// you do.
+    #[serde(rename = "mandatory2fa", default)]
+    pub requires_two_factor: bool,
 }
 
 /// Changes to your own account, for [`crate::Session::update_profile`]:
@@ -200,6 +221,7 @@ mod tests {
             "name": "Cecco",
             "bio": "",
             "settings": {},
+            "roles": ["user"],
         }))
         .unwrap();
         let profile = super::Profile::from(raw);
@@ -209,6 +231,20 @@ mod tests {
         assert!(!profile.email.unwrap().verified);
         assert_eq!(profile.bio, None);
         assert!(profile.has_password && profile.two_factor_email && !profile.two_factor_app);
+        assert_eq!(profile.roles, ["user"]);
+    }
+
+    #[test]
+    fn role_from_roles_list() {
+        // As the test server's roles.list (8.9) gives them; custom roles may
+        // lack the flag.
+        let roles: Vec<super::Role> = serde_json::from_value(serde_json::json!([
+            {"_id": "user", "name": "user", "scope": "Users", "mandatory2fa": true, "protected": true},
+            {"_id": "x1", "name": "Helpers", "scope": "Users"},
+        ]))
+        .unwrap();
+        assert!(roles[0].requires_two_factor);
+        assert!(!roles[1].requires_two_factor);
     }
 
     #[test]

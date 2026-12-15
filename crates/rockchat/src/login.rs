@@ -54,6 +54,8 @@ pub struct LoggedIn {
     /// shows the stored rooms from its first frame; otherwise still closed,
     /// for the workspace to open.
     pub cache: Rc<Cache>,
+    /// Logged in just now, rather than a saved session restored.
+    pub fresh: bool,
 }
 
 // Declares that `Login` emits `LoggedIn` events, so others can subscribe to it.
@@ -466,7 +468,7 @@ impl Login {
                     Err(error) => log::warn!("login: no cache this time: {error}"),
                 }
                 _ = this.update(cx, |this, cx| {
-                    this.logged_in(session, user, None, cache, cx)
+                    this.logged_in(session, user, None, cache, false, cx)
                 });
                 return;
             }
@@ -480,7 +482,7 @@ impl Login {
                 Ok(Some((session, user))) => {
                     let cache = Rc::new(Cache::default());
                     _ = this.update(cx, |this, cx| {
-                        this.logged_in(session, user, None, cache, cx)
+                        this.logged_in(session, user, None, cache, false, cx)
                     });
                 }
                 Ok(None) => {
@@ -507,6 +509,7 @@ impl Login {
         user: User,
         notice: Option<SharedString>,
         cache: Rc<Cache>,
+        fresh: bool,
         cx: &mut Context<Self>,
     ) {
         self.busy = false;
@@ -515,6 +518,7 @@ impl Login {
             user,
             notice,
             cache,
+            fresh,
         });
     }
 
@@ -1277,7 +1281,7 @@ async fn enter(this: WeakEntity<Login>, session: Session, me: User, cx: &mut Asy
     _ = this.update(cx, |this, cx| {
         // A new login, a new token: its cache is new too, opened by the workspace.
         let cache = Rc::new(Cache::default());
-        this.logged_in(session, me, notice.map(Into::into), cache, cx);
+        this.logged_in(session, me, notice.map(Into::into), cache, true, cx);
     });
 }
 

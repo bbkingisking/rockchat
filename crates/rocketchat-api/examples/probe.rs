@@ -401,24 +401,59 @@ async fn check_my_status(session: &Session) {
 /// Your profile and what the server lets you change: yes/no only, no
 /// names or addresses.
 async fn check_profile(session: &Session) {
-    match session.profile().await {
-        Ok(profile) => println!(
-            "GET /api/v1/me (profile) → name {}, email {} ({}), bio {}, nickname {}; \
+    let app_two_factor = match session.profile().await {
+        Ok(profile) => {
+            println!(
+                "GET /api/v1/me (profile) → name {}, email {} ({}), bio {}, nickname {}; \
              password {}; 2FA by app {}, by email {}",
-            yes_no(profile.name.is_some()),
-            yes_no(profile.email.is_some()),
-            if profile.email.as_ref().is_some_and(|e| e.verified) {
-                "verified"
-            } else {
-                "not verified"
-            },
-            yes_no(profile.bio.is_some()),
-            yes_no(profile.nickname.is_some()),
-            yes_no(profile.has_password),
-            yes_no(profile.two_factor_app),
-            yes_no(profile.two_factor_email),
-        ),
-        Err(error) => println!("GET /api/v1/me (profile) → {}", describe(&error)),
+                yes_no(profile.name.is_some()),
+                yes_no(profile.email.is_some()),
+                if profile.email.as_ref().is_some_and(|e| e.verified) {
+                    "verified"
+                } else {
+                    "not verified"
+                },
+                yes_no(profile.bio.is_some()),
+                yes_no(profile.nickname.is_some()),
+                yes_no(profile.has_password),
+                yes_no(profile.two_factor_app),
+                yes_no(profile.two_factor_email),
+            );
+            profile.two_factor_app
+        }
+        Err(error) => {
+            println!("GET /api/v1/me (profile) → {}", describe(&error));
+            false
+        }
+    };
+    // Only read: turning 2FA on or off is never probed.
+    if app_two_factor {
+        match session.backup_codes_left().await {
+            Ok(left) => println!("GET /api/v1/users.totpCodesRemaining → {left} backup codes left"),
+            Err(error) => println!(
+                "GET /api/v1/users.totpCodesRemaining → {}",
+                describe(&error)
+            ),
+        }
+    }
+    match session.roles().await {
+        Ok(roles) => {
+            let required: Vec<_> = roles
+                .iter()
+                .filter(|role| role.requires_two_factor)
+                .map(|role| role.name.as_str())
+                .collect();
+            println!(
+                "GET /api/v1/roles.list → {} roles; 2FA required by: {}",
+                roles.len(),
+                if required.is_empty() {
+                    "none".to_owned()
+                } else {
+                    required.join(", ")
+                }
+            );
+        }
+        Err(error) => println!("GET /api/v1/roles.list → {}", describe(&error)),
     }
     match session.client().account_options().await {
         Ok(options) => println!("account options → {options:?}"),

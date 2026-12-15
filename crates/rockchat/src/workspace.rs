@@ -558,6 +558,7 @@ pub struct Workspace {
     _start_direct: Option<Task<()>>,
     /// Using an invite link, before its room opens.
     _invite: Option<Task<()>>,
+    _two_factor_required: Option<Task<()>>,
     _load_presence: Option<Task<()>>,
     _log_out: Option<Task<()>>,
 }
@@ -647,6 +648,7 @@ impl Workspace {
             _load_rooms: None,
             _start_direct: None,
             _invite: None,
+            _two_factor_required: None,
             _load_presence: None,
             _log_out: None,
         };
@@ -1052,7 +1054,51 @@ impl Workspace {
 
     /// Opens the My account window, for this session.
     pub fn open_account(&mut self, cx: &mut Context<Self>) {
-        crate::account_window::open(self.session.clone(), cx.entity().downgrade(), cx);
+        crate::account_window::open(self.session.clone(), cx.entity().downgrade(), false, cx);
+    }
+
+    /// Right after logging in: if one of your roles requires 2FA and you
+    /// have none on, says so once, by opening My account at Security. Only
+    /// that: the server itself doesn't enforce it, and rockchat leaves the
+    /// choice to you, with no reminders afterwards.
+    pub fn check_two_factor_required(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self._two_factor_required = Some(cx.spawn(async move |this, cx| {
+            let asked = session.clone();
+            let found = tokio_bridge::run(async move {
+                let options = asked.client().account_options().await?;
+                if !options.two_factor_app && !options.two_factor_email {
+                    return Ok(None);
+                }
+                let profile = asked.profile().await?;
+                let roles = asked.roles().await?;
+                Ok::<_, rocketchat_api::Error>(Some((options, profile, roles)))
+            })
+            .await;
+            let (options, profile, roles) = match found {
+                Ok(Some(found)) => found,
+                Ok(None) => return,
+                Err(error) => {
+                    log::debug!("2FA required? couldn't tell: {error}");
+                    return;
+                }
+            };
+            let requiring: Vec<_> = roles
+                .iter()
+                .filter(|role| role.requires_two_factor && profile.roles.contains(&role.id))
+                .map(|role| role.name.as_str())
+                .collect();
+            let has = (options.two_factor_app && profile.two_factor_app)
+                || (options.two_factor_email && profile.two_factor_email);
+            log::debug!("2FA required by your roles: {requiring:?}; you have it on: {has}");
+            if requiring.is_empty() || has {
+                return;
+            }
+            _ = this.update(cx, |this, cx| {
+                crate::account_window::open(session, cx.entity().downgrade(), true, cx);
+                this._two_factor_required = None;
+            });
+        }));
     }
 
     /// Your name or username changed in the My account window: shown at once.

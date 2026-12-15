@@ -198,6 +198,25 @@ pub struct TwoFactorChallenge {
     pub available_methods: Vec<TwoFactorMethod>,
 }
 
+/// The start of setting up 2FA with an authenticator app, from
+/// [`crate::Session::start_app_two_factor`]: the app takes `url` (as a QR
+/// code) or `secret` (typed in), then shows codes; one of them, given to
+/// [`crate::Session::finish_app_two_factor`], turns it on.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppTwoFactorSetup {
+    /// The shared secret, in base32.
+    pub secret: String,
+    /// `otpauth://totp/...`: what a QR code for the app holds.
+    pub url: String,
+}
+
+// Not the secret, even in debug logs.
+impl std::fmt::Debug for AppTwoFactorSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppTwoFactorSetup { .. }")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,10 +16,17 @@ pub const TWO_FACTOR_CODE: &str = "123456";
 pub const PASSWORD_SHA256: &str =
     "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8";
 
-/// Whether logging in with a password asks for the 2FA code too, as the
-/// real server does: only with `DUMMY_2FA=1`.
+/// Whether the tester starts with 2FA by app on, so logging in with a
+/// password asks for the code too, as the real server does: only with
+/// `DUMMY_2FA=1`. It can be turned on and off from the app as well; the
+/// "app" always shows `TWO_FACTOR_CODE`.
 pub fn two_factor() -> bool {
     std::env::var("DUMMY_2FA").is_ok_and(|value| value == "1")
+}
+/// Whether the `user` role requires 2FA ("Users must use two-factor
+/// authentication"): with `DUMMY_REQUIRE_2FA=1`.
+pub fn requires_two_factor() -> bool {
+    std::env::var("DUMMY_REQUIRE_2FA").is_ok_and(|value| value == "1")
 }
 /// Whether the server lets people reset a forgotten password, as real ones
 /// do by default: all but with `DUMMY_NO_RESET=1`.
@@ -67,6 +74,10 @@ pub struct Profile {
     /// it changed, for the `avatarETag`; none: the made-up square.
     pub avatar: Option<(String, Vec<u8>)>,
     pub avatar_changes: u32,
+    /// 2FA by app, by email, and the unused backup codes.
+    pub app_2fa: bool,
+    pub email_2fa: bool,
+    pub backup_codes: Vec<String>,
 }
 
 /// An account made by signing up.
@@ -502,9 +513,11 @@ impl World {
         if self.profile.avatar.is_some() {
             me["avatarETag"] = json!(format!("dummy-avatar-{}", self.profile.avatar_changes));
         }
+        me["roles"] = json!(["user"]);
         me["services"] = json!({
             "password": { "exists": true },
-            "totp": { "enabled": two_factor() },
+            "totp": { "enabled": self.profile.app_2fa },
+            "email2fa": { "enabled": self.profile.email_2fa },
         });
         me
     }
@@ -810,6 +823,9 @@ pub fn generate() -> World {
             nickname: String::new(),
             avatar: None,
             avatar_changes: 0,
+            app_2fa: two_factor(),
+            email_2fa: false,
+            backup_codes: Vec::new(),
         },
         tokens: HashSet::new(),
         changes: broadcast::channel(256).0,

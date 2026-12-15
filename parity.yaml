@@ -98,7 +98,11 @@
     - name: Change avatar (upload, URL, reset)
       status: yes
     - name: Turn 2FA on/off, backup codes
-      status: no
+      status: yes
+      # An authenticator app (QR code, backup codes) and email codes, on
+      # Security in My account. A role requiring 2FA is said there, and that
+      # page opens once after logging in without any; rockchat doesn't block
+      # (nor does the server: only the official web client does).
     - name: End-to-end encryption password, reset key
       status: no
     - name: Personal access tokens

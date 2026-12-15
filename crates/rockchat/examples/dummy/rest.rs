@@ -30,6 +30,20 @@ pub fn router(world: Shared) -> Router {
         .route("/api/v1/users.register", post(sign_up))
         .route("/api/v1/users.updateOwnBasicInfo", post(update_profile))
         .route("/api/v1/users.setAvatar", post(set_avatar))
+        .route("/api/v1/users.enableTotp", post(enable_totp))
+        .route("/api/v1/users.validateTotp", post(validate_totp))
+        .route("/api/v1/users.disableTotp", post(disable_totp))
+        .route(
+            "/api/v1/users.regenerateTotpCodes",
+            post(regenerate_totp_codes),
+        )
+        .route(
+            "/api/v1/users.totpCodesRemaining",
+            get(totp_codes_remaining),
+        )
+        .route("/api/v1/roles.list", get(roles_list))
+        .route("/api/v1/users.2fa.enableEmail", post(enable_email_2fa))
+        .route("/api/v1/users.2fa.disableEmail", post(disable_email_2fa))
         .route("/api/v1/users.resetAvatar", post(reset_avatar))
         .route("/api/v1/validateInviteToken", post(validate_invite))
         .route("/api/v1/useInviteToken", post(use_invite))
@@ -175,12 +189,14 @@ async fn login(State(world): State<Shared>, axum::Json(body): axum::Json<Value>)
         };
         match body["code"].as_str() {
             // Off unless asked for: logging in is quicker without.
-            _ if !world::two_factor() => {}
+            _ if !world.profile.app_2fa => {}
             None => return two_factor("totp-required", "TOTP Required"),
-            Some(code) if code != world::TWO_FACTOR_CODE => {
-                return two_factor("totp-invalid", "TOTP Invalid");
+            Some(code) if code == world::TWO_FACTOR_CODE => {}
+            // A backup code does instead, once.
+            Some(code) if world.profile.backup_codes.iter().any(|c| c == code) => {
+                world.profile.backup_codes.retain(|c| c != code);
             }
-            Some(_) => {}
+            Some(_) => return two_factor("totp-invalid", "TOTP Invalid"),
         }
         world.issue_token()
     };
@@ -210,6 +226,166 @@ async fn me(State(world): State<Shared>, headers: HeaderMap) -> Response {
 /// password needs a second check in the `x-2fa-*` headers, the 2FA code if
 /// 2FA is on (`DUMMY_2FA=1`), otherwise the password's SHA-256. A new
 /// password is accepted but not kept: the tester's stays `password`.
+/// The second check a sensitive change needs, in the `x-2fa-*` headers:
+/// the app's code with 2FA by app on, otherwise the password's SHA-256.
+/// `None` if it passes; otherwise the challenge, as the real server sends it.
+fn second_check(world: &World, headers: &HeaderMap) -> Option<Response> {
+    let (method, wanted) = if world.profile.app_2fa {
+        ("totp", world::TWO_FACTOR_CODE)
+    } else {
+        ("password", world::PASSWORD_SHA256)
+    };
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let (code, message) = match header("x-2fa-code") {
+        None => ("totp-required", "TOTP Required"),
+        Some(code) if code != wanted || header("x-2fa-method") != Some(method) => {
+            ("totp-invalid", "TOTP Invalid")
+        }
+        Some(_) => return None,
+    };
+    let body = json!({
+        "success": false, "error": format!("{message} [{code}]"), "errorType": code,
+        "details": { "method": method, "codeGenerated": false, "availableMethods": [] },
+    });
+    Some((StatusCode::BAD_REQUEST, axum::Json(body)).into_response())
+}
+
+/// The secret the dummy hands out for 2FA by app; any app would do, as
+/// the dummy only ever wants `TWO_FACTOR_CODE`.
+const DUMMY_TOTP_SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+
+/// Starts 2FA by app: the secret and the link for a QR code.
+async fn enable_totp(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = second_check(world, &headers) {
+            return refused;
+        }
+        ok(json!({
+            "secret": DUMMY_TOTP_SECRET,
+            "url": format!("otpauth://totp/Rocket.Chat%20dummy:{}?secret={DUMMY_TOTP_SECRET}", world::USERNAME),
+        }))
+    })
+}
+
+/// Finishes 2FA by app, given the app's code: on, with 12 backup codes.
+async fn validate_totp(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = second_check(world, &headers) {
+            return refused;
+        }
+        if body["code"].as_str() != Some(world::TWO_FACTOR_CODE) {
+            return error(StatusCode::BAD_REQUEST, "invalid-totp", "[invalid-totp]");
+        }
+        world.profile.app_2fa = true;
+        world.profile.backup_codes = new_backup_codes();
+        println!(
+            "{} turned on 2FA by app (code {})",
+            world::USERNAME,
+            world::TWO_FACTOR_CODE
+        );
+        ok(json!({ "codes": world.profile.backup_codes }))
+    })
+}
+
+/// Turns 2FA by app off, given its code or a backup code. A wrong one is a
+/// success that disabled nothing, as on the real server.
+async fn disable_totp(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        let code = body["code"].as_str().unwrap_or_default();
+        let right =
+            code == world::TWO_FACTOR_CODE || world.profile.backup_codes.iter().any(|c| c == code);
+        if right && world.profile.app_2fa {
+            world.profile.app_2fa = false;
+            world.profile.backup_codes.clear();
+            println!("{} turned off 2FA by app", world::USERNAME);
+        }
+        ok(json!({ "disabled": right }))
+    })
+}
+
+/// New backup codes, given the app's code.
+async fn regenerate_totp_codes(
+    State(world): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    with_auth(&world, &headers, |world| {
+        if !world.profile.app_2fa || body["code"].as_str() != Some(world::TWO_FACTOR_CODE) {
+            return error(StatusCode::BAD_REQUEST, "invalid-totp", "invalid-totp");
+        }
+        world.profile.backup_codes = new_backup_codes();
+        ok(json!({ "codes": world.profile.backup_codes }))
+    })
+}
+
+async fn totp_codes_remaining(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        if !world.profile.app_2fa {
+            return error(StatusCode::BAD_REQUEST, "invalid-totp", "[invalid-totp]");
+        }
+        ok(json!({ "remaining": world.profile.backup_codes.len() }))
+    })
+}
+
+/// The roles, as the real server's built-in ones; `user` requires 2FA with
+/// `DUMMY_REQUIRE_2FA=1`.
+async fn roles_list(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |_| {
+        let role = |id: &str, scope: &str, required: bool| json!({ "_id": id, "name": id, "scope": scope, "mandatory2fa": required, "protected": true });
+        ok(json!({ "roles": [
+            role("admin", "Users", false),
+            role("moderator", "Subscriptions", false),
+            role("owner", "Subscriptions", false),
+            role("user", "Users", world::requires_two_factor()),
+            role("bot", "Users", false),
+        ] }))
+    })
+}
+
+/// Twelve backup codes, eight letters and digits each, as the real server's;
+/// made up from the clock (a dummy needs no better).
+fn new_backup_codes() -> Vec<String> {
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut state = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+        | 1;
+    let mut next = || {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        CHARS[(state % CHARS.len() as u64) as usize] as char
+    };
+    (0..12).map(|_| (0..8).map(|_| next()).collect()).collect()
+}
+
+/// 2FA by email: the tester's email is verified, so it may be turned on.
+async fn enable_email_2fa(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        world.profile.email_2fa = true;
+        ok(json!({}))
+    })
+}
+
+async fn disable_email_2fa(State(world): State<Shared>, headers: HeaderMap) -> Response {
+    with_auth(&world, &headers, |world| {
+        if let Some(refused) = second_check(world, &headers) {
+            return refused;
+        }
+        world.profile.email_2fa = false;
+        ok(json!({}))
+    })
+}
+
 async fn update_profile(
     State(world): State<Shared>,
     headers: HeaderMap,
@@ -218,27 +394,10 @@ async fn update_profile(
     with_auth(&world, &headers, |world| {
         let data = &body["data"];
         let text = |key: &str| data[key].as_str().map(str::to_owned);
-        if text("email").is_some() || text("newPassword").is_some() {
-            let (method, wanted) = if world::two_factor() {
-                ("totp", world::TWO_FACTOR_CODE)
-            } else {
-                ("password", world::PASSWORD_SHA256)
-            };
-            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-            let (code, message) = match header("x-2fa-code") {
-                None => ("totp-required", "TOTP Required"),
-                Some(code) if code != wanted || header("x-2fa-method") != Some(method) => {
-                    ("totp-invalid", "TOTP Invalid")
-                }
-                Some(_) => ("", ""),
-            };
-            if !code.is_empty() {
-                let body = json!({
-                    "success": false, "error": format!("{message} [{code}]"), "errorType": code,
-                    "details": { "method": method, "codeGenerated": false, "availableMethods": [] },
-                });
-                return (StatusCode::BAD_REQUEST, axum::Json(body)).into_response();
-            }
+        if (text("email").is_some() || text("newPassword").is_some())
+            && let Some(refused) = second_check(world, &headers)
+        {
+            return refused;
         }
         if let Some(username) = text("username") {
             if world.users[1..]

@@ -154,6 +154,12 @@ pub struct AccountOptions {
     pub delete_account: bool,
     /// Asking for a copy of your data (`UserData_EnableDownload`).
     pub download_data: bool,
+    /// 2FA with an authenticator app (`Accounts_TwoFactorAuthentication_By_TOTP_Enabled`,
+    /// under `Accounts_TwoFactorAuthentication_Enabled`).
+    pub two_factor_app: bool,
+    /// 2FA with codes by email (`Accounts_TwoFactorAuthentication_By_Email_Enabled`,
+    /// likewise).
+    pub two_factor_email: bool,
 }
 
 impl AccountOptions {
@@ -167,6 +173,9 @@ impl AccountOptions {
         "Accounts_AllowUserAvatarChange",
         "Accounts_AllowDeleteOwnAccount",
         "UserData_EnableDownload",
+        "Accounts_TwoFactorAuthentication_Enabled",
+        "Accounts_TwoFactorAuthentication_By_TOTP_Enabled",
+        "Accounts_TwoFactorAuthentication_By_Email_Enabled",
     ];
 
     /// From those settings. One the server didn't send takes the server's
@@ -181,6 +190,7 @@ impl AccountOptions {
                 .unwrap_or(default)
         };
         let profile = flag("Accounts_AllowUserProfileChange", true);
+        let two_factor = flag("Accounts_TwoFactorAuthentication_Enabled", true);
         Self {
             change_name: profile && flag("Accounts_AllowRealNameChange", true),
             change_username: profile && flag("Accounts_AllowUsernameChange", true),
@@ -190,6 +200,10 @@ impl AccountOptions {
             change_avatar: flag("Accounts_AllowUserAvatarChange", true),
             delete_account: flag("Accounts_AllowDeleteOwnAccount", false),
             download_data: flag("UserData_EnableDownload", true),
+            two_factor_app: two_factor
+                && flag("Accounts_TwoFactorAuthentication_By_TOTP_Enabled", true),
+            two_factor_email: two_factor
+                && flag("Accounts_TwoFactorAuthentication_By_Email_Enabled", true),
         }
     }
 }
@@ -462,6 +476,18 @@ mod tests {
         ]);
         assert!(!off.change_name && !off.change_username && !off.change_email);
         assert!(off.change_password && off.delete_account);
+        // 2FA off as a whole takes both kinds with it.
+        assert!(defaults.two_factor_app && defaults.two_factor_email);
+        let no_2fa = AccountOptions::from_settings(&[
+            setting("Accounts_TwoFactorAuthentication_Enabled", false),
+            setting("Accounts_TwoFactorAuthentication_By_TOTP_Enabled", true),
+        ]);
+        assert!(!no_2fa.two_factor_app && !no_2fa.two_factor_email);
+        let email_only = AccountOptions::from_settings(&[setting(
+            "Accounts_TwoFactorAuthentication_By_TOTP_Enabled",
+            false,
+        )]);
+        assert!(!email_only.two_factor_app && email_only.two_factor_email);
     }
 
     #[test]
