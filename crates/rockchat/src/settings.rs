@@ -2,13 +2,15 @@
 //! whether to reduce motion, syntax highlighting, vim mode, and how it
 //! updates itself.
 //!
-//! As in Zed, the defaults come from a file that's part of the app
-//! (`settings/default.yaml`, every setting documented), and yours sit on
-//! top: `settings.yaml` in rockchat's config folder (`~/Library/Application
-//! Support/rockchat/` on macOS, `~/.config/rockchat/` on Linux), holding only
-//! what differs from the defaults. Made to be
-//! edited by hand too: it's read again whenever the window comes to the
-//! front. It survives logging out, since nothing in it is about the account.
+//! The defaults come from a file that's part of the app
+//! (`settings/default.yaml`, every setting documented). Yours are in
+//! `settings.yaml` in rockchat's config folder (`~/Library/Application
+//! Support/rockchat/` on macOS, `~/.config/rockchat/` on Linux), written from
+//! that file: every setting with what it does, the ones you haven't changed
+//! commented out with their default (so a later version's new default
+//! reaches you). Made to be edited by hand too: it's read again whenever the
+//! window comes to the front. It survives logging out, since nothing in it
+//! is about the account.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -91,9 +93,9 @@ impl Default for Settings {
 
 impl Global for Settings {}
 
-/// Every setting's default, documented: the one place defaults come from.
-/// Part of the app; shown read-only when asked for.
-pub const DEFAULT_FILE: &str = include_str!("../settings/default.yaml");
+/// Every setting's default, documented: the one place defaults come from,
+/// and what your own file is written from.
+const DEFAULT_FILE: &str = include_str!("../settings/default.yaml");
 
 /// What a new `settings.yaml` starts as: only a comment saying what it is.
 const INITIAL_FILE: &str = include_str!("../settings/initial.yaml");
@@ -181,9 +183,12 @@ pub struct FileProblem(pub Option<SharedString>);
 
 impl Global for FileProblem {}
 
-/// Reads the settings at start. With no file yet, writes one with just
-/// the comment that explains it, so there's always one to open and edit.
+/// Reads the settings at start. With no file yet, writes one, every
+/// setting commented out, so there's always one to open and edit. A file
+/// that reads fine but isn't as rockchat writes it (from an older version,
+/// or missing a newer setting) is written afresh, keeping its settings.
 pub fn load(cx: &mut App) {
+    remove_old_defaults();
     if let Some(path) = path()
         && !path.exists()
     {
@@ -194,6 +199,16 @@ pub fn load(cx: &mut App) {
         Ok(settings) => (settings, None),
         Err(problem) => (Settings::default(), Some(problem)),
     };
+    if problem.is_none()
+        && let Some(path) = path()
+        && std::fs::read_to_string(&path).is_ok_and(|text| text != settings.to_file())
+    {
+        log::debug!(
+            "settings: writing {} afresh, every setting in it",
+            path.display()
+        );
+        settings.save();
+    }
     cx.set_global(settings);
     cx.set_global(FileProblem(problem));
 }
@@ -265,19 +280,45 @@ impl Settings {
         self
     }
 
-    /// The file's text for these settings: the header, then what differs.
+    /// The file's text for these settings: the header, then the default
+    /// file's settings with what they do; those that differ with their value,
+    /// the rest commented out.
     fn to_file(&self) -> String {
-        let changes = Changes::of(self);
-        if changes == Changes::default() {
-            return INITIAL_FILE.to_owned();
-        }
-        match serde_saphyr::to_string(&changes) {
-            Ok(yaml) => format!("{INITIAL_FILE}\n{yaml}"),
+        let changes = match serde_saphyr::to_string(&Changes::of(self)) {
+            Ok(yaml) => yaml,
             Err(error) => {
                 log::warn!("couldn't write the settings as YAML: {error}");
-                INITIAL_FILE.to_owned()
+                String::new()
+            }
+        };
+        // Each changed setting's line, by its name.
+        let changed: Vec<(&str, &str)> = changes
+            .lines()
+            .filter_map(|line| Some((line.split_once(':')?.0, line)))
+            .collect();
+        let mut text = INITIAL_FILE.to_owned();
+        // The default file's own header is about itself: it's left out.
+        let body = DEFAULT_FILE
+            .split_once("\n\n")
+            .map_or(DEFAULT_FILE, |(_, body)| body);
+        for line in body.lines() {
+            text.push('\n');
+            let setting = (!line.starts_with(['#', ' ']))
+                .then(|| line.split_once(':'))
+                .flatten();
+            match setting {
+                Some((name, _)) => match changed.iter().find(|(key, _)| *key == name) {
+                    Some((_, mine)) => text.push_str(mine),
+                    None => {
+                        text.push_str("# ");
+                        text.push_str(line);
+                    }
+                },
+                None => text.push_str(line),
             }
         }
+        text.push('\n');
+        text
     }
 
     fn save(&self) {
@@ -328,32 +369,17 @@ pub fn edit_file() {
     open_in_editor(&path);
 }
 
-/// Opens the default settings, every one documented, in the text editor:
-/// written out as `default-settings.yaml` next to yours, read-only, as a
-/// reminder that changing it changes nothing.
-pub fn open_defaults() {
+/// Removes `default-settings.yaml`, which earlier versions wrote next to
+/// yours for reference: your own file shows every default now.
+fn remove_old_defaults() {
     let Some(path) = crate::paths::config_dir().map(|dir| dir.join("default-settings.yaml")) else {
         return;
     };
-    let written = (|| {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+    if path.exists() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => log::debug!("settings: removed the old {}", path.display()),
+            Err(error) => log::debug!("settings: couldn't remove {}: {error}", path.display()),
         }
-        // Read-only from last time: writable again to refresh it.
-        if let Ok(metadata) = std::fs::metadata(&path) {
-            let mut permissions = metadata.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            std::fs::set_permissions(&path, permissions)?;
-        }
-        std::fs::write(&path, DEFAULT_FILE)?;
-        let mut permissions = std::fs::metadata(&path)?.permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&path, permissions)
-    })();
-    match written {
-        Ok(()) => open_in_editor(&path),
-        Err(error) => log::warn!("couldn't write {}: {error}", path.display()),
     }
 }
 
@@ -435,9 +461,14 @@ mod tests {
     }
 
     #[test]
-    fn only_changes_are_written_and_read_back() {
-        assert_eq!(Settings::default().to_file(), INITIAL_FILE);
-        assert_eq!(parse(INITIAL_FILE).unwrap(), Settings::default());
+    fn every_setting_is_written_and_changes_read_back() {
+        let file = Settings::default().to_file();
+        assert!(file.starts_with(INITIAL_FILE), "{file}");
+        assert!(file.contains("\n# appearance: system\n"), "{file}");
+        assert!(file.contains("\n# closing: keep_running\n"), "{file}");
+        // What each does, as the default file says it.
+        assert!(file.contains("\n# Light or dark.\n"), "{file}");
+        assert_eq!(parse(&file).unwrap(), Settings::default());
         assert_eq!(parse("").unwrap(), Settings::default());
 
         let mine = Settings {
@@ -446,10 +477,12 @@ mod tests {
             ..Settings::default()
         };
         let file = mine.to_file();
-        assert!(file.contains("appearance: dark"), "{file}");
-        assert!(file.contains("reduce_motion:"), "{file}");
-        assert!(!file.contains("font_size"), "{file}");
+        assert!(file.contains("\nappearance: dark\n"), "{file}");
+        assert!(file.contains("\nreduce_motion:"), "{file}");
+        assert!(file.contains("\n# font_size: 14\n"), "{file}");
         assert_eq!(parse(&file).unwrap(), mine);
+        // Written again, the same: nothing to rewrite at start.
+        assert_eq!(parse(&file).unwrap().to_file(), file);
         // As someone would type them by hand, unquoted.
         assert_eq!(
             parse("reduce_motion: off\n").unwrap().reduce_motion,

@@ -1,15 +1,12 @@
-# rockchat's default settings: every setting, with its default and what it
-# does. This file is read-only, and part of the app: to change a setting,
-# copy its line into your own settings.yaml and change it there. Anything
-# your file doesn't mention keeps the default below.
+# rockchat's default settings: every setting, with its default and what it does. Built into the app: your settings.yaml is written from this file, with the settings you haven't changed commented out.
 
 # Light or dark.
 #   system: follow the OS
-#   light, dark: always that
+#   light: always light
+#   dark: always dark
 appearance: system
 
-# The text size in pixels, from 11 to 20. Spacing, bubbles and icons are
-# laid out from it.
+# The text size in pixels, from 11 to 20; spacing, bubbles and icons are laid out from it.
 font_size: 14
 
 # Keep things still: animated emoji and pictures, and transitions.
@@ -18,27 +15,23 @@ font_size: 14
 #   off: always moving
 reduce_motion: system
 
-# Syntax highlighting for code blocks that name their language (```py).
-# Off by default: working out the colors takes a moment for each language,
-# not worth it if you don't read code here.
+# Syntax highlighting for code blocks that name their language (```py); off by default, since working out the colors takes a moment for each language.
+#   true: colored
+#   false: plain
 code_colors: false
 
 # Vim keys outside the composer; ? lists them.
+#   true: on
+#   false: off
 vim_mode: false
 
-# Looking for newer versions of rockchat (every hour, the first time an hour
-# after it starts). Builds a package manager installs never look.
-#   notify: install them in the background, and say when one is ready to
-#     restart into
-#   quiet: install them in the background, and say nothing: the new version
-#     runs from the next start
+# Handling automatic updates.
+#   notify: install them in the background, and say when one is ready to restart into
+#   quiet: install them in the background, and say nothing: the new version runs from the next start
 #   off: don't look; "Check now" in settings still does
 updates: notify
 
-# What closing the main window does: Ctrl+W, or on macOS Cmd+W and its close
-# button. The window manager's own close (Super+Shift+Q on sway) always quits.
-#   keep_running: rockchat goes on, for notifications and unread counts: in
-#     the tray on Linux (with a tray shown and someone logged in; else it
-#     quits), hidden on macOS
+# What closing the main window does.
+#   keep_running: runs in the background and stays in tray (Linux) or Dock (macOS)
 #   quit: rockchat quits
 closing: keep_running

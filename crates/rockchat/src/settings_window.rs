@@ -8,11 +8,12 @@
 //! One window at most: asking again brings it to the front.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -711,8 +712,8 @@ impl SettingsWindow {
                     .on_click(|_, _, _| settings::edit_file()),
             )
             .child(
-                link_row("default-file", "Default settings", cx)
-                    .on_click(|_, _, _| settings::open_defaults()),
+                action_row("reset", "Reset to defaults", cx)
+                    .on_click(|_, window, cx| reset_to_defaults(window, cx)),
             )
     }
 
@@ -783,6 +784,16 @@ impl SettingsWindow {
 /// are, with an arrow pointing out.
 fn link_row(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
+    action_row(id, label, cx).child(
+        Icon::new(IconName::ExternalLink)
+            .xsmall()
+            .text_color(theme.muted_foreground),
+    )
+}
+
+/// A row like [`link_row`] for something done here (a dialog): no arrow.
+fn action_row(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
     div()
         .id(id)
         .flex()
@@ -797,11 +808,6 @@ fn link_row(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
         .text_color(theme.sidebar_foreground)
         .hover(|row| row.bg(theme.sidebar_accent.opacity(0.5)))
         .child(label)
-        .child(
-            Icon::new(IconName::ExternalLink)
-                .xsmall()
-                .text_color(theme.muted_foreground),
-        )
 }
 
 /// The Version row's control: what the updater is doing, and a button to
@@ -910,6 +916,24 @@ impl Render for SettingsWindow {
             .child(self.sidebar(cx))
             .child(self.content(cx))
     }
+}
+
+/// Reset to defaults: asked first, then every setting back to its default
+/// (your file with all of them commented out).
+fn reset_to_defaults(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |alert, _, _| {
+        alert
+            .title("Reset to defaults?")
+            .description("Every setting goes back to its default.")
+            .show_cancel(true)
+            .ok_text("Reset")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(|_, window, cx| {
+                log::debug!("settings: reset to defaults");
+                Settings::update(window, cx, |settings| *settings = Settings::default());
+                true
+            })
+    });
 }
 
 #[cfg(test)]
