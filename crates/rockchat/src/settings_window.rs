@@ -693,44 +693,26 @@ impl SettingsWindow {
             )
             .children(pages)
             .child(div().flex_1())
+            // Below a line, what opens elsewhere: rows like the pages', with
+            // the arrow that says so.
+            .child(div().h(px(1.)).my_2().bg(theme.sidebar_border))
+            // Your account isn't a setting of this machine's: it's on the
+            // server, in its own window. Only while logged in.
+            .when(self.workspace.upgrade().is_some(), |sidebar| {
+                let workspace = self.workspace.clone();
+                sidebar.child(
+                    link_row("my-account", "My account", cx).on_click(move |_, _, cx| {
+                        _ = workspace.update(cx, |workspace, cx| workspace.open_account(cx));
+                    }),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    // Your account isn't a setting of this machine's: it's on
-                    // the server, in its own window. Only while logged in.
-                    .when(self.workspace.upgrade().is_some(), |links| {
-                        let workspace = self.workspace.clone();
-                        links.child(
-                            Button::new("my-account")
-                                .ghost()
-                                .small()
-                                .icon(IconName::User)
-                                .label("My account…")
-                                .tooltip("Your profile and password, on the server")
-                                .on_click(move |_, _, cx| {
-                                    _ = workspace
-                                        .update(cx, |workspace, cx| workspace.open_account(cx));
-                                }),
-                        )
-                    })
-                    .child(
-                        Button::new("edit-file")
-                            .ghost()
-                            .small()
-                            .icon(IconName::FileText)
-                            .label("Edit in settings.yaml")
-                            .on_click(|_, _, _| settings::edit_file()),
-                    )
-                    .child(
-                        Button::new("default-file")
-                            .ghost()
-                            .small()
-                            .icon(IconName::File)
-                            .label("Default settings")
-                            .on_click(|_, _, _| settings::open_defaults()),
-                    ),
+                link_row("edit-file", "Edit settings.yaml", cx)
+                    .on_click(|_, _, _| settings::edit_file()),
+            )
+            .child(
+                link_row("default-file", "Default settings", cx)
+                    .on_click(|_, _, _| settings::open_defaults()),
             )
     }
 
@@ -794,6 +776,32 @@ impl SettingsWindow {
         }
         content
     }
+}
+
+/// A row at the bottom of the sidebar for something that opens elsewhere
+/// (another window, a file): lit across its width on hover, as the pages
+/// are, with an arrow pointing out.
+fn link_row(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded(crate::workspace::ITEM_RADIUS)
+        .text_sm()
+        .cursor_pointer()
+        .text_color(theme.sidebar_foreground)
+        .hover(|row| row.bg(theme.sidebar_accent.opacity(0.5)))
+        .child(label)
+        .child(
+            Icon::new(IconName::ExternalLink)
+                .xsmall()
+                .text_color(theme.muted_foreground),
+        )
 }
 
 /// The Version row's control: what the updater is doing, and a button to
