@@ -802,6 +802,9 @@ impl Workspace {
                     }
                     Err(error) if error.is_logged_out() => return this.session_ended(cx),
                     Err(error) => {
+                        log::warn!(
+                            "realtime: couldn't connect ({error}); trying again in {retry_delay:?}"
+                        );
                         this.live = Live::Waiting {
                             _retry: Self::retry_later(session, retry_delay, window, cx),
                             error: error.to_string().into(),
