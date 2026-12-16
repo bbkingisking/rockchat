@@ -9,6 +9,10 @@
 //! Password), and a footer under every page with its buttons and what the
 //! last save said. A change the server wants confirmed (a new email or
 //! password) asks for the code or password in a dialog.
+//!
+//! It opens with your account as last seen (from the cache), while the
+//! server is asked for it afresh. You can type meanwhile; changing anything
+//! waits for the fresh one.
 
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
@@ -20,6 +24,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::dialog::{Dialog, DialogId};
@@ -31,6 +36,7 @@ use rocketchat_api::user::AccessToken;
 use rocketchat_api::user::{Profile, ProfileChanges};
 use rocketchat_api::{Error, Session};
 
+use crate::cache::Cache;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 
@@ -51,7 +57,13 @@ impl Global for AskedExports {}
 /// `required`: opened because your server requires 2FA and you have none
 /// on; it starts at Security, which says so (as it always does when it's
 /// required).
-pub fn open(session: Session, workspace: WeakEntity<Workspace>, required: bool, cx: &mut App) {
+pub fn open(
+    session: Session,
+    cache: Rc<Cache>,
+    workspace: WeakEntity<Workspace>,
+    required: bool,
+    cx: &mut App,
+) {
     if let Some(Open(handle)) = cx.try_global::<Open>()
         && cx
             .update_window(*handle, |_, window, _| window.activate_window())
@@ -86,7 +98,7 @@ pub fn open(session: Session, workspace: WeakEntity<Workspace>, required: bool, 
         ..Default::default()
     };
     let opening = open_window(options, cx, move |window, cx| {
-        cx.new(|cx| AccountWindow::new(session, workspace, required, window, cx))
+        cx.new(|cx| AccountWindow::new(session, cache, workspace, required, window, cx))
     });
     cx.spawn(async move |cx| match opening.await {
         Ok((handle, _)) => cx.update(|cx| cx.set_global(Open(handle))),
@@ -210,13 +222,24 @@ impl Field {
 }
 
 /// What the page knows of the account.
+// There's one per window: its size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 enum Loaded {
     Loading,
     Failed(String),
     Ready {
         profile: Profile,
         options: AccountOptions,
+        refresh: Refresh,
     },
+}
+
+/// Whether the account shown is the server's, or still the stored one.
+enum Refresh {
+    Waiting,
+    /// It couldn't be fetched: what to say about it.
+    Failed(String),
+    Done,
 }
 
 /// What the window asks the server for that may need a second check.
@@ -298,7 +321,6 @@ struct Pending {
 }
 
 /// What the Security page knows besides the profile.
-#[derive(Default)]
 struct Security {
     /// Whether the server has the REST calls for 2FA (8.8 and later).
     supported: bool,
@@ -362,11 +384,14 @@ enum Outcome {
 
 pub struct AccountWindow {
     session: Session,
+    cache: Rc<Cache>,
     workspace: WeakEntity<Workspace>,
     page: Page,
     loaded: Loaded,
     /// One input per [`Field`], in order.
     fields: Vec<Entity<InputState>>,
+    /// What each started with: one that still has it wasn't typed in.
+    starting: Vec<String>,
     new_password: Entity<InputState>,
     new_password_again: Entity<InputState>,
     /// The second check's code or password.
@@ -380,7 +405,8 @@ pub struct AccountWindow {
     pending: Option<Pending>,
     /// The second check's dialog while it's open.
     check_dialog: Option<DialogId>,
-    security: Security,
+    /// `None` until the server has said.
+    security: Option<Security>,
     /// The code from the app, in the 2FA dialogs.
     app_code: Entity<InputState>,
     app_setup: Option<AppSetup>,
@@ -404,12 +430,14 @@ pub struct AccountWindow {
     focus: FocusHandle,
     /// The request in flight. Kept because dropping a `Task` cancels it.
     _request: Option<Task<()>>,
+    _load: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AccountWindow {
     fn new(
         session: Session,
+        cache: Rc<Cache>,
         workspace: WeakEntity<Workspace>,
         required: bool,
         window: &mut Window,
@@ -452,6 +480,7 @@ impl AccountWindow {
         // PressEnter would only arrive after the dialog had closed).
         let mut this = Self {
             session,
+            cache,
             workspace,
             page: if required {
                 Page::Security
@@ -460,6 +489,7 @@ impl AccountWindow {
             },
             loaded: Loaded::Loading,
             fields,
+            starting: vec![String::new(); Field::ALL.len()],
             new_password,
             new_password_again,
             check,
@@ -468,7 +498,7 @@ impl AccountWindow {
             _picture_fetch: None,
             pending: None,
             check_dialog: None,
-            security: Security::default(),
+            security: None,
             app_code,
             app_setup: None,
             ask_app_code: None,
@@ -484,10 +514,11 @@ impl AccountWindow {
             busy: false,
             focus: cx.focus_handle(),
             _request: None,
+            _load: None,
             _subscriptions,
         };
+        this.show_stored(window, cx);
         this.load(window, cx);
-        this.fetch_picture(cx);
         // Exports asked for earlier: picked up where the server is.
         let user_id = this.session.credentials().user_id.clone();
         if let Some(AskedExports(user, asked)) = cx.try_global::<AskedExports>()
@@ -508,59 +539,71 @@ impl AccountWindow {
         this
     }
 
-    /// Asks the server for the account and what may change about it.
+    /// Your account as last stored, shown until the server answers.
+    fn show_stored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((profile, options)) = self.cache.account() else {
+            log::debug!("account window: nothing stored, waiting for the server");
+            return;
+        };
+        log::debug!("account window: showing the stored account until the fresh one");
+        if let Some((content_type, bytes)) = self.cache.my_picture(profile.avatar_etag.as_deref()) {
+            self.picture = Some(picture(Some(&content_type), bytes));
+        }
+        self.show(profile, options, Refresh::Waiting, window, cx);
+    }
+
+    /// Asks the server for the account and what may change about it; what's
+    /// shown already stays meanwhile. The rest (security, tokens) comes in
+    /// by itself and is never stored: out of date, it would mislead.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.loaded = Loaded::Loading;
+        match &mut self.loaded {
+            Loaded::Ready { refresh, .. } => *refresh = Refresh::Waiting,
+            loaded => *loaded = Loaded::Loading,
+        }
+        self.tokens = Tokens::Loading;
+        self.reload_tokens(window, cx);
         let session = self.session.clone();
-        self._request = Some(cx.spawn_in(window, async move |this, cx| {
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let asked = session.clone();
             let result = tokio_bridge::run(async move {
-                let profile = session.profile().await?;
-                let options = session.client().account_options().await?;
-                // 2FA's REST calls came in 8.8; a server that won't say is
-                // given the benefit of the doubt.
-                let supported = session
-                    .client()
-                    .server_info()
-                    .await
-                    .map_or(true, |info| info.is_at_least(8, 8));
-                let codes_left = if profile.two_factor_app && supported {
-                    session.backup_codes_left().await.ok()
-                } else {
-                    None
-                };
-                // If the roles can't be read, nothing is said.
-                let required = session.roles().await.is_ok_and(|roles| {
-                    roles
-                        .iter()
-                        .any(|role| role.requires_two_factor && profile.roles.contains(&role.id))
-                });
-                let security = Security {
-                    supported,
-                    codes_left,
-                    required,
-                };
-                let tokens = list_tokens(&session).await;
-                Ok::<_, Error>((profile, options, security, tokens))
+                let client = asked.client();
+                tokio::try_join!(asked.profile(), client.account_options())
             })
             .await;
-            _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((profile, options, security, tokens)) => {
-                        this.tokens = tokens;
-                        log::debug!(
-                            "account window: loaded; may change {options:?}; 2FA calls: {}; \
-                             2FA required: {}",
-                            security.supported,
-                            security.required
-                        );
-                        this.security = security;
-                        this.show(profile, options, window, cx);
-                    }
-                    Err(error) => {
-                        log::warn!("account window: couldn't load the account: {error}");
-                        this.loaded = Loaded::Failed(error.to_string());
-                    }
+            let (profile, options) = match result {
+                Ok(account) => account,
+                Err(error) => {
+                    log::warn!("account window: couldn't load the account: {error}");
+                    _ = this.update(cx, |this, cx| {
+                        match &mut this.loaded {
+                            Loaded::Ready { refresh, .. } => {
+                                *refresh = Refresh::Failed(describe_refresh_error(&error));
+                            }
+                            loaded => *loaded = Loaded::Failed(error.to_string()),
+                        }
+                        cx.notify();
+                    });
+                    return;
                 }
+            };
+            log::debug!("account window: loaded; may change {options:?}");
+            let (two_factor_app, roles) = (profile.two_factor_app, profile.roles.clone());
+            _ = this.update_in(cx, |this, window, cx| {
+                this.show_fresh(profile, options, window, cx);
+                cx.notify();
+            });
+            let security =
+                tokio_bridge::run(
+                    async move { load_security(&session, two_factor_app, &roles).await },
+                )
+                .await;
+            log::debug!(
+                "account window: 2FA calls: {}; 2FA required: {}",
+                security.supported,
+                security.required
+            );
+            _ = this.update(cx, |this, cx| {
+                this.security = Some(security);
                 cx.notify();
             });
         }));
@@ -571,37 +614,139 @@ impl AccountWindow {
         &mut self,
         profile: Profile,
         options: AccountOptions,
+        refresh: Refresh,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for (field, input) in Field::ALL.iter().zip(&self.fields) {
-            let value = field.of(&profile);
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        for (index, field) in Field::ALL.iter().enumerate() {
+            self.fill(index, field.of(&profile), window, cx);
         }
-        self.loaded = Loaded::Ready { profile, options };
+        self.loaded = Loaded::Ready {
+            profile,
+            options,
+            refresh,
+        };
     }
 
-    /// Fetches your picture, bigger than the sidebar's.
+    /// Puts `value` in a field, as its starting point.
+    fn fill(&mut self, index: usize, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.starting[index] = self.fields[index].update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+            // As the field has it, which may not be quite as given.
+            input.value().to_string()
+        });
+    }
+
+    /// The account fresh from the server: in the fields too, except those
+    /// typed in since the stored one was shown, which keep what was typed.
+    fn show_fresh(
+        &mut self,
+        profile: Profile,
+        options: AccountOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = match &self.loaded {
+            Loaded::Ready { profile, .. } => Some(profile.clone()),
+            _ => None,
+        };
+        if let Some(before) = before {
+            for (index, field) in Field::ALL.iter().enumerate() {
+                let typed = self.fields[index].read(cx).value().to_string();
+                let fresh = field.of(&profile);
+                match refreshed(&typed, &self.starting[index], &field.of(&before), &fresh) {
+                    Refreshed::Same => {}
+                    Refreshed::Replace => {
+                        log::debug!("account window: {} changed elsewhere", field.title());
+                        self.fill(index, fresh, window, cx);
+                    }
+                    Refreshed::KeepTyped => {
+                        log::debug!("account window: {}: keeping what's typed", field.title());
+                        self.starting[index] = fresh;
+                    }
+                }
+            }
+            self.loaded = Loaded::Ready {
+                profile,
+                options,
+                refresh: Refresh::Done,
+            };
+        } else {
+            self.show(profile, options, Refresh::Done, window, cx);
+        }
+        self.store();
+        self.refresh_picture(cx);
+    }
+
+    /// Keeps the account as it now is for the next time the window opens.
+    fn store(&self) {
+        if let Loaded::Ready {
+            profile,
+            options,
+            refresh: Refresh::Done,
+        } = &self.loaded
+        {
+            self.cache.save_account(profile, options);
+        }
+    }
+
+    /// Whether changes must wait: one is being made, or the account shown
+    /// isn't fresh from the server.
+    fn locked(&self) -> bool {
+        let fresh = matches!(
+            self.loaded,
+            Loaded::Ready {
+                refresh: Refresh::Done,
+                ..
+            }
+        );
+        self.busy || !fresh
+    }
+
+    /// Your picture, now that the account is fresh: the stored one if its
+    /// tag is still right, else fetched. The default one has no tag to tell
+    /// by, so it's always fetched (it's tiny).
+    fn refresh_picture(&mut self, cx: &mut Context<Self>) {
+        let Loaded::Ready { profile, .. } = &self.loaded else {
+            return;
+        };
+        if let Some(etag) = profile.avatar_etag.as_deref()
+            && let Some((content_type, bytes)) = self.cache.my_picture(Some(etag))
+        {
+            log::debug!("account window: the stored picture is up to date");
+            self.picture = Some(picture(Some(&content_type), bytes));
+            return;
+        }
+        self.fetch_picture(cx);
+    }
+
+    /// Fetches your picture, bigger than the one by your messages.
     fn fetch_picture(&mut self, cx: &mut Context<Self>) {
+        let Loaded::Ready { profile, .. } = &self.loaded else {
+            return;
+        };
+        let (username, etag) = (profile.username.clone(), profile.avatar_etag.clone());
         let session = self.session.clone();
         self._picture_fetch = Some(cx.spawn(async move |this, cx| {
             let result = tokio_bridge::run(async move {
-                let me = session.me().await?;
                 session
-                    .avatar(AvatarOf::User(&me.username), PICTURE_SIZE)
+                    .avatar(AvatarOf::User(&username), PICTURE_SIZE)
                     .await
             })
             .await;
             _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(avatar) => {
-                        let format = avatar
-                            .content_type
-                            .as_deref()
-                            .and_then(|kind| kind.split(';').next())
-                            .and_then(|kind| ImageFormat::from_mime_type(kind.trim()))
-                            .unwrap_or(ImageFormat::Png);
-                        this.picture = Some(Arc::new(Image::from_bytes(format, avatar.bytes)));
+                        log::debug!(
+                            "account window: picture fetched, {} bytes",
+                            avatar.bytes.len()
+                        );
+                        this.cache.save_my_picture(
+                            etag.as_deref(),
+                            avatar.content_type.as_deref().unwrap_or_default(),
+                            &avatar.bytes,
+                        );
+                        this.picture = Some(picture(avatar.content_type.as_deref(), avatar.bytes));
                     }
                     Err(error) => log::debug!("account window: no picture: {error}"),
                 }
@@ -726,7 +871,7 @@ impl AccountWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.locked() {
             return;
         }
         let (what, done) = match &change {
@@ -794,6 +939,7 @@ impl AccountWindow {
                         if let Loaded::Ready { profile, .. } = &mut this.loaded {
                             profile.avatar_etag = after;
                         }
+                        this.store();
                         this.outcome = Some(Outcome::Saved(done));
                         this.fetch_picture(cx);
                         _ = this
@@ -814,11 +960,18 @@ impl AccountWindow {
     /// the web client does.
     fn profile_changes(&self, cx: &App) -> ProfileChanges {
         let mut changes = ProfileChanges::default();
-        let Loaded::Ready { profile, options } = &self.loaded else {
+        let Loaded::Ready {
+            profile, options, ..
+        } = &self.loaded
+        else {
             return changes;
         };
-        for (field, input) in Field::ALL.iter().zip(&self.fields) {
-            let value = input.read(cx).value().trim().to_owned();
+        for ((field, input), starting) in Field::ALL.iter().zip(&self.fields).zip(&self.starting) {
+            let value = input.read(cx).value();
+            if value.as_ref() as &str == starting {
+                continue;
+            }
+            let value = value.trim().to_owned();
             if field.allowed(options) && value != field.of(profile) {
                 field.set(&mut changes, value);
             }
@@ -828,9 +981,11 @@ impl AccountWindow {
 
     /// Back to what the account has.
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Loaded::Ready { profile, options } = &self.loaded {
-            let (profile, options) = (profile.clone(), *options);
-            self.show(profile, options, window, cx);
+        if let Loaded::Ready { profile, .. } = &self.loaded {
+            let profile = profile.clone();
+            for (index, field) in Field::ALL.iter().enumerate() {
+                self.fill(index, field.of(&profile), window, cx);
+            }
         }
         self.outcome = None;
         cx.notify();
@@ -838,7 +993,7 @@ impl AccountWindow {
 
     fn save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let changes = self.profile_changes(cx);
-        if changes.is_empty() || self.busy {
+        if changes.is_empty() || self.locked() {
             return;
         }
         if changes.username.as_deref() == Some("") {
@@ -849,7 +1004,7 @@ impl AccountWindow {
     }
 
     fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.locked() {
             return;
         }
         let password = self.new_password.read(cx).value().to_string();
@@ -1164,6 +1319,7 @@ impl AccountWindow {
                     Loaded::Ready {
                         options,
                         profile: before,
+                        ..
                     } => (
                         *options,
                         Profile {
@@ -1175,7 +1331,8 @@ impl AccountWindow {
                     ),
                     _ => (AccountOptions::from_settings(&[]), profile),
                 };
-                self.show(profile, options, window, cx);
+                self.show(profile, options, Refresh::Done, window, cx);
+                self.store();
                 self.outcome = Some(Outcome::Saved(if password {
                     "Password changed. Your other sessions are logged out."
                 } else {
@@ -1200,7 +1357,7 @@ impl AccountWindow {
                 );
                 self.app_setup = None;
                 self.set_two_factor(Some(true), None);
-                self.security.codes_left = Some(codes.len() as u32);
+                self.set_codes_left(Some(codes.len() as u32));
                 self.outcome = Some(Outcome::Saved("2FA with an app is on."));
                 self.show_codes(codes, window, cx);
             }
@@ -1266,6 +1423,13 @@ impl AccountWindow {
             if let Some(email) = email {
                 profile.two_factor_email = email;
             }
+        }
+        self.store();
+    }
+
+    fn set_codes_left(&mut self, left: Option<u32>) {
+        if let Some(security) = &mut self.security {
+            security.codes_left = left;
         }
     }
 
@@ -1343,14 +1507,14 @@ impl AccountWindow {
                         this.ask_app_code = None;
                         this.close_security_dialog(window, cx);
                         this.set_two_factor(Some(false), None);
-                        this.security.codes_left = None;
+                        this.set_codes_left(None);
                         this.outcome = Some(Outcome::Saved("2FA with an app is off."));
                     }
                     Ok(Some(codes)) => {
                         log::debug!("account window: {} new backup codes", codes.len());
                         this.ask_app_code = None;
                         this.close_security_dialog(window, cx);
-                        this.security.codes_left = Some(codes.len() as u32);
+                        this.set_codes_left(Some(codes.len() as u32));
                         this.outcome = Some(Outcome::Saved(
                             "New backup codes made; the old ones no longer work.",
                         ));
@@ -1881,6 +2045,43 @@ impl AccountWindow {
         }
     }
 
+    /// Above any page, if the account shown couldn't be brought up to date.
+    fn not_refreshed(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let Loaded::Ready {
+            refresh: Refresh::Failed(why),
+            ..
+        } = &self.loaded
+        else {
+            return None;
+        };
+        Some(
+            div()
+                .pt_4()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(why.clone()),
+                )
+                .child(
+                    Button::new("retry-refresh")
+                        .outline()
+                        .small()
+                        .label("Try again")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.load(window, cx);
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     fn heading(text: &'static str) -> Div {
         div().pt_4().pb_1().text_lg().font_semibold().child(text)
     }
@@ -1945,7 +2146,7 @@ impl AccountWindow {
                                 .outline()
                                 .small()
                                 .label("Upload…")
-                                .disabled(self.busy)
+                                .disabled(self.locked())
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.pick_picture(window, cx)
@@ -1957,7 +2158,7 @@ impl AccountWindow {
                                 .outline()
                                 .small()
                                 .label("From a link…")
-                                .disabled(self.busy)
+                                .disabled(self.locked())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.ask_picture_link(window, cx)
                                 })),
@@ -1968,7 +2169,7 @@ impl AccountWindow {
                                     .ghost()
                                     .small()
                                     .label("Reset")
-                                    .disabled(self.busy)
+                                    .disabled(self.locked())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.change_picture(PictureChange::Reset, window, cx)
                                     })),
@@ -2061,11 +2262,22 @@ impl AccountWindow {
                 "Your server doesn't offer two-factor authentication (2FA).",
             ));
         }
-        let supported = self.security.supported;
+        // Only ever as the server has it now, not as stored.
+        let Some(security) = &self.security else {
+            return match &self.loaded {
+                // Said above the page, with a way to try again.
+                Loaded::Ready {
+                    refresh: Refresh::Failed(_),
+                    ..
+                } => page,
+                _ => page.child(note("Loading…")),
+            };
+        };
+        let supported = security.supported;
         // Said while it's needed: gone once either kind is on.
         let has = (options.two_factor_app && profile.two_factor_app)
             || (options.two_factor_email && profile.two_factor_email);
-        if self.security.required && !has {
+        if security.required && !has {
             page = page.child(
                 Alert::warning(
                     "required-2fa",
@@ -2098,7 +2310,7 @@ impl AccountWindow {
                 cx,
             ));
             if on {
-                let description = match self.security.codes_left {
+                let description = match security.codes_left {
                     Some(1) => "1 left. Each logs you in once, if you lose your phone.".to_owned(),
                     Some(left) => {
                         format!("{left} left. Each logs you in once, if you lose your phone.")
@@ -2199,7 +2411,7 @@ impl AccountWindow {
                     .outline()
                     .small()
                     .label("Request")
-                    .disabled(!allowed)
+                    .disabled(!allowed || self.locked())
                     .on_click(cx.listener(move |this, _, _, cx| this.request_export(full, cx))),
                 Export::Preparing => Button::new(id("preparing"))
                     .outline()
@@ -2230,7 +2442,7 @@ impl AccountWindow {
     fn tokens_page(&self, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let allowed = !matches!(self.tokens, Tokens::NotAllowed);
-        let busy = self.busy;
+        let busy = self.locked();
         let mut page =
             div()
                 .flex()
@@ -2328,6 +2540,26 @@ impl AccountWindow {
             div().text_sm().text_color(color).child(text)
         });
         let ready = matches!(self.loaded, Loaded::Ready { .. });
+        // Why Save can't be clicked yet, once there's something to save.
+        let waiting = matches!(
+            self.loaded,
+            Loaded::Ready {
+                refresh: Refresh::Waiting,
+                ..
+            }
+        ) && match self.page {
+            Page::Profile => !self.profile_changes(cx).is_empty(),
+            Page::Password => !self.new_password.read(cx).value().is_empty(),
+            Page::Security | Page::Tokens | Page::Data => false,
+        };
+        let message = message.or_else(|| {
+            waiting.then(|| {
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Refreshing your account…")
+            })
+        });
         let buttons = match self.page {
             Page::Profile => {
                 let changed = !self.profile_changes(cx).is_empty();
@@ -2348,7 +2580,7 @@ impl AccountWindow {
                             .small()
                             .label("Save changes")
                             .loading(self.busy && self.pending.is_none())
-                            .disabled(!changed || self.busy)
+                            .disabled(!changed || self.locked())
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
                             ),
@@ -2356,9 +2588,9 @@ impl AccountWindow {
             }
             Page::Password => {
                 let possible = match &self.loaded {
-                    Loaded::Ready { profile, options } => {
-                        profile.has_password && options.change_password
-                    }
+                    Loaded::Ready {
+                        profile, options, ..
+                    } => profile.has_password && options.change_password,
                     _ => false,
                 };
                 let typed = !self.new_password.read(cx).value().is_empty();
@@ -2369,7 +2601,7 @@ impl AccountWindow {
                             .small()
                             .label("Change password")
                             .loading(self.busy && self.pending.is_none())
-                            .disabled(!typed || self.busy)
+                            .disabled(!typed || self.locked())
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.change_password(window, cx)),
                             ),
@@ -2392,6 +2624,63 @@ impl AccountWindow {
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().children(message))
             .when(ready, |footer| footer.child(buttons))
+    }
+}
+
+/// What becomes of a field when the fresh account arrives.
+#[derive(Debug, PartialEq, Eq)]
+enum Refreshed {
+    /// Nothing to do: the server has what it had.
+    Same,
+    /// Not typed in, and changed on the server.
+    Replace,
+    /// Typed in: that stays, and is compared with the fresh value from now on.
+    KeepTyped,
+}
+
+/// For a field with `typed` in it that started with `starting`, when the
+/// account had `before` and now has `fresh`.
+fn refreshed(typed: &str, starting: &str, before: &str, fresh: &str) -> Refreshed {
+    if before == fresh {
+        Refreshed::Same
+    } else if typed == starting {
+        Refreshed::Replace
+    } else {
+        Refreshed::KeepTyped
+    }
+}
+
+/// A picture as GPUI draws it, in the format the server said; PNG if it
+/// didn't.
+fn picture(content_type: Option<&str>, bytes: Vec<u8>) -> Arc<Image> {
+    let format = content_type
+        .and_then(|kind| kind.split(';').next())
+        .and_then(|kind| ImageFormat::from_mime_type(kind.trim()))
+        .unwrap_or(ImageFormat::Png);
+    Arc::new(Image::from_bytes(format, bytes))
+}
+
+/// What the Security page needs besides the profile, asked all at once.
+async fn load_security(session: &Session, two_factor_app: bool, mine: &[String]) -> Security {
+    let client = session.client();
+    let codes = async {
+        match two_factor_app {
+            true => session.backup_codes_left().await.ok(),
+            false => None,
+        }
+    };
+    let (info, roles, codes_left) = tokio::join!(client.server_info(), session.roles(), codes);
+    Security {
+        // 2FA's REST calls came in 8.8; a server that won't say is given
+        // the benefit of the doubt.
+        supported: info.map_or(true, |info| info.is_at_least(8, 8)),
+        codes_left,
+        // If the roles can't be read, nothing is said.
+        required: roles.is_ok_and(|roles| {
+            roles
+                .iter()
+                .any(|role| role.requires_two_factor && mine.contains(&role.id))
+        }),
     }
 }
 
@@ -2957,6 +3246,13 @@ fn codes_dialog(
 }
 
 /// A save's error, in words.
+fn describe_refresh_error(error: &Error) -> String {
+    match error {
+        Error::Http(_) => "Couldn't reach the server to refresh your account.".into(),
+        _ => format!("Couldn't refresh your account: {error}"),
+    }
+}
+
 fn describe_error(error: &Error) -> String {
     match error {
         Error::Api(api) => match api.code() {
@@ -2977,7 +3273,10 @@ impl Render for AccountWindow {
         let body = match self.not_ready(cx) {
             Some(element) => element,
             None => {
-                let Loaded::Ready { profile, options } = &self.loaded else {
+                let Loaded::Ready {
+                    profile, options, ..
+                } = &self.loaded
+                else {
                     unreachable!()
                 };
                 match self.page {
@@ -3003,6 +3302,7 @@ impl Render for AccountWindow {
             .overflow_y_scroll()
             .px_8()
             .pb_6()
+            .children(self.not_refreshed(cx))
             .child(body);
         div()
             .track_focus(&self.focus)
@@ -3049,6 +3349,18 @@ mod tests {
         };
         let logged = super::describe_changes(&changes);
         assert_eq!(logged, "name, password");
+    }
+
+    #[test]
+    fn a_refresh_keeps_whats_typed() {
+        use super::{Refreshed, refreshed};
+        assert_eq!(refreshed("Al", "Al", "Al", "Al"), Refreshed::Same);
+        assert_eq!(refreshed("Alice", "Al", "Al", "Al"), Refreshed::Same);
+        assert_eq!(refreshed("Al", "Al", "Al", "Ally"), Refreshed::Replace);
+        assert_eq!(refreshed("Alice", "Al", "Al", "Ally"), Refreshed::KeepTyped);
+        // The field may show a value its own way (say, without its line
+        // breaks): still not typed in.
+        assert_eq!(refreshed("a b", "a b", "a\nb", "c"), Refreshed::Replace);
     }
 
     #[test]

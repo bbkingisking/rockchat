@@ -1,6 +1,6 @@
 //! Information about the server itself.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The answer of `GET /api/info`, which needs no login. Not in the official docs;
@@ -136,7 +136,7 @@ impl LoginOptions {
 /// What a server lets you change about your own account, from its public
 /// settings: for an account page to offer only what works. From
 /// [`crate::Client::account_options`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AccountOptions {
     /// Your display name (`Accounts_AllowRealNameChange`).
     pub change_name: bool,

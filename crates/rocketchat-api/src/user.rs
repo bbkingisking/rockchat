@@ -84,8 +84,9 @@ pub(crate) struct PresenceResponse {
 }
 
 /// Your own account, as the server has it: what an account page shows and
-/// may change. From [`crate::Session::profile`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// may change. From [`crate::Session::profile`]. (Serializes in a form of
+/// its own, for keeping: not the server's.)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Profile {
     pub id: String,
     /// The `@handle`.
@@ -112,7 +113,7 @@ pub struct Profile {
 }
 
 /// An email address, and whether its owner confirmed it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Email {
     pub address: String,
     #[serde(default)]

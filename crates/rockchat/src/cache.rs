@@ -1,6 +1,6 @@
 //! What the app keeps on disk between runs, so it starts and opens rooms
 //! without waiting for the network: the room list, each room's messages,
-//! and people's pictures. Never who's online: that's stale in seconds.
+//! people's pictures, and your account (for the My account window). Never who's online: that's stale in seconds.
 //!
 //! One SQLite file per server and user, in the OS's cache folder, encrypted
 //! with SQLCipher. The key is the login's token, hashed to the key's size;
@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use rocketchat_api::markup::CustomEmoji;
 use rocketchat_api::message::Message;
+use rocketchat_api::server::AccountOptions;
+use rocketchat_api::user::Profile;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -317,6 +319,34 @@ impl Cache {
             db.execute(
                 "INSERT OR REPLACE INTO stored (key, value) VALUES ('site_name', ?1)",
                 [name],
+            )
+            .map(drop)
+        });
+    }
+
+    /// Your account and what the server lets you change about it, as last
+    /// fetched: for the My account window to show until the fresh ones come.
+    pub fn account(&self) -> Option<(Profile, AccountOptions)> {
+        let json: Option<String> = self.with("read your account", |db| {
+            db.query_row(
+                "SELECT value FROM stored WHERE key = 'account'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+        });
+        serde_json::from_str(&json?).ok()
+    }
+
+    pub fn save_account(&self, profile: &Profile, options: &AccountOptions) {
+        let Ok(json) = serde_json::to_string(&(profile, options)) else {
+            return;
+        };
+        log::debug!("cache: saving your account");
+        self.with("save your account", |db| {
+            db.execute(
+                "INSERT OR REPLACE INTO stored (key, value) VALUES ('account', ?1)",
+                [json],
             )
             .map(drop)
         });
@@ -639,6 +669,31 @@ impl Cache {
         });
     }
 
+    /// Your own picture as the My account window shows it, bigger than
+    /// `avatar`'s: its type and bytes, if the one stored has this `etag`
+    /// (see [`Profile::avatar_etag`]).
+    pub fn my_picture(&self, etag: Option<&str>) -> Option<(String, Vec<u8>)> {
+        let picture = self.picture(&my_picture_key(etag))?;
+        Some((picture.content_type, picture.bytes))
+    }
+
+    /// Stores it, in place of any before. With the attachments' pictures,
+    /// under a name no URL has.
+    pub fn save_my_picture(&self, etag: Option<&str>, content_type: &str, bytes: &[u8]) {
+        self.with("forget your old picture", |db| {
+            db.execute("DELETE FROM pictures WHERE url LIKE 'my-picture:%'", [])
+                .map(drop)
+        });
+        let picture = StoredPicture {
+            content_type: content_type.to_owned(),
+            bytes: bytes.to_vec(),
+            // Not needed: it's always drawn at one size.
+            width: 0,
+            height: 0,
+        };
+        self.save_picture(&my_picture_key(etag), &picture);
+    }
+
     pub fn save_avatar(&self, username: &str, content_type: &str, bytes: &[u8]) {
         self.with("save a picture", |db| {
             db.execute(
@@ -649,6 +704,10 @@ impl Cache {
             .map(drop)
         });
     }
+}
+
+fn my_picture_key(etag: Option<&str>) -> String {
+    format!("my-picture:{}", etag.unwrap_or_default())
 }
 
 fn put(db: &Connection, message: &Message) -> rusqlite::Result<()> {
@@ -815,6 +874,41 @@ mod tests {
             ("image/png", vec![1, 2, 3], 320, 200)
         );
         assert!(cache.picture("/file-upload/b/x.png").is_none());
+    }
+
+    #[test]
+    fn your_account_and_picture_are_kept() {
+        let (cache, _file) = cache();
+        assert!(cache.account().is_none());
+        let profile = Profile {
+            id: "u1".into(),
+            username: "alice".into(),
+            name: Some("Alice".into()),
+            email: None,
+            bio: None,
+            nickname: None,
+            has_password: true,
+            two_factor_app: false,
+            two_factor_email: false,
+            avatar_etag: Some("one".into()),
+            roles: vec!["user".into()],
+        };
+        let options = AccountOptions::from_settings(&[]);
+        cache.save_account(&profile, &options);
+        assert_eq!(cache.account(), Some((profile, options)));
+
+        cache.save_my_picture(Some("one"), "image/png", &[1]);
+        assert_eq!(
+            cache.my_picture(Some("one")),
+            Some(("image/png".into(), vec![1]))
+        );
+        // A new one takes its place; another tag is another picture.
+        cache.save_my_picture(None, "image/svg+xml", &[2]);
+        assert!(cache.my_picture(Some("one")).is_none());
+        assert_eq!(
+            cache.my_picture(None),
+            Some(("image/svg+xml".into(), vec![2]))
+        );
     }
 
     #[test]

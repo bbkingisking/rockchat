@@ -1054,7 +1054,13 @@ impl Workspace {
 
     /// Opens the My account window, for this session.
     pub fn open_account(&mut self, cx: &mut Context<Self>) {
-        crate::account_window::open(self.session.clone(), cx.entity().downgrade(), false, cx);
+        crate::account_window::open(
+            self.session.clone(),
+            self.cache.clone(),
+            cx.entity().downgrade(),
+            false,
+            cx,
+        );
     }
 
     /// Right after logging in: if one of your roles requires 2FA and you
@@ -1095,7 +1101,13 @@ impl Workspace {
                 return;
             }
             _ = this.update(cx, |this, cx| {
-                crate::account_window::open(session, cx.entity().downgrade(), true, cx);
+                crate::account_window::open(
+                    session,
+                    this.cache.clone(),
+                    cx.entity().downgrade(),
+                    true,
+                    cx,
+                );
                 this._two_factor_required = None;
             });
         }));
@@ -1115,7 +1127,7 @@ impl Workspace {
     }
 
     /// Your picture changed in the My account window: fetched afresh, so
-    /// the sidebar and your messages show the new one.
+    /// your messages show the new one.
     pub fn avatar_changed(&mut self, cx: &mut Context<Self>) {
         let username = self.user.username.clone();
         self.avatars
