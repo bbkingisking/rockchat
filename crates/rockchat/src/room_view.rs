@@ -45,7 +45,7 @@ use crate::previews::Previews;
 use crate::reactions::{self, AllReactions};
 use crate::room_list::RoomEntry;
 use crate::scrolling;
-use crate::settings::Settings;
+use crate::settings::{SendWith, Settings};
 use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
@@ -283,8 +283,8 @@ pub struct RoomView {
     /// scrolled to. Bottom-aligned, so it starts at the newest message.
     /// Row 0 says what's above (`Older`); row `i` is message `i - 1`.
     list: ListState,
-    /// Where you write. Grows with the text; Enter sends, Shift+Enter
-    /// starts a new line.
+    /// Where you write. Grows with the text; Enter sends (or Cmd or
+    /// Ctrl+Enter, as the settings say), Shift+Enter starts a new line.
     composer: Entity<TextareaState>,
     /// Files to send with the next message, shown above the composer.
     pending: Vec<Pending>,
@@ -298,6 +298,7 @@ pub struct RoomView {
     unsent: Entity<Unsent>,
     _unsent_events: Subscription,
     _composer_events: Subscription,
+    _settings: Subscription,
     _window_activation: Subscription,
     /// Bringing what's shown up to date (after opening from the cache, or
     /// a reconnect), quietly.
@@ -441,14 +442,22 @@ impl RoomView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
-                .submit_on_enter(true)
+                .submit_on_enter(Settings::get(cx).send_with == SendWith::Enter)
                 .placeholder(format!("Message {}", room.name()))
         });
         let _composer_events = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
-            // Shift+Enter is a new line; the textarea inserts it itself.
-            if let InputEvent::PressEnter { shift: false, .. } = event {
+            // Any other Enter is a new line; the textarea inserts it itself.
+            if let InputEvent::PressEnter { secondary, shift } = event
+                && Settings::get(cx).send_with.sends(*secondary, *shift)
+            {
                 this.send(window, cx);
             }
+        });
+        // The key that sends may be changed while the room's open.
+        let _settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
+            let submit = Settings::get(cx).send_with == SendWith::Enter;
+            this.composer
+                .update(cx, |composer, cx| composer.set_submit_on_enter(submit, cx));
         });
         // Ready to type as soon as the room opens.
         composer.update(cx, |composer, cx| composer.focus(window, cx));
@@ -544,6 +553,7 @@ impl RoomView {
             unsent,
             _unsent_events,
             _composer_events,
+            _settings,
             _window_activation,
             _catch_up: None,
             threads_asked: HashSet::new(),
@@ -3663,7 +3673,7 @@ fn bubble_row(
             .text_color(muted)
             .opacity(0.)
             .group_hover("message", |time| time.opacity(1.))
-            .child(sent.strftime("%H:%M").to_string()),
+            .child(crate::clock::time(&sent, cx)),
     };
     // Holding ⌥ Option: the reaction bar, past the time, over the empty side
     // of the row (never moving anything), on the message under the mouse.

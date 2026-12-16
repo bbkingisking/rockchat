@@ -136,9 +136,9 @@
     - name: Language
       status: no
     - name: 12/24-hour time
-      status: no
+      status: yes
     - name: Enter sends vs Ctrl/Cmd+Enter sends
-      status: no
+      status: yes
     - name: Hide avatars / usernames / roles
       status: no
     - name: Don't load pictures by themselves; collapse media

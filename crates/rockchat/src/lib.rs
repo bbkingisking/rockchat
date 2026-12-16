@@ -6,6 +6,7 @@ mod attachments;
 mod avatars;
 mod cache;
 mod client_certificates;
+mod clock;
 mod code_highlight;
 mod dock;
 mod emoji;
@@ -99,13 +100,15 @@ impl Rockchat {
 
         // Read again whenever the window comes to the front: the settings
         // file (it may have been edited), the OS's Reduce Motion (when set to
-        // follow it) and scrolling direction, as macOS doesn't tell us when
-        // they change.
+        // follow it), scrolling direction and way of writing times, as macOS
+        // doesn't tell us when they change.
         scrolling::refresh(cx);
+        clock::refresh(cx);
         let _activation = cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 settings::reload(window, cx);
                 scrolling::refresh(cx);
+                clock::refresh(cx);
             }
         });
 

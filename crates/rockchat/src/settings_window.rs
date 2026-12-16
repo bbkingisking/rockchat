@@ -18,8 +18,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::settings::{
-    self, Appearance, Closing, FONT_SIZES, FileProblem, ReduceMotion, Settings,
-    Updates as UpdatesChoice,
+    self, Appearance, Closing, FONT_SIZES, FileProblem, ReduceMotion, SendWith, Settings,
+    TimeFormat, Updates as UpdatesChoice,
 };
 use crate::state::State;
 use crate::updates::{self, Status, Updater};
@@ -30,6 +30,13 @@ use jiff::{Timestamp, tz::TimeZone};
 /// names: each gets an equal share, and a name too long for it is cut
 /// short with "…".
 const CHOICES_WIDTH: Pixels = px(216.);
+
+/// The key that sends when Enter doesn't.
+const SEND_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘Enter"
+} else {
+    "Ctrl+Enter"
+};
 
 /// One of a row of choices; the selected one is filled with the theme's
 /// primary color. (The My account window's are the same.)
@@ -139,8 +146,10 @@ enum Setting {
     Appearance,
     TextSize,
     ReduceMotion,
+    TimeFormat,
     CodeColors,
     Closing,
+    SendWith,
     VimMode,
     ServerLogo,
     Updates,
@@ -148,13 +157,15 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Setting; 9] = [
+    const ALL: [Setting; 11] = [
         Setting::TextSize,
         Setting::Appearance,
         Setting::ReduceMotion,
+        Setting::TimeFormat,
         Setting::CodeColors,
         Setting::ServerLogo,
         Setting::Closing,
+        Setting::SendWith,
         Setting::VimMode,
         Setting::Updates,
         Setting::AutoUpdates,
@@ -165,10 +176,11 @@ impl Setting {
             Setting::Appearance
             | Setting::TextSize
             | Setting::ReduceMotion
+            | Setting::TimeFormat
             | Setting::CodeColors
             | Setting::ServerLogo => Page::Appearance,
             Setting::Closing => Page::Window,
-            Setting::VimMode => Page::Keyboard,
+            Setting::SendWith | Setting::VimMode => Page::Keyboard,
             Setting::Updates | Setting::AutoUpdates => Page::Updates,
         }
     }
@@ -178,8 +190,10 @@ impl Setting {
             Setting::Appearance => "Theme",
             Setting::TextSize => "Text size",
             Setting::ReduceMotion => "Reduce motion",
+            Setting::TimeFormat => "Time format",
             Setting::CodeColors => "Code colors",
             Setting::Closing => "Closing the window",
+            Setting::SendWith => "Send messages with",
             Setting::VimMode => "Vim mode",
             Setting::ServerLogo => "Server logo",
             Setting::Updates => "Check for updates",
@@ -209,7 +223,11 @@ impl Setting {
                      closed."
                 )
             }
+            Setting::TimeFormat => "2:05 PM or 14:05, or follow the system.".into(),
             Setting::CodeColors => "Syntax highlighting for code blocks.".into(),
+            Setting::SendWith => {
+                format!("Shift+Enter starts a new line; with {SEND_KEY}, Enter does too.")
+            }
             Setting::VimMode => "Vim keys outside the composer; ? lists them.".into(),
             Setting::ServerLogo => "An animated logo that plays on loop while hovered.".into(),
             // "Last checked" follows, where it's drawn (see `last_checked`).
@@ -332,7 +350,9 @@ impl SettingsWindow {
             Setting::TextSize => settings.font_size != defaults.font_size,
             Setting::ReduceMotion => settings.reduce_motion != defaults.reduce_motion,
             Setting::Closing => settings.closing != defaults.closing,
+            Setting::TimeFormat => settings.time_format != defaults.time_format,
             Setting::CodeColors => settings.code_colors != defaults.code_colors,
+            Setting::SendWith => settings.send_with != defaults.send_with,
             Setting::VimMode => settings.vim_mode != defaults.vim_mode,
             Setting::ServerLogo => self
                 .workspace
@@ -356,9 +376,13 @@ impl SettingsWindow {
                 Settings::update(window, cx, |s| s.reduce_motion = defaults.reduce_motion)
             }
             Setting::Closing => Settings::update(window, cx, |s| s.closing = defaults.closing),
+            Setting::TimeFormat => {
+                Settings::update(window, cx, |s| s.time_format = defaults.time_format)
+            }
             Setting::CodeColors => {
                 Settings::update(window, cx, |s| s.code_colors = defaults.code_colors)
             }
+            Setting::SendWith => Settings::update(window, cx, |s| s.send_with = defaults.send_with),
             Setting::VimMode => Settings::update(window, cx, |s| s.vim_mode = defaults.vim_mode),
             Setting::ServerLogo => {
                 _ = self
@@ -448,6 +472,30 @@ impl SettingsWindow {
                     })
                     .into_any_element()
             }
+            Setting::TimeFormat => {
+                let choices = [
+                    (TimeFormat::System, "System"),
+                    (TimeFormat::TwelveHour, "12-hour"),
+                    (TimeFormat::TwentyFourHour, "24-hour"),
+                ];
+                ButtonGroup::new("time-format")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.time_format == *value, cx)),
+                    )
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            log::debug!("time format: {value:?}");
+                            Settings::update(window, cx, |s| s.time_format = value);
+                        }
+                    })
+                    .into_any_element()
+            }
             Setting::CodeColors => {
                 let choices = [(true, "On"), (false, "Off")];
                 ButtonGroup::new("code-colors")
@@ -464,6 +512,29 @@ impl SettingsWindow {
                             let value = *value;
                             log::debug!("code colors: {}", if value { "on" } else { "off" });
                             Settings::update(window, cx, |s| s.code_colors = value);
+                        }
+                    })
+                    .into_any_element()
+            }
+            Setting::SendWith => {
+                let choices = [
+                    (SendWith::Enter, "Enter"),
+                    (SendWith::CmdOrCtrlEnter, SEND_KEY),
+                ];
+                ButtonGroup::new("send-with")
+                    .outline()
+                    .small()
+                    .w(CHOICES_WIDTH)
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.send_with == *value, cx)),
+                    )
+                    .on_click(move |clicked, window, cx| {
+                        if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
+                            let value = *value;
+                            log::debug!("send with: {value:?}");
+                            Settings::update(window, cx, |s| s.send_with = value);
                         }
                     })
                     .into_any_element()
@@ -860,7 +931,10 @@ fn last_checked(cx: &App) -> String {
     } else {
         checked.strftime("%B %-d").to_string()
     };
-    format!("Last checked: {day} at {}.", checked.strftime("%H:%M"))
+    format!(
+        "Last checked: {day} at {}.",
+        crate::clock::time(&checked, cx)
+    )
 }
 
 fn updates_control(cx: &App) -> AnyElement {

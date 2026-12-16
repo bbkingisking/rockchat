@@ -65,7 +65,7 @@ fn read() -> bool {
 
 /// What a command printed, trimmed; `None` if it failed or isn't there.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn output(program: &str, args: &[&str]) -> Option<String> {
+pub fn output(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     output
         .status

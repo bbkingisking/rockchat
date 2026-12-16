@@ -1,6 +1,6 @@
 //! What you can change about rockchat: light or dark, the text size,
-//! whether to reduce motion, syntax highlighting, vim mode, and how it
-//! updates itself.
+//! whether to reduce motion, how times are written, syntax highlighting,
+//! the key that sends, vim mode, and how it updates itself.
 //!
 //! The defaults come from a file that's part of the app
 //! (`settings/default.yaml`, every setting documented). Yours are in
@@ -41,6 +41,43 @@ pub enum ReduceMotion {
     Off,
 }
 
+/// How times of day are written (see `clock`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TimeFormat {
+    /// As the OS writes them.
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    /// 2:05 PM
+    #[serde(rename = "12h")]
+    TwelveHour,
+    /// 14:05
+    #[serde(rename = "24h")]
+    TwentyFourHour,
+}
+
+/// The key that sends what's in the composer. Shift+Enter is a new line
+/// either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendWith {
+    #[default]
+    Enter,
+    /// Cmd+Enter on macOS, Ctrl+Enter elsewhere; Enter is a new line.
+    CmdOrCtrlEnter,
+}
+
+impl SendWith {
+    /// Whether Enter, pressed with these, sends. (`secondary`: Cmd on
+    /// macOS, Ctrl elsewhere.)
+    pub fn sends(self, secondary: bool, shift: bool) -> bool {
+        match self {
+            SendWith::Enter => !shift,
+            SendWith::CmdOrCtrlEnter => secondary,
+        }
+    }
+}
+
 /// How rockchat updates itself (see `updates/`). Either way an update is
 /// installed in the background, and runs from the next start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -78,8 +115,10 @@ pub struct Settings {
     pub appearance: Appearance,
     pub font_size: u8,
     pub reduce_motion: ReduceMotion,
+    pub time_format: TimeFormat,
     /// Colour code blocks that name their language (see `code_highlight`).
     pub code_colors: bool,
+    pub send_with: SendWith,
     pub vim_mode: bool,
     pub updates: Updates,
     pub closing: Closing,
@@ -124,7 +163,11 @@ struct Changes {
     #[serde(skip_serializing_if = "Option::is_none")]
     reduce_motion: Option<ReduceMotion>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    time_format: Option<TimeFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     code_colors: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_with: Option<SendWith>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vim_mode: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,7 +185,9 @@ impl Changes {
             appearance: changed(settings.appearance, DEFAULTS.appearance),
             font_size: changed(settings.font_size, DEFAULTS.font_size),
             reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
+            time_format: changed(settings.time_format, DEFAULTS.time_format),
             code_colors: changed(settings.code_colors, DEFAULTS.code_colors),
+            send_with: changed(settings.send_with, DEFAULTS.send_with),
             vim_mode: changed(settings.vim_mode, DEFAULTS.vim_mode),
             updates: changed(settings.updates, DEFAULTS.updates),
             closing: changed(settings.closing, DEFAULTS.closing),
@@ -154,7 +199,9 @@ impl Changes {
             appearance: self.appearance.unwrap_or(DEFAULTS.appearance),
             font_size: self.font_size.unwrap_or(DEFAULTS.font_size),
             reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
+            time_format: self.time_format.unwrap_or(DEFAULTS.time_format),
             code_colors: self.code_colors.unwrap_or(DEFAULTS.code_colors),
+            send_with: self.send_with.unwrap_or(DEFAULTS.send_with),
             vim_mode: self.vim_mode.unwrap_or(DEFAULTS.vim_mode),
             updates: self.updates.unwrap_or(DEFAULTS.updates),
             closing: self.closing.unwrap_or(DEFAULTS.closing),
@@ -168,7 +215,9 @@ impl Changes {
             appearance: self.appearance?,
             font_size: self.font_size?,
             reduce_motion: self.reduce_motion?,
+            time_format: self.time_format?,
             code_colors: self.code_colors?,
+            send_with: self.send_with?,
             vim_mode: self.vim_mode?,
             updates: self.updates?,
             closing: self.closing?,
@@ -459,6 +508,8 @@ mod tests {
         let mine = Settings {
             appearance: Appearance::Dark,
             reduce_motion: ReduceMotion::Off,
+            time_format: TimeFormat::TwelveHour,
+            send_with: SendWith::CmdOrCtrlEnter,
             ..Settings::default()
         };
         let file = mine.to_file();
@@ -477,6 +528,23 @@ mod tests {
             parse("reduce_motion: on\n").unwrap().reduce_motion,
             ReduceMotion::On
         );
+        assert_eq!(
+            parse("time_format: 24h\n").unwrap().time_format,
+            TimeFormat::TwentyFourHour
+        );
+        assert_eq!(
+            parse("send_with: cmd_or_ctrl_enter\n").unwrap().send_with,
+            SendWith::CmdOrCtrlEnter
+        );
+    }
+
+    #[test]
+    fn which_enter_sends() {
+        // Plain, with Cmd or Ctrl, with Shift.
+        let keys = [(false, false), (true, false), (false, true)];
+        let sends = |with: SendWith| keys.map(|(secondary, shift)| with.sends(secondary, shift));
+        assert_eq!(sends(SendWith::Enter), [true, true, false]);
+        assert_eq!(sends(SendWith::CmdOrCtrlEnter), [false, true, false]);
     }
 
     #[test]

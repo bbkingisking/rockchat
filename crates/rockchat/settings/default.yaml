@@ -15,10 +15,21 @@ font_size: 14
 #   off: always moving
 reduce_motion: system
 
+# How times are written.
+#   system: as the OS writes them
+#   12h: 2:05 PM
+#   24h: 14:05
+time_format: system
+
 # Syntax highlighting for code blocks that name their language (```py); off by default, since working out the colors takes a moment for each language.
 #   true: colored
 #   false: plain
 code_colors: false
+
+# The key that sends a message. Shift+Enter always starts a new line.
+#   enter: Enter
+#   cmd_or_ctrl_enter: Cmd+Enter (macOS) or Ctrl+Enter (Linux); Enter starts a new line
+send_with: enter
 
 # Vim keys outside the composer; ? lists them.
 #   true: on
