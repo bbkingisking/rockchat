@@ -22,7 +22,9 @@ pub enum Error {
     Api(Box<ApiError>),
 
     /// The request never got a proper answer: no network, DNS, TLS, timeout, invalid URL...
-    #[error("could not reach the server: {0}")]
+    // The cause, not reqwest's own text: that's only "error sending request
+    // for url (...)", with the whole address.
+    #[error("could not reach the server: {}", cause(.0))]
     Http(#[from] reqwest::Error),
 
     /// The server answered, but not with the JSON we expected (e.g. an HTML error page).
@@ -71,6 +73,20 @@ pub enum Error {
     /// history of a livechat room, which uses a different API.
     #[error("not supported for {0:?} rooms")]
     UnsupportedRoomKind(RoomKind),
+}
+
+/// What's at the bottom of a failed request, e.g. "Connection refused (os
+/// error 61)"; never its address, which can be very long.
+fn cause(error: &reqwest::Error) -> String {
+    let mut deepest: &dyn std::error::Error = error;
+    while let Some(source) = deepest.source() {
+        deepest = source;
+    }
+    let text = deepest.to_string();
+    match error.url() {
+        Some(url) => text.replace(&format!(" for url ({url})"), ""),
+        None => text,
+    }
 }
 
 // Lets `?` turn an ApiError into an Error automatically.
@@ -175,6 +191,23 @@ mod tests {
     use super::*;
     use crate::auth::TwoFactorMethod;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn unreachable_says_why_without_the_address() {
+        // A port nobody listens on: taken, then let go.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}/api/v1/settings.public?_id=Long");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let error = Error::from(client.get(url).send().await.unwrap_err());
+        let text = error.to_string();
+        assert!(text.starts_with("could not reach the server: "), "{text}");
+        assert!(!text.contains("settings.public"), "{text}");
+        assert!(!text.contains("error sending request"), "{text}");
+    }
 
     #[test]
     fn two_factor_outside_login() {
