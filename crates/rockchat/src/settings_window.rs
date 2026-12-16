@@ -31,6 +31,23 @@ use jiff::{Timestamp, tz::TimeZone};
 /// short with "…".
 const CHOICES_WIDTH: Pixels = px(216.);
 
+/// One of a row of choices; the selected one is filled with the theme's
+/// primary color. (The My account window's are the same.)
+pub fn choice(name: &'static str, selected: bool, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(name)
+        .flex_1()
+        .min_w_0()
+        .label(name)
+        .selected(selected)
+        .when(selected, |button| {
+            button
+                .bg(theme.primary)
+                .border_color(theme.primary)
+                .text_color(theme.primary_foreground)
+        })
+}
+
 /// The open settings window, if there is one.
 struct Open(AnyWindowHandle);
 
@@ -366,13 +383,11 @@ impl SettingsWindow {
                     .outline()
                     .small()
                     .w(CHOICES_WIDTH)
-                    .children(choices.iter().map(|(value, name)| {
-                        Button::new(*name)
-                            .flex_1()
-                            .min_w_0()
-                            .label(*name)
-                            .selected(settings.appearance == *value)
-                    }))
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.appearance == *value, cx)),
+                    )
                     .on_click(move |clicked, window, cx| {
                         if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
                             let value = *value;
@@ -420,13 +435,11 @@ impl SettingsWindow {
                     .outline()
                     .small()
                     .w(CHOICES_WIDTH)
-                    .children(choices.iter().map(|(value, name)| {
-                        Button::new(*name)
-                            .flex_1()
-                            .min_w_0()
-                            .label(*name)
-                            .selected(settings.reduce_motion == *value)
-                    }))
+                    .children(
+                        choices.iter().map(|(value, name)| {
+                            choice(name, settings.reduce_motion == *value, cx)
+                        }),
+                    )
                     .on_click(move |clicked, window, cx| {
                         if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
                             let value = *value;
@@ -441,13 +454,11 @@ impl SettingsWindow {
                     .outline()
                     .small()
                     .w(CHOICES_WIDTH)
-                    .children(choices.iter().map(|(value, name)| {
-                        Button::new(*name)
-                            .flex_1()
-                            .min_w_0()
-                            .label(*name)
-                            .selected(settings.code_colors == *value)
-                    }))
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.code_colors == *value, cx)),
+                    )
                     .on_click(move |clicked, window, cx| {
                         if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
                             let value = *value;
@@ -463,13 +474,11 @@ impl SettingsWindow {
                     .outline()
                     .small()
                     .w(CHOICES_WIDTH)
-                    .children(choices.iter().map(|(value, name)| {
-                        Button::new(*name)
-                            .flex_1()
-                            .min_w_0()
-                            .label(*name)
-                            .selected(settings.vim_mode == *value)
-                    }))
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.vim_mode == *value, cx)),
+                    )
                     .on_click(move |clicked, window, cx| {
                         if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
                             let value = *value;
@@ -522,13 +531,11 @@ impl SettingsWindow {
                     .outline()
                     .small()
                     .w(CHOICES_WIDTH)
-                    .children(choices.iter().map(|(value, name)| {
-                        Button::new(*name)
-                            .flex_1()
-                            .min_w_0()
-                            .label(*name)
-                            .selected(settings.closing == *value)
-                    }))
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.closing == *value, cx)),
+                    )
                     .on_click(move |clicked, window, cx| {
                         if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
                             let value = *value;
@@ -549,13 +556,11 @@ impl SettingsWindow {
                     .outline()
                     .small()
                     .w(CHOICES_WIDTH)
-                    .children(choices.iter().map(|(value, name)| {
-                        Button::new(*name)
-                            .flex_1()
-                            .min_w_0()
-                            .label(*name)
-                            .selected(settings.updates == *value)
-                    }))
+                    .children(
+                        choices
+                            .iter()
+                            .map(|(value, name)| choice(name, settings.updates == *value, cx)),
+                    )
                     .on_click(move |clicked, window, cx| {
                         if let Some((value, _)) = clicked.first().and_then(|&i| choices.get(i)) {
                             let value = *value;

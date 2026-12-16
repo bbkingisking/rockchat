@@ -20,7 +20,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -37,6 +37,7 @@ use rocketchat_api::user::{Profile, ProfileChanges};
 use rocketchat_api::{Error, Session};
 
 use crate::cache::Cache;
+use crate::settings_window::choice;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
 
@@ -2296,13 +2297,14 @@ impl AccountWindow {
         let switch_cell = |choice: ButtonGroup| div().flex().justify_end().child(choice);
         if options.two_factor_app {
             let on = profile.two_factor_app;
-            let switch = on_off("app-2fa", on, busy || !supported, false).on_click(cx.listener(
-                move |this, clicked: &Vec<usize>, window, cx| match clicked.first() {
-                    Some(0) if !on => this.start_app(window, cx),
-                    Some(1) if on => this.ask_for_app_code(AppCodeFor::TurnOff, window, cx),
-                    _ => {}
-                },
-            ));
+            let switch =
+                on_off("app-2fa", on, busy || !supported, false, cx).on_click(cx.listener(
+                    move |this, clicked: &Vec<usize>, window, cx| match clicked.first() {
+                        Some(0) if !on => this.start_app(window, cx),
+                        Some(1) if on => this.ask_for_app_code(AppCodeFor::TurnOff, window, cx),
+                        _ => {}
+                    },
+                ));
             page = page.child(self.row(
                 "Authenticator app",
                 "Login will require a one-time code from an authenticator app.".into(),
@@ -2348,15 +2350,14 @@ impl AccountWindow {
                 ),
                 None => "Login will require a one-time code sent to your email.".to_owned(),
             };
-            let switch = on_off("email-2fa", on, busy || !supported, !on && !verified).on_click(
-                cx.listener(
-                    move |this, clicked: &Vec<usize>, window, cx| match clicked.first() {
+            let switch = on_off("email-2fa", on, busy || !supported, !on && !verified, cx)
+                .on_click(cx.listener(move |this, clicked: &Vec<usize>, window, cx| {
+                    match clicked.first() {
                         Some(0) if !on => this.start_email_codes(window, cx),
                         Some(1) if on => this.stop_email_codes(window, cx),
                         _ => {}
-                    },
-                ),
-            );
+                    }
+                }));
             page = page.child(self.row("Email codes", description, switch_cell(switch), cx));
         }
         page
@@ -2732,27 +2733,18 @@ fn describe_picture_error(error: &Error) -> String {
 }
 
 /// An On / Off choice, as Settings has them; `no_on` greys out On alone.
-fn on_off(id: &'static str, on: bool, disabled: bool, no_on: bool) -> ButtonGroup {
+fn on_off(id: &'static str, on: bool, disabled: bool, no_on: bool, cx: &App) -> ButtonGroup {
+    // The selected one's color would otherwise look the same disabled.
+    let button = |name, selected| {
+        choice(name, selected, cx).when(disabled && selected, |button| button.opacity(0.5))
+    };
     ButtonGroup::new(id)
         .outline()
         .small()
         .w(px(216.))
         .disabled(disabled)
-        .child(
-            Button::new("on")
-                .flex_1()
-                .min_w_0()
-                .label("On")
-                .selected(on)
-                .disabled(no_on),
-        )
-        .child(
-            Button::new("off")
-                .flex_1()
-                .min_w_0()
-                .label("Off")
-                .selected(!on),
-        )
+        .child(button("On", on).disabled(no_on))
+        .child(button("Off", !on))
 }
 
 /// An export's kind, as its page names it.
