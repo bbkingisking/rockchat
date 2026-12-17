@@ -1,11 +1,11 @@
 //! The interface font, with colour emoji fonts to fall back on.
 //!
-//! On Linux, GPUI Kit draws through `gpui-pre`, whose text system can't draw
-//! COLRv1 emoji: the only kind of Noto Color Emoji Fedora ships, so emoji
-//! come out blank. Fonts it can draw (Apple Color Emoji, the older bitmap
-//! Noto, Twemoji...) it only uses when named as fallbacks of the font in use.
-//! And only with our patched `gpui-pre` (see the workspace `Cargo.toml`):
-//! unpatched, it drops a fallback without a Latin "m", as every emoji font is.
+//! On Linux, GPUI's text system can't draw COLRv1 emoji: the only kind of Noto
+//! Color Emoji Fedora ships, so emoji come out blank. Fonts it can draw (Apple
+//! Color Emoji, the older bitmap Noto, Twemoji...) it only uses when named as
+//! fallbacks of the font in use. And only with our patched `gpui_renderer_wgpu`
+//! (see the workspace `Cargo.toml`): unpatched, it drops a fallback without a
+//! Latin "m", as every emoji font is.
 //! So the emoji fonts are named here, most wanted first, on each window's
 //! root (`Rockchat`, `SettingsWindow`) and on each dialog, which GPUI Kit's
 //! `Root` draws outside our views. (As whochats does.)

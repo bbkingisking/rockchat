@@ -14,24 +14,23 @@ default-members = ["crates/rockchat"]
 edition = "2024"
 license = "blessing"
 
-# Workaround for a GPUI bug (gpui-pre 0.3.16): when a `list` re-runs prepaint to
+# Workaround for a GPUI bug (0.3.0): when a `list` re-runs prepaint to
 # autoscroll (e.g. arrowing to an off-screen room in the Sidebar), its rollback
 # (`Window::transact`) doesn't undo the accessibility nodes already registered,
 # so they're registered twice. Debug builds panic on that ("Duplicate a11y node
 # id"); release builds drop the duplicate. This makes our dev builds behave like
-# release here. Remove once GPUI fixes it.
+# release here. Fixed by zed-industries/gpui#423, merged after 0.3.0: remove
+# this once GPUI Kit uses a release that has it.
 #
-# It applies to all dependencies ("*"), not just gpui-pre: GPUI and GPUI Kit
+# It applies to all dependencies ("*"), not just GPUI's: GPUI and GPUI Kit
 # include some code only with debug assertions on, so they must all agree.
 # Our own crates keep their debug assertions.
 [profile.dev.package."*"]
 debug-assertions = false
 
-# On Linux, GPUI Kit draws through gpui-pre; this is its 0.3.16 source with
-# fixes not yet upstream (bbkingisking/gpui-pre, branch gpui-pre-0.3.16), as
-# whochats does. Above all zed-industries/zed#67137: fallback fonts without a
-# Latin "m" (colour emoji fonts) are loaded, so Apple Color Emoji is used. See
-# fonts.rs.
+# On Linux, GPUI draws through this crate; this is its 0.3.0 source with one fix:
+# fallback fonts without a Latin "m" (color emoji fonts) are kept, so Apple Color
+# Emoji is used. See fonts.rs. GPUI's own fix is zed-industries/gpui#471, merged
+# after 0.3.0: remove this once GPUI Kit uses a release that has it.
 [patch.crates-io]
-gpui-pre-linux = { git = "https://github.com/bbkingisking/gpui-pre", rev = "c1188638d07d15d9742cd671fe9a71477a2c94b3" }
-gpui-pre-wgpu = { git = "https://github.com/bbkingisking/gpui-pre", rev = "c1188638d07d15d9742cd671fe9a71477a2c94b3" }
+gpui_renderer_wgpu = { git = "https://github.com/bbkingisking/gpui-pre", rev = "928709a8893fea59d73383b11bd314896a504a84" }
