@@ -2,8 +2,8 @@
 //! the server's, on this computer only. Nobody else sees them, and the
 //! server is never told.
 //!
-//! Kept in the server's overrides folder (next to its logo, see
-//! `server_logo::overrides_dir`), so they stay when you log out:
+//! Kept in the server's overrides folder ([`overrides_dir`]), so they stay
+//! when you log out:
 //!
 //! - `names.json`: people by user ID (usernames can change), group chats by
 //!   room ID; each with what the server called them when you chose, so the
@@ -21,7 +21,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::avatars::MAX_PIXELS;
 use crate::room_list::RoomEntry;
-use crate::server_logo::overrides_dir;
+
+/// Where your overrides for a server are kept:
+/// `~/Library/Application Support/rockchat/overrides/<host>/` on macOS.
+/// Not the cache: they're your own, and stay when you log out.
+pub fn overrides_dir(server: &str) -> Option<PathBuf> {
+    let host = server
+        .split_once("://")
+        .map_or(server, |(_, rest)| rest)
+        .trim_end_matches('/')
+        .replace(['/', ':'], "_");
+    Some(crate::paths::config_dir()?.join("overrides").join(host))
+}
 
 /// Who or what an override is for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -296,6 +307,7 @@ fn save_picture(from: &Path, to: &Path) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::overrides_dir;
     // Not `super::*`: that brings GPUI's own `test` attribute along.
     use super::{Names, PersonName, Subject};
     use crate::room_list::RoomEntry;
@@ -312,6 +324,14 @@ mod tests {
             last_message_at: None,
             members: members.iter().map(|id| id.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_folder_per_server() {
+        let dir = overrides_dir("https://chat.example.com/").unwrap();
+        assert!(dir.ends_with("rockchat/overrides/chat.example.com"));
+        let dir = overrides_dir("http://localhost:3000").unwrap();
+        assert!(dir.ends_with("rockchat/overrides/localhost_3000"));
     }
 
     #[test]

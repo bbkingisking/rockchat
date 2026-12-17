@@ -22,7 +22,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jiff = { version = "1.1.0", features = ["serde"] }
 log = "0.4.35"
 # Our own (settings.rs): the settings' file, from how they're declared.
-lucille-settings = "0.1.0"
+lucille-settings = "0.1.1"
+lucille-settings-gpui = "0.1.1"
 reqwest = "0.13.5"
 rocketchat-api = { version = "0.4.0", path = "../rocketchat-api" }
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }

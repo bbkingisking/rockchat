@@ -21,8 +21,8 @@ use std::sync::LazyLock;
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, AppContext as _, Entity, Global, Window, px};
-use lucille_settings::{Error, SettingChoice, Store};
+use gpui_kit::{App, AppContext as _, Entity, Global, WindowAppearance, px};
+use lucille_settings::{SettingChoice, Store};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
@@ -53,9 +53,11 @@ pub enum TimeFormat {
     #[serde(rename = "system")]
     System,
     /// 2:05 PM
+    #[choice(label = "12-hour")]
     #[serde(rename = "12h")]
     TwelveHour,
     /// 14:05
+    #[choice(label = "24-hour")]
     #[serde(rename = "24h")]
     TwentyFourHour,
 }
@@ -66,6 +68,8 @@ pub enum SendWith {
     /// Enter
     Enter,
     /// Cmd+Enter (macOS) or Ctrl+Enter (Linux); Enter starts a new line
+    #[cfg_attr(target_os = "macos", choice(label = "⌘Enter"))]
+    #[cfg_attr(not(target_os = "macos"), choice(label = "Ctrl+Enter"))]
     CmdOrCtrlEnter,
 }
 
@@ -99,6 +103,7 @@ pub enum Updates {
 pub enum Closing {
     // To the tray only if there's one and someone is logged in; else it quits.
     /// runs in the background and stays in tray (Linux) or Dock (macOS)
+    #[choice(label = "Keep running")]
     KeepRunning,
     /// rockchat quits
     Quit,
@@ -116,6 +121,11 @@ pub struct Settings {
     /// The text size in pixels; spacing, bubbles and icons are laid out from it.
     #[setting(default = 14, range = 11..=20)]
     pub font_size: u8,
+
+    /// The server's logo, shown above the room list: a .wasm file, or null for none.
+    /// The path starts from this file's folder, unless it's a full one or starts with ~/.
+    #[setting(default = None)]
+    pub server_logo: Option<PathBuf>,
 
     /// Keep things still: animated emoji and pictures, and transitions.
     #[setting(default = ReduceMotion::System)]
@@ -147,12 +157,6 @@ pub struct Settings {
     pub closing: Closing,
 }
 
-/// The text sizes on offer, in pixels; everything else is laid out from it.
-pub const FONT_SIZES: std::ops::RangeInclusive<u8> = match Settings::FONT_SIZE.bounds {
-    Some((smallest, biggest)) => smallest..=biggest,
-    None => panic!("the text size has a range"),
-};
-
 static DEFAULTS: LazyLock<Settings> = LazyLock::new(Settings::default);
 
 /// The settings and their file, shared by the whole app: observe it to hear
@@ -175,7 +179,22 @@ pub fn load(cx: &mut App) {
     if let Some(problem) = store.problem() {
         log::warn!("settings: {problem}");
     }
+    let mut shown = store.get().clone();
     let store = cx.new(|_| store);
+    // However a change comes (the window, the file edited), it's shown. The
+    // first window shows them as they are at launch.
+    cx.observe(&store, move |store, cx| {
+        let store = store.read(cx);
+        if let Some(problem) = store.problem() {
+            log::warn!("settings: {problem}");
+        }
+        if *store.get() != shown {
+            shown = store.get().clone();
+            log::debug!("settings: changed, applying them: {shown:?}");
+            apply(cx.window_appearance(), cx);
+        }
+    })
+    .detach();
     cx.set_global(Shared(store));
 }
 
@@ -184,52 +203,12 @@ pub fn store(cx: &App) -> Entity<Store<Settings>> {
     cx.global::<Shared>().0.clone()
 }
 
-/// Why the file can't be used, if it can't: its first line, as what follows
-/// is a snippet of the file (that's in the log). Meanwhile the last good
-/// settings (or the defaults) stay.
-pub fn problem(cx: &App) -> Option<String> {
-    let store = cx.try_global::<Shared>()?.0.read(cx);
-    Some(first_line(store.problem()?))
-}
-
-fn first_line(problem: &str) -> String {
-    let line = problem.lines().next().unwrap_or_default();
-    let line = line.strip_prefix("Invalid settings: ").unwrap_or(line);
-    line.strip_prefix("error: ").unwrap_or(line).to_owned()
-}
-
-/// Does something to the store. Tells whoever observes it, and shows the
-/// settings, only if something came of it.
-fn edit(
-    window: &mut Window,
-    cx: &mut App,
-    operation: impl FnOnce(&mut Store<Settings>) -> Result<(), Error>,
-) {
-    let changed = store(cx).update(cx, |store, cx| {
-        let before = store.get().clone();
-        let problem_before = store.problem().map(str::to_owned);
-        if let Err(error) = operation(store)
-            && problem_before.as_deref() != store.problem()
-        {
-            log::warn!("settings: {error}");
-        }
-        let changed = store.get() != &before;
-        if changed || store.problem() != problem_before.as_deref() {
-            cx.notify();
-        }
-        changed
-    });
-    if changed {
-        log::debug!("settings: changed, applying them");
-        apply(window, cx);
-    }
-}
-
 /// Reads the file again (it may have been edited), applying any change.
 /// Also follows the OS's Reduce Motion, if it's followed. For when the
 /// window comes to the front.
-pub fn reload(window: &mut Window, cx: &mut App) {
-    edit(window, cx, Store::reload);
+pub fn reload(cx: &mut App) {
+    // A problem is kept in the store, and told by its observers.
+    _ = lucille_settings_gpui::edit(&store(cx), cx, Store::reload);
     apply_reduce_motion(cx);
 }
 
@@ -241,46 +220,6 @@ impl Settings {
             None => &DEFAULTS,
         }
     }
-
-    pub fn defaults() -> &'static Self {
-        &DEFAULTS
-    }
-
-    /// Changes the settings, saves them and shows the change. Not while the
-    /// file has a problem: it'd be written over.
-    pub fn update(window: &mut Window, cx: &mut App, change: impl FnOnce(&mut Self)) {
-        edit(window, cx, |store| store.update(change));
-    }
-}
-
-/// Opens `settings.yaml` in the OS's text editor (written first if it's
-/// missing). Changes made there apply when rockchat comes to the front.
-pub fn edit_file(window: &mut Window, cx: &mut App) {
-    let path = store(cx).read(cx).path().to_owned();
-    if !path.exists() {
-        Settings::update(window, cx, |_| {});
-    }
-    open_in_editor(&path);
-}
-
-/// The OS's text editor: `open -t` on macOS (TextEdit, or whichever editor
-/// is set for plain text), `xdg-open` on Linux, the default app elsewhere.
-fn open_in_editor(path: &std::path::Path) {
-    let mut command = if cfg!(target_os = "macos") {
-        let mut command = std::process::Command::new("open");
-        command.arg("-t");
-        command
-    } else if cfg!(target_os = "windows") {
-        let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", ""]);
-        command
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    match command.arg(path).spawn() {
-        Ok(_) => log::debug!("settings: opened {} in the editor", path.display()),
-        Err(error) => log::warn!("couldn't open {}: {error}", path.display()),
-    }
 }
 
 /// `settings.yaml` in rockchat's config folder.
@@ -288,14 +227,16 @@ fn path() -> Option<PathBuf> {
     Some(crate::paths::config_dir()?.join("settings.yaml"))
 }
 
-pub fn apply(window: &mut Window, cx: &mut App) {
+/// Shows the settings everywhere. `system`: the OS's light or dark, as the
+/// window has it.
+pub fn apply(system: WindowAppearance, cx: &mut App) {
     let settings = Settings::get(cx).clone();
     let mode = match settings.appearance {
-        Appearance::System => window.appearance().into(),
+        Appearance::System => system.into(),
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark => ThemeMode::Dark,
     };
-    Theme::change(mode, Some(window), cx);
+    Theme::change(mode, None, cx);
     Theme::update(cx, |theme| theme.font_size = px(settings.font_size.into()));
     apply_reduce_motion(cx);
     // Changed in one window (the settings'), seen in all.
@@ -346,14 +287,14 @@ mod tests {
     fn defaults_are_sound() {
         let text = Settings::defaults_yaml().unwrap();
         assert!(text.starts_with("# Light or dark.\n#   system: follow the OS\n"));
-        assert_eq!(FONT_SIZES, 11..=20);
     }
 
     /// Settings written before `lucille-settings` kept the file still count.
     #[test]
     fn files_so_far_are_read() {
         let (store, _folder) = open(
-            "appearance: dark\nfont_size: 16\nreduce_motion: off\ntime_format: 24h\n\
+            "appearance: dark\nfont_size: 16\nserver_logo: logos/mine.wasm\n\
+             reduce_motion: off\ntime_format: 24h\n\
              code_colors: true\nsend_with: cmd_or_ctrl_enter\nvim_mode: true\n\
              updates: quiet\nclosing: quit\n",
         );
@@ -361,6 +302,7 @@ mod tests {
         let mine = Settings {
             appearance: Appearance::Dark,
             font_size: 16,
+            server_logo: Some("logos/mine.wasm".into()),
             reduce_motion: ReduceMotion::Off,
             time_format: TimeFormat::TwentyFourHour,
             code_colors: true,
@@ -379,17 +321,21 @@ mod tests {
     #[test]
     fn a_mistake_is_told_and_left_alone() {
         for (text, why) in [
-            ("font_size: 99\n", "font_size must be between 11 and 20"),
-            ("fontsize: 12\n", "unknown key fontsize"),
+            (
+                "font_size: 99\n",
+                "line 1: font_size must be between 11 and 20",
+            ),
+            ("fontsize: 12\n", "line 1: unknown key fontsize"),
             (
                 "closing: hide\n",
-                "closing: unknown variant `hide`, expected `keep_running` or `quit`",
+                "line 1: closing: unknown variant `hide`, expected `keep_running` or `quit`",
             ),
             ("font_size: [\n", "line 1 column 12: unclosed bracket '['"),
         ] {
             let (mut store, _folder) = open(text);
-            assert_eq!(first_line(store.problem().unwrap()), why);
-            assert_eq!(store.get(), Settings::defaults());
+            let problem = store.problem().unwrap();
+            assert!(problem.lines().next().unwrap().ends_with(why), "{problem}");
+            assert_eq!(store.get(), &Settings::default());
             assert!(store.update(|settings| settings.vim_mode = true).is_err());
             assert_eq!(file(&store), text);
         }

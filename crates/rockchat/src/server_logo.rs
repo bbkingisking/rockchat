@@ -3,142 +3,138 @@
 //! `logo.rs`). It rests on its first frame, plays its loop while the bar
 //! is hovered, and finishes the loop when it isn't.
 //!
-//! rockchat ships no logos and knows no servers': a logo is a file you put in
-//! the server's overrides folder, `logo.wasm` in [`overrides_dir`], put
-//! there from Settings → Server.
+//! rockchat ships no logos and knows no servers': which file is the logo is
+//! the `server_logo` setting. One chosen in the settings window is copied
+//! into `logos/` in the config folder ([`keep`]); a path written into
+//! `settings.yaml` by hand is used where it is.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::logo::{Frame, Logo};
+use crate::settings::{self, Settings};
 
 /// How large it's drawn, a square.
 pub const SIZE: Pixels = px(28.);
 
-/// Where your overrides for a server are kept:
-/// `~/Library/Application Support/rockchat/overrides/<host>/` on macOS.
-/// Not the cache: they're your own, and stay when you log out.
-pub fn overrides_dir(server: &str) -> Option<PathBuf> {
-    let host = server
-        .split_once("://")
-        .map_or(server, |(_, rest)| rest)
-        .trim_end_matches('/')
-        .replace(['/', ':'], "_");
-    Some(crate::paths::config_dir()?.join("overrides").join(host))
+/// Where chosen logos are copied to, in the config folder.
+const FOLDER: &str = "logos";
+
+/// The file a `server_logo` setting means: from the config folder, unless
+/// it's a full path or starts with `~/`.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    match path.strip_prefix("~") {
+        Ok(rest) => Some(dirs::home_dir()?.join(rest)),
+        // Joining a full path gives that path.
+        Err(_) => Some(crate::paths::config_dir()?.join(path)),
+    }
 }
 
-/// The logo's file in a server's overrides folder.
-const FILE_NAME: &str = "logo.wasm";
+/// Checks the file at `from` against the spec and copies it into the config
+/// folder under its own name, so moving or deleting the original doesn't
+/// lose it. The path to set, or why it isn't a logo. Reads and writes files:
+/// not for the main thread.
+pub fn keep(from: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(from).map_err(|e| format!("Can't read it: {e}"))?;
+    Logo::load(&bytes).map_err(|e| format!("Not a logo: {e}"))?;
+    let name = from.file_name().ok_or("It has no file name.")?;
+    // As text, since that's how it's kept in settings.yaml.
+    let path = Path::new(FOLDER).join(name.to_string_lossy().as_ref());
+    let to = resolve(&path).ok_or("There's no folder for settings on this system.")?;
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| format!("Can't copy it: {e}"))?;
+    }
+    std::fs::write(&to, &bytes).map_err(|e| format!("Can't copy it: {e}"))?;
+    log::debug!("logo copied from {} to {}", from.display(), to.display());
+    Ok(path)
+}
 
 pub struct ServerLogo {
-    /// Where the logo's file is, or would be.
+    /// The `server_logo` setting, as last followed.
     path: Option<PathBuf>,
     logo: Option<Logo>,
+    /// Why the file the setting names isn't shown.
+    problem: Option<String>,
     /// The resting frame, and the background it was drawn on.
     resting: Option<(u32, Frame)>,
     /// When the loop started, while it plays.
     playing: Option<Instant>,
     hovered: bool,
     _load: Option<Task<()>>,
+    _setting: Subscription,
 }
 
 impl ServerLogo {
-    /// Looks for the server's logo, and loads and checks it off the main
-    /// thread. No file: no logo, quietly.
-    pub fn new(server: &str, cx: &mut Context<Self>) -> Self {
+    /// Loads the logo the `server_logo` setting names, and follows the
+    /// setting from then on.
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            path: overrides_dir(server).map(|dir| dir.join(FILE_NAME)),
+            path: Settings::get(cx).server_logo.clone(),
             logo: None,
+            problem: None,
             resting: None,
             playing: None,
             hovered: false,
             _load: None,
+            _setting: cx.observe(&settings::store(cx), |this, _, cx| {
+                let path = &Settings::get(cx).server_logo;
+                if *path != this.path {
+                    this.path = path.clone();
+                    this.reload(cx);
+                }
+            }),
         };
         this.reload(cx);
         this
     }
 
-    /// Forgets the logo shown, and loads the file again.
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    /// Loads the file again, checking it off the main thread. By itself only
+    /// when the setting changes: call it when the file has.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.logo = None;
+        self.problem = None;
         self.resting = None;
         self.playing = None;
+        self._load = None;
         cx.notify();
-        let Some(path) = self.path.clone() else {
+        let Some(path) = self.path.as_deref().and_then(resolve) else {
+            log::debug!("no server logo set");
             return;
         };
         self._load = Some(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    let bytes = match std::fs::read(&path) {
-                        Ok(bytes) => bytes,
-                        Err(_) => {
-                            log::debug!("no logo at {}", path.display());
-                            return None;
-                        }
-                    };
-                    match Logo::load(&bytes) {
+                    let loaded = std::fs::read(&path)
+                        .map_err(|e| format!("Can't read {}: {e}", path.display()))
+                        .and_then(|bytes| {
+                            Logo::load(&bytes)
+                                .map_err(|e| format!("{} isn't a logo: {e}", path.display()))
+                        });
+                    match &loaded {
                         Ok(logo) => {
-                            log::debug!("logo from {}: a {} s loop", path.display(), logo.length());
-                            Some(logo)
+                            log::debug!("logo from {}: a {} s loop", path.display(), logo.length())
                         }
-                        Err(error) => {
-                            log::warn!("not using the logo at {}: {error}", path.display());
-                            None
-                        }
+                        Err(problem) => log::warn!("no server logo: {problem}"),
                     }
+                    loaded
                 })
                 .await;
             _ = this.update(cx, |this, cx| {
-                this.logo = loaded;
+                match loaded {
+                    Ok(logo) => this.logo = Some(logo),
+                    Err(problem) => this.problem = Some(problem),
+                }
                 cx.notify();
             });
         }));
     }
 
-    /// Makes the file at `from` the server's logo: checks it against the
-    /// spec, and copies it into the overrides folder, so moving or deleting
-    /// the original doesn't lose it. Says why, if it isn't a logo.
-    pub fn install(&mut self, from: PathBuf, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        let Some(to) = self.path.clone() else {
-            return Task::ready(Err("there's no folder for settings on this system".into()));
-        };
-        cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                let bytes = std::fs::read(&from).map_err(|e| format!("Can't read it: {e}"))?;
-                Logo::load(&bytes).map_err(|e| format!("Not a logo: {e}"))?;
-                if let Some(dir) = to.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
-                log::debug!("logo copied from {} to {}", from.display(), to.display());
-                Ok::<(), String>(())
-            })
-            .await?;
-            _ = this.update(cx, |this, cx| this.reload(cx));
-            Ok(())
-        })
-    }
-
-    /// Deletes the server's logo.
-    pub fn remove(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        if let Some(path) = &self.path {
-            match std::fs::remove_file(path) {
-                Ok(()) => log::debug!("logo removed: {}", path.display()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        self.reload(cx);
-        Ok(())
-    }
-
-    /// The loop's length if there's a logo (0 for a still one).
-    pub fn length(&self) -> Option<f32> {
-        self.logo.as_ref().map(Logo::length)
+    /// Why the file the setting names isn't shown, if it isn't.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     pub fn is_shown(&self) -> bool {
@@ -259,13 +255,17 @@ impl Render for ServerLogo {
 
 #[cfg(test)]
 mod tests {
-    use super::overrides_dir;
+    use std::path::{Path, PathBuf};
+
+    use super::resolve;
 
     #[test]
-    fn a_folder_per_server() {
-        let dir = overrides_dir("https://chat.example.com/").unwrap();
-        assert!(dir.ends_with("rockchat/overrides/chat.example.com"));
-        let dir = overrides_dir("http://localhost:3000").unwrap();
-        assert!(dir.ends_with("rockchat/overrides/localhost_3000"));
+    fn where_a_logo_is() {
+        let config = crate::paths::config_dir().unwrap();
+        let home = dirs::home_dir().unwrap();
+        let at = |path: &str| resolve(Path::new(path)).unwrap();
+        assert_eq!(at("logos/a.wasm"), config.join("logos/a.wasm"));
+        assert_eq!(at("~/a.wasm"), home.join("a.wasm"));
+        assert_eq!(at("/logos/a.wasm"), PathBuf::from("/logos/a.wasm"));
     }
 }

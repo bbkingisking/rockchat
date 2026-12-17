@@ -91,11 +91,11 @@ impl Rockchat {
 
         // `init` starts in light mode; switch to the chosen one (or the
         // OS's), with the chosen text size...
-        settings::apply(window, cx);
+        settings::apply(window.appearance(), cx);
 
         // ...and again whenever the OS's appearance changes.
         let _appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            settings::apply(window, cx);
+            settings::apply(window.appearance(), cx);
         });
 
         // Read again whenever the window comes to the front: the settings
@@ -106,7 +106,7 @@ impl Rockchat {
         clock::refresh(cx);
         let _activation = cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
-                settings::reload(window, cx);
+                settings::reload(cx);
                 scrolling::refresh(cx);
                 clock::refresh(cx);
             }

@@ -139,11 +139,6 @@ pub fn open_settings(cx: &mut App) {
         .try_global::<Current>()
         .map(|current| current.0.clone())
         .unwrap_or_else(WeakEntity::new_invalid);
-    // A complaint about an earlier logo is old news.
-    _ = workspace.update(cx, |workspace, cx| {
-        workspace.logo_error = None;
-        cx.notify();
-    });
     settings_window::open(workspace, cx);
 }
 
@@ -536,8 +531,6 @@ pub struct Workspace {
     _open_cache: Option<Task<()>>,
     /// The server's name as its admin set it, for the top bar.
     site_name: Option<String>,
-    /// Why the last logo chosen in Settings wasn't taken, shown under it.
-    logo_error: Option<String>,
     /// The server's logo, if you've given it one (`server_logo.rs`).
     server_logo: Entity<ServerLogo>,
     /// Your own names and pictures for people and group chats.
@@ -590,7 +583,7 @@ impl Workspace {
         // background; until then, everything comes from the network.
         let avatars = cx.new(|_| Avatars::new(session.clone(), cache.clone()));
         let server = session.client().server().to_owned();
-        let server_logo = cx.new(|cx| ServerLogo::new(&server, cx));
+        let server_logo = cx.new(ServerLogo::new);
         let overrides = cx.new(|_| Overrides::load(&server));
         // The sidebar shows your names: redraw when they change.
         let _overrides_change = cx.observe(&overrides, |_, _, cx| cx.notify());
@@ -636,7 +629,6 @@ impl Workspace {
             _joining: None,
             _open_cache: None,
             site_name: None,
-            logo_error: None,
             server_logo,
             overrides,
             _overrides_change,
@@ -1479,57 +1471,6 @@ impl Workspace {
 
     pub(crate) fn server_logo(&self) -> &Entity<ServerLogo> {
         &self.server_logo
-    }
-
-    /// The server logo's loop length, if there's a logo.
-    pub(crate) fn logo_length(&self, cx: &App) -> Option<f32> {
-        self.server_logo.read(cx).length()
-    }
-
-    /// Why the last logo file chosen wasn't taken.
-    pub(crate) fn logo_error(&self) -> Option<String> {
-        self.logo_error.clone()
-    }
-
-    /// Settings → Server → Server logo → Choose…: a file picker, then the
-    /// file is checked and copied (`ServerLogo::install`); if it isn't a
-    /// logo, a notification says why.
-    pub(crate) fn choose_server_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use as logo".into()),
-        });
-        let logo = self.server_logo.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let Ok(installing) =
-                cx.update(|_, cx| logo.update(cx, |logo, cx| logo.install(path, cx)))
-            else {
-                return;
-            };
-            let result = installing.await;
-            _ = this.update(cx, |this, cx| {
-                this.logo_error = result.err();
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn remove_server_logo(&mut self, cx: &mut Context<Self>) {
-        self.logo_error = self
-            .server_logo
-            .update(cx, |logo, cx| logo.remove(cx))
-            .err()
-            .map(|why| format!("Couldn't remove it: {why}"));
-        cx.notify();
     }
 
     /// Opens the room finder: GPUI Kit's command palette in a dialog,

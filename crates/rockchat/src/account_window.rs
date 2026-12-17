@@ -37,9 +37,9 @@ use rocketchat_api::user::{Profile, ProfileChanges};
 use rocketchat_api::{Error, Session};
 
 use crate::cache::Cache;
-use crate::settings_window::choice;
 use crate::tokio_bridge;
 use crate::workspace::Workspace;
+use lucille_settings_gpui::choice;
 
 /// The open window, if there is one.
 struct Open(AnyWindowHandle);
