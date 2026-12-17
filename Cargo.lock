@@ -4594,6 +4594,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "lucille-settings"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89bc16a31df6ee8b2699ef04e448f94deb49ab458afd58607e2dcf4dd047bd4d"
+dependencies = [
+ "lucille-settings-derive",
+ "serde",
+ "serde-saphyr 3.0.0",
+ "serde_json",
+ "serde_path_to_error",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "lucille-settings-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa96ea941644f823de8abcaf500e64443229df967c1e9eefe4aa0ca423308ea4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "lyon_geom"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6611,6 +6637,7 @@ dependencies = [
  "ksni",
  "libc",
  "log",
+ "lucille-settings",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6626,6 +6653,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "syntect",
+ "tempfile",
  "tokio",
  "two-face",
  "wasmi",

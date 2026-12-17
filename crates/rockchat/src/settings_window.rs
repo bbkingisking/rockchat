@@ -18,8 +18,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::settings::{
-    self, Appearance, Closing, FONT_SIZES, FileProblem, ReduceMotion, SendWith, Settings,
-    TimeFormat, Updates as UpdatesChoice,
+    self, Appearance, Closing, FONT_SIZES, ReduceMotion, SendWith, Settings, TimeFormat,
+    Updates as UpdatesChoice,
 };
 use crate::state::State;
 use crate::updates::{self, Status, Updater};
@@ -287,6 +287,7 @@ impl SettingsWindow {
                     settings::reload(window, cx);
                 }
             }),
+            cx.observe(&settings::store(cx), |_, _, cx| cx.notify()),
             // Follow the OS's light or dark when the theme does.
             cx.observe_window_appearance(window, |_, window, cx| settings::apply(window, cx)),
             // Asked to turn to a page while open.
@@ -812,7 +813,7 @@ impl SettingsWindow {
             })
             .child(
                 link_row("edit-file", "Edit settings.yaml", cx)
-                    .on_click(|_, _, _| settings::edit_file()),
+                    .on_click(|_, window, cx| settings::edit_file(window, cx)),
             )
             .child(
                 action_row("reset", "Reset to defaults", cx)
@@ -823,7 +824,7 @@ impl SettingsWindow {
     fn content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let shown = self.shown(cx);
-        let problem = cx.try_global::<FileProblem>().and_then(|p| p.0.clone());
+        let problem = settings::problem(cx);
         let heading =
             |text: &'static str| div().pt_4().pb_1().text_lg().font_semibold().child(text);
 
@@ -848,7 +849,7 @@ impl SettingsWindow {
                     .text_sm()
                     .text_color(theme.danger)
                     .child(format!(
-                        "settings.yaml isn't used until it's fixed: {problem}"
+                        "settings.yaml can't be used, or changed from here, until it's fixed: {problem}"
                     ))
             }));
 

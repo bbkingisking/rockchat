@@ -124,8 +124,9 @@ pub fn init(cx: &mut App) {
             hourly: None,
             // Settings are set again whenever they change (from the
             // window, or settings.yaml edited by hand).
-            _setting: cx
-                .observe_global::<Settings>(|this: &mut Updater, cx| this.follow_setting(cx)),
+            _setting: cx.observe(&settings::store(cx), |this: &mut Updater, _, cx| {
+                this.follow_setting(cx)
+            }),
         };
         updater.follow_setting(cx);
         updater

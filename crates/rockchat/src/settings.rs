@@ -2,50 +2,54 @@
 //! whether to reduce motion, how times are written, syntax highlighting,
 //! the key that sends, vim mode, and how it updates itself.
 //!
-//! The defaults come from a file that's part of the app
-//! (`settings/default.yaml`, every setting documented). Yours are in
-//! `settings.yaml` in rockchat's config folder (`~/Library/Application
-//! Support/rockchat/` on macOS, `~/.config/rockchat/` on Linux), written from
-//! that file: every setting with what it does, the ones you haven't changed
-//! commented out with their default (so a later version's new default
-//! reaches you). Made to be edited by hand too: it's read again whenever the
-//! window comes to the front. It survives logging out, since nothing in it
-//! is about the account.
+//! [`Settings`] is the one place a setting is declared: its default, its
+//! range, and what it does. `lucille-settings` keeps them in
+//! `settings.yaml`, in rockchat's config folder (`~/Library/Application
+//! Support/rockchat/` on macOS, `~/.config/rockchat/` on Linux): every
+//! setting with what it does, the ones you haven't changed commented out
+//! with their default (so a later version's new default reaches you). The
+//! doc comments on the settings and their choices are what the file says, so
+//! they're written for whoever edits it.
+//!
+//! Made to be edited by hand too: it's read again whenever the window comes
+//! to the front. A file with a mistake in it isn't used, nor written over,
+//! until it's fixed. It survives logging out, since nothing in it is about
+//! the account.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, SharedString, Window, px};
+use gpui_kit::{App, AppContext as _, Entity, Global, Window, px};
+use lucille_settings::{Error, SettingChoice, Store};
 use serde::{Deserialize, Serialize};
 
-/// Light, dark, or whatever the OS uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
-    #[default]
+    /// follow the OS
     System,
+    /// always light
     Light,
+    /// always dark
     Dark,
 }
 
-/// Whether to keep things still: animated emoji and pictures, and GPUI
-/// Kit's transitions. `System` follows the OS's Reduce Motion setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
 #[serde(rename_all = "lowercase")]
 pub enum ReduceMotion {
-    #[default]
+    /// follow the OS's Reduce motion setting
     System,
+    /// always still
     On,
+    /// always moving
     Off,
 }
 
-/// How times of day are written (see `clock`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
 pub enum TimeFormat {
-    /// As the OS writes them.
-    #[default]
+    /// as the OS writes them
     #[serde(rename = "system")]
     System,
     /// 2:05 PM
@@ -56,14 +60,12 @@ pub enum TimeFormat {
     TwentyFourHour,
 }
 
-/// The key that sends what's in the composer. Shift+Enter is a new line
-/// either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
 #[serde(rename_all = "snake_case")]
 pub enum SendWith {
-    #[default]
+    /// Enter
     Enter,
-    /// Cmd+Enter on macOS, Ctrl+Enter elsewhere; Enter is a new line.
+    /// Cmd+Enter (macOS) or Ctrl+Enter (Linux); Enter starts a new line
     CmdOrCtrlEnter,
 }
 
@@ -78,341 +80,185 @@ impl SendWith {
     }
 }
 
-/// How rockchat updates itself (see `updates/`). Either way an update is
-/// installed in the background, and runs from the next start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+// See `updates/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
 #[serde(rename_all = "lowercase")]
 pub enum Updates {
-    /// Says when one is ready, with a Restart button.
-    #[default]
+    /// install them in the background, and say when one is ready to restart into
     Notify,
-    /// Says nothing until it runs.
+    /// install them in the background, and say nothing: the new version runs from the next start
     Quiet,
-    /// Doesn't look, unless asked to.
+    /// don't look; "Check now" in settings still does
     Off,
 }
 
-/// What closing the main window does (Ctrl+W, Cmd+W; on macOS its close
-/// button too). The compositor's own close (Super+Shift+Q on sway) quits
-/// either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+// Ctrl+W, Cmd+W; on macOS the window's close button too. The compositor's
+// own close (Super+Shift+Q on sway) quits either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SettingChoice)]
 #[serde(rename_all = "snake_case")]
 pub enum Closing {
-    /// rockchat goes on: to the tray on Linux (if there's one, and someone
-    /// is logged in; else it quits), hidden on macOS.
-    #[default]
+    // To the tray only if there's one and someone is logged in; else it quits.
+    /// runs in the background and stays in tray (Linux) or Dock (macOS)
     KeepRunning,
-    /// rockchat quits.
+    /// rockchat quits
     Quit,
 }
 
-/// The text sizes on offer, in pixels; everything else is laid out from it.
-pub const FONT_SIZES: std::ops::RangeInclusive<u8> = 11..=20;
-
 /// The settings in effect: the defaults, with the file's changes on top.
-#[derive(Debug, Clone, PartialEq)]
+/// The file has them in this order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, lucille_settings::Settings)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
+    /// Light or dark.
+    #[setting(default = Appearance::System)]
     pub appearance: Appearance,
+
+    /// The text size in pixels; spacing, bubbles and icons are laid out from it.
+    #[setting(default = 14, range = 11..=20)]
     pub font_size: u8,
+
+    /// Keep things still: animated emoji and pictures, and transitions.
+    #[setting(default = ReduceMotion::System)]
     pub reduce_motion: ReduceMotion,
+
+    /// How times are written.
+    #[setting(default = TimeFormat::System)]
     pub time_format: TimeFormat,
-    /// Colour code blocks that name their language (see `code_highlight`).
+
+    /// Syntax highlighting for code blocks that name their language (```py): true or false.
+    /// Off by default, since working out the colors takes a moment for each language.
+    #[setting(default = false)]
     pub code_colors: bool,
+
+    /// The key that sends a message. Shift+Enter always starts a new line.
+    #[setting(default = SendWith::Enter)]
     pub send_with: SendWith,
+
+    /// Vim keys outside the composer; ? lists them: true or false.
+    #[setting(default = false)]
     pub vim_mode: bool,
+
+    /// Handling automatic updates.
+    #[setting(default = Updates::Notify)]
     pub updates: Updates,
+
+    /// What closing the main window does.
+    #[setting(default = Closing::KeepRunning)]
     pub closing: Closing,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        DEFAULTS.clone()
-    }
-}
+/// The text sizes on offer, in pixels; everything else is laid out from it.
+pub const FONT_SIZES: std::ops::RangeInclusive<u8> = match Settings::FONT_SIZE.bounds {
+    Some((smallest, biggest)) => smallest..=biggest,
+    None => panic!("the text size has a range"),
+};
 
-impl Global for Settings {}
+static DEFAULTS: LazyLock<Settings> = LazyLock::new(Settings::default);
 
-/// Every setting's default, documented: the one place defaults come from,
-/// and what your own file is written from.
-const DEFAULT_FILE: &str = include_str!("../settings/default.yaml");
+/// The settings and their file, shared by the whole app: observe it to hear
+/// of changes.
+struct Shared(Entity<Store<Settings>>);
 
-/// What a new `settings.yaml` starts as: only a comment saying what it is.
-const INITIAL_FILE: &str = include_str!("../settings/initial.yaml");
+impl Global for Shared {}
 
-/// The defaults, from [`DEFAULT_FILE`]. A test makes sure it names every
-/// setting and parses, so this can't fail in a build that passed.
-static DEFAULTS: LazyLock<Settings> = LazyLock::new(|| {
-    let content: Changes = serde_saphyr::from_str(DEFAULT_FILE)
-        .expect("the default settings parse (see the `defaults_are_complete` test)");
-    content
-        .complete()
-        .expect("the default settings name every setting")
-});
-
-/// What `settings.yaml` holds: only what differs from the defaults, so the
-/// file stays short, and a default changed in a later version still
-/// arrives. A name the app doesn't know is an error (a typo shouldn't be
-/// quietly ignored).
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Changes {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    appearance: Option<Appearance>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    font_size: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reduce_motion: Option<ReduceMotion>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    time_format: Option<TimeFormat>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code_colors: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    send_with: Option<SendWith>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    vim_mode: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    updates: Option<Updates>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    closing: Option<Closing>,
-}
-
-impl Changes {
-    fn of(settings: &Settings) -> Self {
-        fn changed<T: PartialEq + Copy>(value: T, default: T) -> Option<T> {
-            (value != default).then_some(value)
-        }
-        Self {
-            appearance: changed(settings.appearance, DEFAULTS.appearance),
-            font_size: changed(settings.font_size, DEFAULTS.font_size),
-            reduce_motion: changed(settings.reduce_motion, DEFAULTS.reduce_motion),
-            time_format: changed(settings.time_format, DEFAULTS.time_format),
-            code_colors: changed(settings.code_colors, DEFAULTS.code_colors),
-            send_with: changed(settings.send_with, DEFAULTS.send_with),
-            vim_mode: changed(settings.vim_mode, DEFAULTS.vim_mode),
-            updates: changed(settings.updates, DEFAULTS.updates),
-            closing: changed(settings.closing, DEFAULTS.closing),
-        }
-    }
-
-    fn applied(self) -> Settings {
-        Settings {
-            appearance: self.appearance.unwrap_or(DEFAULTS.appearance),
-            font_size: self.font_size.unwrap_or(DEFAULTS.font_size),
-            reduce_motion: self.reduce_motion.unwrap_or(DEFAULTS.reduce_motion),
-            time_format: self.time_format.unwrap_or(DEFAULTS.time_format),
-            code_colors: self.code_colors.unwrap_or(DEFAULTS.code_colors),
-            send_with: self.send_with.unwrap_or(DEFAULTS.send_with),
-            vim_mode: self.vim_mode.unwrap_or(DEFAULTS.vim_mode),
-            updates: self.updates.unwrap_or(DEFAULTS.updates),
-            closing: self.closing.unwrap_or(DEFAULTS.closing),
-        }
-        .checked()
-    }
-
-    /// Settings from a file that names every one (the defaults' file).
-    fn complete(self) -> Option<Settings> {
-        Some(Settings {
-            appearance: self.appearance?,
-            font_size: self.font_size?,
-            reduce_motion: self.reduce_motion?,
-            time_format: self.time_format?,
-            code_colors: self.code_colors?,
-            send_with: self.send_with?,
-            vim_mode: self.vim_mode?,
-            updates: self.updates?,
-            closing: self.closing?,
-        })
-    }
-}
-
-/// Why the file couldn't be read, if it couldn't: shown in the settings
-/// window. Meanwhile the last good settings (or the defaults) stay.
-#[derive(Default)]
-pub struct FileProblem(pub Option<SharedString>);
-
-impl Global for FileProblem {}
-
-/// Reads the settings at start. With no file yet, writes one, every
-/// setting commented out, so there's always one to open and edit. A file
-/// that reads fine but isn't as rockchat writes it (from an older version,
-/// or missing a newer setting) is written afresh, keeping its settings.
+/// Reads the settings at start. The file is written if it's missing, or
+/// isn't as this version writes it (say, without a newer setting).
 pub fn load(cx: &mut App) {
-    if let Some(path) = path()
-        && !path.exists()
-    {
-        log::debug!("settings: no file yet, writing {}", path.display());
-        Settings::default().save();
+    let path = path().unwrap_or_else(|| {
+        // No home folder: they last until the machine's temp folder is cleared.
+        log::warn!("settings: no config folder, keeping them in the temp folder");
+        std::env::temp_dir().join("rockchat/settings.yaml")
+    });
+    log::debug!("settings: reading {}", path.display());
+    let store = Store::<Settings>::open(path)
+        .expect("the settings' declarations are sound (see the `defaults_are_sound` test)");
+    if let Some(problem) = store.problem() {
+        log::warn!("settings: {problem}");
     }
-    let (settings, problem) = match read() {
-        Ok(settings) => (settings, None),
-        Err(problem) => (Settings::default(), Some(problem)),
-    };
-    if problem.is_none()
-        && let Some(path) = path()
-        && std::fs::read_to_string(&path).is_ok_and(|text| text != settings.to_file())
-    {
-        log::debug!(
-            "settings: writing {} afresh, every setting in it",
-            path.display()
-        );
-        settings.save();
+    let store = cx.new(|_| store);
+    cx.set_global(Shared(store));
+}
+
+/// The settings' store, to observe. Only once they're loaded.
+pub fn store(cx: &App) -> Entity<Store<Settings>> {
+    cx.global::<Shared>().0.clone()
+}
+
+/// Why the file can't be used, if it can't: its first line, as what follows
+/// is a snippet of the file (that's in the log). Meanwhile the last good
+/// settings (or the defaults) stay.
+pub fn problem(cx: &App) -> Option<String> {
+    let store = cx.try_global::<Shared>()?.0.read(cx);
+    Some(first_line(store.problem()?))
+}
+
+fn first_line(problem: &str) -> String {
+    let line = problem.lines().next().unwrap_or_default();
+    let line = line.strip_prefix("Invalid settings: ").unwrap_or(line);
+    line.strip_prefix("error: ").unwrap_or(line).to_owned()
+}
+
+/// Does something to the store. Tells whoever observes it, and shows the
+/// settings, only if something came of it.
+fn edit(
+    window: &mut Window,
+    cx: &mut App,
+    operation: impl FnOnce(&mut Store<Settings>) -> Result<(), Error>,
+) {
+    let changed = store(cx).update(cx, |store, cx| {
+        let before = store.get().clone();
+        let problem_before = store.problem().map(str::to_owned);
+        if let Err(error) = operation(store)
+            && problem_before.as_deref() != store.problem()
+        {
+            log::warn!("settings: {error}");
+        }
+        let changed = store.get() != &before;
+        if changed || store.problem() != problem_before.as_deref() {
+            cx.notify();
+        }
+        changed
+    });
+    if changed {
+        log::debug!("settings: changed, applying them");
+        apply(window, cx);
     }
-    cx.set_global(settings);
-    cx.set_global(FileProblem(problem));
 }
 
 /// Reads the file again (it may have been edited), applying any change.
 /// Also follows the OS's Reduce Motion, if it's followed. For when the
 /// window comes to the front.
 pub fn reload(window: &mut Window, cx: &mut App) {
-    match read() {
-        Ok(settings) => {
-            cx.set_global(FileProblem(None));
-            if &settings != Settings::get(cx) {
-                log::debug!("settings: the file changed, applying it");
-                cx.set_global(settings);
-                return apply(window, cx);
-            }
-        }
-        Err(problem) => cx.set_global(FileProblem(Some(problem))),
-    }
+    edit(window, cx, Store::reload);
     apply_reduce_motion(cx);
 }
 
-/// The file's settings; the defaults if there's no file.
-fn read() -> Result<Settings, SharedString> {
-    let Some(path) = path() else {
-        return Ok(Settings::default());
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Settings::default());
-        }
-        Err(error) => {
-            log::warn!("couldn't read {}: {error}", path.display());
-            return Err(format!("Couldn't read the file: {error}").into());
-        }
-    };
-    parse(&text).map_err(|problem| {
-        log::warn!("{} has a problem: {problem}", path.display());
-        problem.into()
-    })
-}
-
-/// The file's text as settings. Only comments (or nothing) means none
-/// were changed.
-fn parse(text: &str) -> Result<Settings, String> {
-    let blank = text
-        .lines()
-        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'));
-    if blank {
-        return Ok(Settings::default());
-    }
-    serde_saphyr::from_str::<Changes>(text)
-        .map(Changes::applied)
-        .map_err(|error| {
-            // "line 3 column 13: unknown variant `purple`, expected one of
-            // ..." is what to show; the snippet that follows is for the log.
-            let error = error.to_string();
-            log::debug!("settings.yaml:\n{error}");
-            let first = error.lines().next().unwrap_or_default();
-            first.strip_prefix("error: ").unwrap_or(first).to_owned()
-        })
-}
-
 impl Settings {
-    /// Within what's on offer, whatever the file said.
-    fn checked(mut self) -> Self {
-        self.font_size = self.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
-        self
-    }
-
-    /// The file's text for these settings: the header, then the default
-    /// file's settings with what they do; those that differ with their value,
-    /// the rest commented out.
-    fn to_file(&self) -> String {
-        let changes = match serde_saphyr::to_string(&Changes::of(self)) {
-            Ok(yaml) => yaml,
-            Err(error) => {
-                log::warn!("couldn't write the settings as YAML: {error}");
-                String::new()
-            }
-        };
-        // Each changed setting's line, by its name.
-        let changed: Vec<(&str, &str)> = changes
-            .lines()
-            .filter_map(|line| Some((line.split_once(':')?.0, line)))
-            .collect();
-        let mut text = INITIAL_FILE.to_owned();
-        // The default file's own header is about itself: it's left out.
-        let body = DEFAULT_FILE
-            .split_once("\n\n")
-            .map_or(DEFAULT_FILE, |(_, body)| body);
-        for line in body.lines() {
-            text.push('\n');
-            let setting = (!line.starts_with(['#', ' ']))
-                .then(|| line.split_once(':'))
-                .flatten();
-            match setting {
-                Some((name, _)) => match changed.iter().find(|(key, _)| *key == name) {
-                    Some((_, mine)) => text.push_str(mine),
-                    None => {
-                        text.push_str("# ");
-                        text.push_str(line);
-                    }
-                },
-                None => text.push_str(line),
-            }
-        }
-        text.push('\n');
-        text
-    }
-
-    fn save(&self) {
-        let Some(path) = path() else { return };
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, self.to_file()));
-        match written {
-            Ok(()) => log::debug!("settings: saved to {}", path.display()),
-            Err(error) => log::warn!("couldn't save the settings to {}: {error}", path.display()),
-        }
-    }
-
-    /// The app's settings (the defaults until `main` loads them).
+    /// The app's settings (the defaults until they're loaded).
     pub fn get(cx: &App) -> &Self {
-        cx.try_global::<Self>().unwrap_or(&DEFAULTS)
+        match cx.try_global::<Shared>() {
+            Some(shared) => shared.0.read(cx).get(),
+            None => &DEFAULTS,
+        }
     }
 
-    /// The defaults, from the default settings file.
     pub fn defaults() -> &'static Self {
         &DEFAULTS
     }
 
-    /// Changes the settings, saves them and shows the change.
+    /// Changes the settings, saves them and shows the change. Not while the
+    /// file has a problem: it'd be written over.
     pub fn update(window: &mut Window, cx: &mut App, change: impl FnOnce(&mut Self)) {
-        let mut settings = Self::get(cx).clone();
-        change(&mut settings);
-        let settings = settings.checked();
-        if &settings == Self::get(cx) {
-            return;
-        }
-        settings.save();
-        // What rockchat wrote is good, whatever the file said before.
-        cx.set_global(FileProblem(None));
-        cx.set_global(settings);
-        apply(window, cx);
+        edit(window, cx, |store| store.update(change));
     }
 }
 
 /// Opens `settings.yaml` in the OS's text editor (written first if it's
 /// missing). Changes made there apply when rockchat comes to the front.
-pub fn edit_file() {
-    let Some(path) = path() else { return };
+pub fn edit_file(window: &mut Window, cx: &mut App) {
+    let path = store(cx).read(cx).path().to_owned();
     if !path.exists() {
-        Settings::default().save();
+        Settings::update(window, cx, |_| {});
     }
     open_in_editor(&path);
 }
@@ -438,7 +284,7 @@ fn open_in_editor(path: &std::path::Path) {
 }
 
 /// `settings.yaml` in rockchat's config folder.
-pub fn path() -> Option<PathBuf> {
+fn path() -> Option<PathBuf> {
     Some(crate::paths::config_dir()?.join("settings.yaml"))
 }
 
@@ -480,62 +326,73 @@ pub fn apply_reduce_motion(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use lucille_settings::Settings as _;
+
     use super::*;
 
-    #[test]
-    fn defaults_are_complete() {
-        let content: Changes = serde_saphyr::from_str(DEFAULT_FILE).unwrap();
-        let defaults = content.complete().expect("every setting has a default");
-        assert_eq!(
-            defaults,
-            defaults.clone().checked(),
-            "defaults within range"
-        );
-        assert_eq!(&defaults, Settings::defaults());
+    /// A store on a file with `text` in it.
+    fn open(text: &str) -> (Store<Settings>, tempfile::TempDir) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.yaml");
+        std::fs::write(&path, text).unwrap();
+        (Store::open(path).unwrap(), folder)
+    }
+
+    fn file(store: &Store<Settings>) -> String {
+        std::fs::read_to_string(store.path()).unwrap()
     }
 
     #[test]
-    fn every_setting_is_written_and_changes_read_back() {
-        let file = Settings::default().to_file();
-        assert!(file.starts_with(INITIAL_FILE), "{file}");
-        assert!(file.contains("\n# appearance: system\n"), "{file}");
-        assert!(file.contains("\n# closing: keep_running\n"), "{file}");
-        // What each does, as the default file says it.
-        assert!(file.contains("\n# Light or dark.\n"), "{file}");
-        assert_eq!(parse(&file).unwrap(), Settings::default());
-        assert_eq!(parse("").unwrap(), Settings::default());
+    fn defaults_are_sound() {
+        let text = Settings::defaults_yaml().unwrap();
+        assert!(text.starts_with("# Light or dark.\n#   system: follow the OS\n"));
+        assert_eq!(FONT_SIZES, 11..=20);
+    }
 
+    /// Settings written before `lucille-settings` kept the file still count.
+    #[test]
+    fn files_so_far_are_read() {
+        let (store, _folder) = open(
+            "appearance: dark\nfont_size: 16\nreduce_motion: off\ntime_format: 24h\n\
+             code_colors: true\nsend_with: cmd_or_ctrl_enter\nvim_mode: true\n\
+             updates: quiet\nclosing: quit\n",
+        );
+        assert_eq!(store.problem(), None);
         let mine = Settings {
             appearance: Appearance::Dark,
+            font_size: 16,
             reduce_motion: ReduceMotion::Off,
-            time_format: TimeFormat::TwelveHour,
+            time_format: TimeFormat::TwentyFourHour,
+            code_colors: true,
             send_with: SendWith::CmdOrCtrlEnter,
-            ..Settings::default()
+            vim_mode: true,
+            updates: Updates::Quiet,
+            closing: Closing::Quit,
         };
-        let file = mine.to_file();
-        assert!(file.contains("\nappearance: dark\n"), "{file}");
-        assert!(file.contains("\nreduce_motion:"), "{file}");
-        assert!(file.contains("\n# font_size: 14\n"), "{file}");
-        assert_eq!(parse(&file).unwrap(), mine);
-        // Written again, the same: nothing to rewrite at start.
-        assert_eq!(parse(&file).unwrap().to_file(), file);
-        // As someone would type them by hand, unquoted.
-        assert_eq!(
-            parse("reduce_motion: off\n").unwrap().reduce_motion,
-            ReduceMotion::Off
-        );
-        assert_eq!(
-            parse("reduce_motion: on\n").unwrap().reduce_motion,
-            ReduceMotion::On
-        );
-        assert_eq!(
-            parse("time_format: 24h\n").unwrap().time_format,
-            TimeFormat::TwentyFourHour
-        );
-        assert_eq!(
-            parse("send_with: cmd_or_ctrl_enter\n").unwrap().send_with,
-            SendWith::CmdOrCtrlEnter
-        );
+        assert_eq!(store.get(), &mine);
+        // Written afresh, and the same again from that.
+        let (again, _folder) = open(&file(&store));
+        assert_eq!(again.get(), &mine);
+        assert_eq!(file(&again), file(&store));
+    }
+
+    #[test]
+    fn a_mistake_is_told_and_left_alone() {
+        for (text, why) in [
+            ("font_size: 99\n", "font_size must be between 11 and 20"),
+            ("fontsize: 12\n", "unknown key fontsize"),
+            (
+                "closing: hide\n",
+                "closing: unknown variant `hide`, expected `keep_running` or `quit`",
+            ),
+            ("font_size: [\n", "line 1 column 12: unclosed bracket '['"),
+        ] {
+            let (mut store, _folder) = open(text);
+            assert_eq!(first_line(store.problem().unwrap()), why);
+            assert_eq!(store.get(), Settings::defaults());
+            assert!(store.update(|settings| settings.vim_mode = true).is_err());
+            assert_eq!(file(&store), text);
+        }
     }
 
     #[test]
@@ -545,18 +402,5 @@ mod tests {
         let sends = |with: SendWith| keys.map(|(secondary, shift)| with.sends(secondary, shift));
         assert_eq!(sends(SendWith::Enter), [true, true, false]);
         assert_eq!(sends(SendWith::CmdOrCtrlEnter), [false, true, false]);
-    }
-
-    #[test]
-    fn odd_values_fall_back_and_typos_are_problems() {
-        let settings = parse("font_size: 99\n").unwrap();
-        assert_eq!(settings.font_size, *FONT_SIZES.end());
-        assert_eq!(settings.appearance, Appearance::System);
-        assert!(parse("fontsize: 12\n").is_err());
-        assert!(parse("appearance: purple\n").is_err());
-        assert_eq!(parse("updates: quiet\n").unwrap().updates, Updates::Quiet);
-        assert!(parse("updates: sometimes\n").is_err());
-        assert_eq!(parse("closing: quit\n").unwrap().closing, Closing::Quit);
-        assert!(parse("closing: hide\n").is_err());
     }
 }

@@ -45,7 +45,7 @@ use crate::previews::Previews;
 use crate::reactions::{self, AllReactions};
 use crate::room_list::RoomEntry;
 use crate::scrolling;
-use crate::settings::{SendWith, Settings};
+use crate::settings::{self, SendWith, Settings};
 use crate::theme;
 use crate::timeline::{self, Body, Place};
 use crate::tokio_bridge;
@@ -454,7 +454,7 @@ impl RoomView {
             }
         });
         // The key that sends may be changed while the room's open.
-        let _settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
+        let _settings = cx.observe(&settings::store(cx), |this: &mut Self, _, cx| {
             let submit = Settings::get(cx).send_with == SendWith::Enter;
             this.composer
                 .update(cx, |composer, cx| composer.set_submit_on_enter(submit, cx));
@@ -486,7 +486,7 @@ impl RoomView {
             cx.notify();
         });
 
-        let _settings_change = cx.observe_global::<Settings>(|this, cx| {
+        let _settings_change = cx.observe(&settings::store(cx), |this, _, cx| {
             this.list.remeasure();
             cx.notify();
         });
