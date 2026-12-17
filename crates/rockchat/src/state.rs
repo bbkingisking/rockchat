@@ -19,8 +19,6 @@ pub struct State {
     pub updated_to: Option<String>,
     /// That release's page.
     pub update_notes: Option<String>,
-    /// When a look for updates last got an answer from GitHub.
-    pub updates_checked: Option<jiff::Timestamp>,
 }
 
 impl Global for State {}
@@ -29,7 +27,6 @@ static DEFAULT: State = State {
     sidebar_tab: Filter::All,
     updated_to: None,
     update_notes: None,
-    updates_checked: None,
 };
 
 impl State {

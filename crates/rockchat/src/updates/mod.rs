@@ -5,10 +5,11 @@
 //! release is downloaded and put in place in the background (see
 //! `install.rs`), and the only sign is a "Restart to update" row in the
 //! sidebar; none at all with the `updates` setting on quiet, and no hourly
-//! look with it off. Failures of these hourly looks are only logged; a look asked
-//! for in settings (or the menu) shows its failure there.
+//! look with it off. Failures of these hourly looks are only logged. Check for
+//! Updates (in the app's menu on macOS, in yours in the sidebar on Linux)
+//! looks at once, and says how it goes in a notification in the main window.
 //!
-//! Off where rockchat doesn't update itself, saying why in settings: local
+//! Off where rockchat doesn't update itself, saying why when asked: local
 //! builds (no repository baked in), sandbox runs, and package-manager
 //! installs (the RPM), which aren't even told about new versions.
 //!
@@ -21,9 +22,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::*;
-use jiff::Timestamp;
 use semver::Version;
 
 use crate::settings::{self, Settings};
@@ -35,7 +36,7 @@ pub use install::Unavailable;
 actions!(
     updates,
     [
-        /// Looks for a newer rockchat now, showing what's found in settings.
+        /// Looks for a newer rockchat now, saying what's found.
         CheckForUpdates,
     ]
 );
@@ -56,7 +57,7 @@ fn repo() -> Option<String> {
         .filter(|repo| !repo.trim().is_empty())
 }
 
-/// What the updater is doing, for the settings window and the sidebar.
+/// What the updater is doing, for its notification and the sidebar.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Idle,
@@ -84,8 +85,11 @@ pub struct Updater {
     target: Result<Target, Unavailable>,
     repo: String,
     status: Status,
-    /// Whether the look under way was asked for (its failure is shown).
+    /// Whether someone asked and hasn't had an answer yet: how it goes is
+    /// said until there's one.
     asked: bool,
+    /// The notification saying what's under way is up.
+    saying: bool,
     /// The look (and download, and install) under way.
     work: Option<Task<()>>,
     /// The hourly look; none while the `updates` setting is off.
@@ -120,6 +124,7 @@ pub fn init(cx: &mut App) {
             repo: repo().unwrap_or_default(),
             status: Status::Idle,
             asked: false,
+            saying: false,
             work: None,
             hourly: None,
             // Settings are set again whenever they change (from the
@@ -131,13 +136,90 @@ pub fn init(cx: &mut App) {
         updater.follow_setting(cx);
         updater
     });
+    cx.observe(&updater, say).detach();
     cx.set_global(Global_(updater));
-    cx.on_action(|_: &CheckForUpdates, cx| {
-        crate::settings_window::show_updates(cx);
+    cx.on_action(|_: &CheckForUpdates, cx| ask(cx));
+}
+
+/// Looks for a newer rockchat because someone asked, and says how it goes
+/// in the main window, brought to the front.
+pub fn ask(cx: &mut App) {
+    // Once the click or key that asked is done with: until then GPUI is
+    // busy with its window.
+    cx.defer(|cx| {
+        if let Some(main) = crate::menus::main_window(cx) {
+            _ = cx.update_window(main, |_, window, _| window.activate_window());
+        }
         if let Some(updater) = Updater::get(cx) {
             updater.update(cx, |updater, cx| updater.check(true, cx));
         }
     });
+}
+
+/// The kind of the updater's notification: there's one at a time, each
+/// taking the place of the one before.
+struct Said;
+
+/// Says how a look that was asked for is going, or its answer.
+fn say(updater: Entity<Updater>, cx: &mut App) {
+    let this = updater.read(cx);
+    if !this.asked {
+        return;
+    }
+    let Some(main) = crate::menus::main_window(cx) else {
+        return;
+    };
+    let (working, saying) = (this.working().is_some(), this.saying);
+    let notification = if working {
+        // Its text follows the progress by itself.
+        Notification::new()
+            .with_type(NotificationType::Info)
+            .autohide(false)
+            .content(|_, _, cx| {
+                let text = Updater::get(cx).and_then(|updater| updater.read(cx).working());
+                div()
+                    .text_sm()
+                    .child(text.unwrap_or_default())
+                    .into_any_element()
+            })
+    } else {
+        let Some(answer) = this.answer() else { return };
+        log::debug!("updates: the answer: {}", answer.text);
+        let notification = Notification::new()
+            .with_type(answer.kind)
+            .message(answer.text);
+        match answer.restart {
+            true => notification.autohide(false).action(|_, _, _| {
+                Button::new("restart-to-update")
+                    .primary()
+                    .label("Restart")
+                    .on_click(|_, _, cx| restart(cx))
+            }),
+            false => notification,
+        }
+    };
+    updater.update(cx, |this, _| {
+        this.asked = working;
+        this.saying = working;
+    });
+    let said = cx.update_window(main, |_, window, cx| {
+        if working && saying {
+            window.refresh();
+        } else {
+            window.push_notification(notification.id::<Said>(), cx);
+        }
+    });
+    if let Err(error) = said {
+        log::debug!("updates: no main window to say it in: {error}");
+    }
+}
+
+/// What came of a look that was asked for.
+struct Answer {
+    kind: NotificationType,
+    text: String,
+    /// With a button to restart into the new version.
+    restart: bool,
 }
 
 impl Updater {
@@ -168,18 +250,50 @@ impl Updater {
         cx.try_global::<Global_>().map(|global| global.0.clone())
     }
 
-    pub fn status(&self) -> &Status {
-        &self.status
+    /// What's under way, in words; `None` if nothing is.
+    fn working(&self) -> Option<String> {
+        match &self.status {
+            Status::Checking => Some("Looking for updates…".into()),
+            Status::Downloading { version, progress } => Some(format!(
+                "Downloading rockchat {version}… {:.0}%",
+                progress * 100.
+            )),
+            Status::Installing { version } => Some(format!("Installing rockchat {version}…")),
+            Status::Idle | Status::UpToDate | Status::Ready { .. } | Status::Failed(_) => None,
+        }
     }
 
-    /// Why this copy doesn't update itself, if it doesn't.
-    pub fn unavailable(&self) -> Option<&Unavailable> {
-        self.target.as_ref().err()
+    /// The answer for whoever asked, once there is one.
+    fn answer(&self) -> Option<Answer> {
+        let (kind, text, restart) = match (&self.target, &self.status) {
+            (Err(why), _) => (NotificationType::Info, why.explain(), false),
+            (_, Status::UpToDate) => (
+                NotificationType::Success,
+                format!("rockchat {} is up to date.", current()),
+                false,
+            ),
+            (_, Status::Ready { version }) => (
+                NotificationType::Success,
+                format!("rockchat {version} is ready."),
+                true,
+            ),
+            (_, Status::Failed(error)) => (
+                NotificationType::Error,
+                format!("Couldn't update: {error}"),
+                false,
+            ),
+            _ => return None,
+        };
+        Some(Answer {
+            kind,
+            text,
+            restart,
+        })
     }
 
-    /// The version waiting for a restart, if it's to be shown outside
-    /// settings: not with the `updates` setting on quiet (or off: then
-    /// it was asked for in settings, and is shown there).
+    /// The version waiting for a restart, if the sidebar is to show it: not
+    /// with the `updates` setting on quiet (or off: then it was asked for,
+    /// and the answer said so).
     pub fn ready_to_show(&self, cx: &App) -> Option<&Version> {
         (Settings::get(cx).updates == settings::Updates::Notify)
             .then(|| self.ready())
@@ -195,16 +309,17 @@ impl Updater {
     }
 
     /// Looks for a newer release, and if there is one downloads and
-    /// installs it. `asked`: from settings or the menu, not the hourly look.
+    /// installs it. `asked`: by someone, not the hourly look.
     pub fn check(&mut self, asked: bool, cx: &mut Context<Self>) {
         let Ok(target) = self.target.clone() else {
             log::debug!("updates: not looking, this copy doesn't update itself");
-            return;
+            self.asked |= asked;
+            return cx.notify();
         };
         if self.work.is_some() {
             log::debug!("updates: already looking");
             self.asked |= asked;
-            return;
+            return cx.notify();
         }
         log::debug!(
             "updates: looking ({})",
@@ -223,9 +338,6 @@ impl Updater {
             let result = Self::update(this.clone(), target, repo, ready.clone(), cx).await;
             _ = this.update(cx, |this, cx| {
                 this.work = None;
-                if result.is_ok() {
-                    State::update(cx, |state| state.updates_checked = Some(Timestamp::now()));
-                }
                 match result {
                     Ok(Some(version)) => {
                         log::info!("updates: {version} installed; runs from the next start");

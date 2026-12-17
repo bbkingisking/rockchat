@@ -66,7 +66,7 @@ pub enum Unavailable {
 }
 
 impl Unavailable {
-    /// For the settings window.
+    /// What to say when updates are asked for.
     pub fn explain(&self) -> String {
         match self {
             Unavailable::LocalBuild => {
@@ -93,8 +93,8 @@ impl Unavailable {
 }
 
 /// The file an RPM installs next to the binary (`<prefix>/lib/rockchat/`)
-/// to say a package manager looks after it. Its text, if any, is shown in
-/// settings. See `linux/rockchat.spec`.
+/// to say a package manager looks after it. Its text, if any, is the
+/// answer to Check for Updates. See `linux/rockchat.spec`.
 const PACKAGE_MANAGER_MARKER: &str = "lib/rockchat/package-manager";
 
 /// Where the running app is installed, if it can update itself there.

@@ -2498,6 +2498,13 @@ impl Workspace {
                     .item(PopupMenuItem::new("My account…").on_click(move |_, _, cx| {
                         _ = account.update(cx, |workspace, cx| workspace.open_account(cx));
                     }))
+                    // On macOS it's in the app's menu, where Linux has none.
+                    .when(!cfg!(target_os = "macos"), |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Check for updates…")
+                                .on_click(|_, _, cx| updates::ask(cx)),
+                        )
+                    })
                     .item(
                         PopupMenuItem::new("Log out")
                             .danger()

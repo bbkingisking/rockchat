@@ -64,8 +64,7 @@ pub fn install(cx: &mut App) {
         // The main window, as the `closing` setting says: keep running
         // (hides the app on macOS; on Linux closes to the tray, if one's
         // shown and someone's logged in, else quits) or quit.
-        let main = cx.try_global::<MainWindow>().map(|main| main.0);
-        if let Some(main) = main
+        if let Some(main) = main_window(cx)
             && cx.active_window() == Some(main)
         {
             log::debug!("Ctrl+W (Cmd+W) on the main window");
@@ -130,6 +129,10 @@ pub fn install(cx: &mut App) {
 struct MainWindow(AnyWindowHandle);
 
 impl Global for MainWindow {}
+
+pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.try_global::<MainWindow>().map(|main| main.0)
+}
 
 pub fn set_main_window(window: AnyWindowHandle, cx: &mut App) {
     cx.set_global(MainWindow(window));

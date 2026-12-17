@@ -88,7 +88,7 @@ pub enum Updates {
     Notify,
     /// install them in the background, and say nothing: the new version runs from the next start
     Quiet,
-    /// don't look; "Check now" in settings still does
+    /// don't look, except when you choose Check for Updates
     Off,
 }
 
