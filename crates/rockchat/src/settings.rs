@@ -1,6 +1,6 @@
 //! What you can change about rockchat: light or dark, the text size,
 //! whether to reduce motion, how times are written, syntax highlighting,
-//! the key that sends, vim mode, and how it updates itself.
+//! the key that sends, vim mode, notifications, and how it updates itself.
 //!
 //! [`Settings`] is the one place a setting is declared: its default, its
 //! range, and what it does. `lucille-settings` keeps them in
@@ -147,6 +147,15 @@ pub struct Settings {
     /// Vim keys outside the composer; ? lists them: true or false.
     #[setting(default = false)]
     pub vim_mode: bool,
+
+    /// Show notifications: true or false. What you're notified about is up to your
+    /// account's preferences on the server.
+    #[setting(default = true)]
+    pub notifications: bool,
+
+    /// Show what was written in notifications, not only who wrote or where: true or false.
+    #[setting(default = true)]
+    pub notification_text: bool,
 
     /// Handling automatic updates.
     #[setting(default = Updates::Notify)]
@@ -296,6 +305,7 @@ mod tests {
             "appearance: dark\nfont_size: 16\nserver_logo: logos/mine.wasm\n\
              reduce_motion: off\ntime_format: 24h\n\
              code_colors: true\nsend_with: cmd_or_ctrl_enter\nvim_mode: true\n\
+             notifications: false\nnotification_text: false\n\
              updates: quiet\nclosing: quit\n",
         );
         assert_eq!(store.problem(), None);
@@ -308,6 +318,8 @@ mod tests {
             code_colors: true,
             send_with: SendWith::CmdOrCtrlEnter,
             vim_mode: true,
+            notifications: false,
+            notification_text: false,
             updates: Updates::Quiet,
             closing: Closing::Quit,
         };

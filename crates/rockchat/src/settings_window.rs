@@ -58,7 +58,7 @@ pub fn open(workspace: WeakEntity<Workspace>, cx: &mut App) {
     .detach();
 }
 
-fn pages(workspace: WeakEntity<Workspace>) -> [Page<Settings>; 4] {
+fn pages(workspace: WeakEntity<Workspace>) -> [Page<Settings>; 5] {
     [
         Page::new("Appearance")
             .row(
@@ -110,6 +110,15 @@ fn pages(workspace: WeakEntity<Workspace>) -> [Page<Settings>; 4] {
             .row(
                 Row::toggle("Vim mode", Settings::VIM_MODE)
                     .description("Vim keys outside the composer; ? lists them."),
+            ),
+        Page::new("Notifications")
+            .row(
+                Row::toggle("Notifications", Settings::NOTIFICATIONS)
+                    .description("Show a notification for direct messages, mentions and the like."),
+            )
+            .row(
+                Row::toggle("Message text", Settings::NOTIFICATION_TEXT)
+                    .description("Show what was written, not only who wrote or where."),
             ),
         Page::new("Updates").row(
             Row::choices("Automatic updates", Settings::UPDATES).description(
